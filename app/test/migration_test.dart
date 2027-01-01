@@ -10,6 +10,7 @@ import 'bills_test.dart' show hit, by;
 
 import 'package:ledger/period.dart';
 import 'package:ledger/storage.dart';
+import 'package:ledger/statement_import.dart';
 
 import 'recovery_test.dart' show isolated, personal, expense;
 
@@ -263,6 +264,107 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => setBookDay(DateTime(2028, 2, 1)));
   tearDown(() => setBookDay(sampleDay));
+
+  test(
+    'v4 with no source ID retains quotes and separates restore from append',
+    () async {
+      final data = _fixture()..['isDemo'] = true;
+      data['cungen4'].remove('book');
+      data['txns'].add(_row('credit', 'income', 'refund', 2.75));
+      final text = '\ufeff${jsonEncode(data)}';
+      final restored = await Library.importPreview(text);
+      expect(restored.book.demo, isTrue);
+      expect(restored.book.records, hasLength(5));
+      expect(restored.counts?.transfers, 2);
+      final b = LedgerBook.blank()..accounts.add(Account('a', '北门测试卡', 10000));
+      final batch = await previewStatement(b, text);
+      expect(batch.fromSample, true);
+      expect(batch.book.demo, false);
+      expect(batch.book.balance('a'), 10000);
+      expect(batch.book.plans, isEmpty);
+      expect(
+        batch.book.records.values.every((e) => e.occurrence.isEmpty),
+        true,
+      );
+      expect(batch.skipped, {
+        StatementSkip.debt: 1,
+        StatementSkip.transfer: 1,
+        StatementSkip.refund: 1,
+      });
+      expect(batch.entries, hasLength(2));
+      expect(batch.unbound, 2);
+      final foreign = batch.entries.singleWhere((e) => e.unit == 'USD');
+      expect((foreign.raw, foreign.fen), (123, 876));
+      expect(foreign.bookedRates, isNotNull);
+      expect(foreign.exactCny, isNotNull);
+      final persisted = decodeBook(encodeBook(batch.book));
+      expect(StatementPreview.read(persisted, text).duplicates, 2);
+      expect(b.records, isEmpty);
+      data['cungen4']['book'] = false;
+      await expectLater(_load(data), throwsA(isA<MigrationError>()));
+    },
+  );
+
+  test('common CSV and JSON variants preserve civil dates, minor units and direction', () {
+    final b = LedgerBook.blank();
+    const csv =
+        '\ufeffpreamble,export\r\n"Date";"Type";"Amount";"Currency";"Title";"Budgeted"\r\n'
+        '2027/1/2;Expense;"1,230.05";USD;Museum;No\r\n'
+        '2027/1/2;Expense;"1,230.05";USD;Museum;No\r\n'
+        '2027-01-03T00:00:00.123456+08:00;Income;230;JPY;Tip;Yes\r\n'
+        '2027-01-04;Transfer;10.00;USD;Fund;No\r\n'
+        '2027-01-04;Refund;10.00;USD;Return;No\r\n'
+        '2027-01-04;Expense;2.05;JPY;Food;Yes\r\n'
+        '2027-02-29;Income;10.00;CNY;Other;Yes';
+    final batch = StatementPreview.read(b, csv);
+    expect(batch.entries, hasLength(3));
+    expect(batch.entries.first.dateOnly, true);
+    expect(batch.entries.first.excludeBudget, true);
+    expect(batch.entries.first.raw, 123005);
+    expect(batch.entries.last.raw, 230);
+    expect(batch.entries.last.time, '00:00');
+    expect(batch.entries.last.income, true);
+    expect(batch.skipped, {
+      StatementSkip.date: 1,
+      StatementSkip.amount: 1,
+      StatementSkip.transfer: 1,
+      StatementSkip.refund: 1,
+    });
+    final persisted = decodeBook(encodeBook(batch.book));
+    expect(persisted.records.values.where((e) => e.dateOnly), hasLength(2));
+    expect(StatementPreview.read(persisted, csv).duplicates, 3);
+    final tsv = StatementPreview.read(
+      b,
+      '日期\t时间\t商户名称\t收支类型\t交易金额(元)\n2027年1月2日\t7:08\t测试食堂\t支出\t-8.90',
+    );
+    expect((tsv.entries.single.time, tsv.entries.single.fen), ('07:08', 890));
+    final data = {
+      'date': '2027-1-2',
+      'type': 'expense',
+      'amount': 12.3,
+      'title': '测试',
+      'currency': 'CNY',
+    };
+    final json = StatementPreview.read(
+      b,
+      jsonEncode({
+        'records': [
+          data,
+          {...data, 'category': '还款'},
+          {...data, 'status': '待支付'},
+          {...data, 'time': '24:09'},
+          {...data, 'currency': 'UNKNOWN'},
+        ],
+      }),
+    );
+    expect(json.entries.single.fen, 1230);
+    expect(json.skipped, {
+      StatementSkip.debt: 1,
+      StatementSkip.pending: 1,
+      StatementSkip.date: 1,
+      StatementSkip.currency: 1,
+    });
+  });
 
   test('explicit import recognizes v4 and leaves recovery and native export strict', () async {
     final data = _fixture();

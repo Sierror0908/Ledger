@@ -799,63 +799,75 @@ extension _Archive on _OverviewState {
     return true;
   }
 
-  Future<_StatementInput?> _chooseStatement(_StatementIssue? issue) =>
-      serviceSheet<_StatementInput>((ctx) {
-        final title = switch (issue) {
-          null => '导入数据',
-          _StatementIssue.backup => '这是完整账本备份',
-          _StatementIssue.unreadable => '无法读取文件',
-          _StatementIssue.invalid => '文件格式不匹配',
-          _StatementIssue.empty => '没有可导入的流水',
-        };
-        final summary = switch (issue) {
-          null => '保留已有流水，预览查重后再导入。',
-          _StatementIssue.backup => '未更改账本。要替换当前账本，请返回选择「从备份恢复」。',
-          _StatementIssue.unreadable => '未更改账本。请确认文件可读且不超过 8 MB。',
-          _StatementIssue.invalid => '未更改账本。请选择兼容的流水文件，每次最多 10000 笔。',
-          _StatementIssue.empty => '未更改账本。请核对日期、时间、名称、收支方向和人民币金额。',
-        };
-        void select(_StatementInput input) {
-          if (ModalRoute.isCurrentOf(ctx) == true) Navigator.pop(ctx, input);
-        }
+  String _skipDetails(StatementPreview batch, bool en) => batch.skipped.entries
+      .map((item) => '${en ? item.key.en : item.key.zh} ${item.value}')
+      .join(' · ');
 
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            serviceTitle(ctx.uiLabel(title)),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-              child: Text(
-                ctx.uiLabel(summary),
-                textAlign: TextAlign.center,
-                style: type(14, height: 1.4, color: ctx.secondary),
-              ),
-            ),
-            _ServiceRow(
-              '选择流水文件',
-              () => select(_StatementInput.file),
-              key: const Key('import-file'),
-              icon: LucideIcons.file_input,
-              detail: ctx.uiLabel('CSV 或 JSON · 人民币收支'),
-            ),
-            if (issue != _StatementIssue.backup)
-              _ServiceRow(
-                '复制整理提示词',
-                () => select(_StatementInput.prompt),
-                key: const Key('backup-prompt'),
-                icon: LucideIcons.clipboard_list,
-                detail: ctx.uiLabel('其他格式可用自己的 Agent 转为 JSON'),
-              ),
-          ],
-        );
-      });
+  Future<_StatementInput?> _chooseStatement(
+    _StatementIssue? issue,
+    String skipped,
+  ) => serviceSheet<_StatementInput>((ctx) {
+    final title = switch (issue) {
+      null => '导入数据',
+      _StatementIssue.backup => '这是完整账本备份',
+      _StatementIssue.unreadable => '无法读取文件',
+      _StatementIssue.invalid => '文件格式不匹配',
+      _StatementIssue.empty => '没有可导入的流水',
+    };
+    final summary = switch (issue) {
+      null => '保留已有流水，预览查重后再导入。',
+      _StatementIssue.backup => '未更改账本。要替换当前账本，请返回选择「从备份恢复」。',
+      _StatementIssue.unreadable => '未更改账本。请确认文件可读且不超过 8 MB。',
+      _StatementIssue.invalid => '未更改账本。请选择兼容的流水文件，每次最多 10000 笔。',
+      _StatementIssue.empty =>
+        ctx.english
+            ? 'No changes made. ${skipped.isEmpty ? "Check dates, names, direction and amounts." : skipped}'
+            : '未更改账本。${skipped.isEmpty ? "请核对日期、名称、方向和金额。" : skipped}',
+    };
+    void select(_StatementInput input) {
+      if (ModalRoute.isCurrentOf(ctx) == true) Navigator.pop(ctx, input);
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        serviceTitle(ctx.uiLabel(title)),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+          child: Text(
+            ctx.uiLabel(summary),
+            textAlign: TextAlign.center,
+            style: type(14, height: 1.4, color: ctx.secondary),
+          ),
+        ),
+        _ServiceRow(
+          '选择流水文件',
+          () => select(_StatementInput.file),
+          key: const Key('import-file'),
+          icon: LucideIcons.file_input,
+          detail: ctx.english
+              ? 'CSV, JSON or plain Cungen v4'
+              : 'CSV、JSON 或存根 v4 明文备份',
+        ),
+        if (issue != _StatementIssue.backup)
+          _ServiceRow(
+            '复制整理提示词',
+            () => select(_StatementInput.prompt),
+            key: const Key('backup-prompt'),
+            icon: LucideIcons.clipboard_list,
+            detail: ctx.uiLabel('其他格式可用自己的 Agent 转为 JSON'),
+          ),
+      ],
+    );
+  });
 
   Future<void> importStatement() async {
     final source = book;
     _StatementIssue? issue;
+    var skipped = '';
     while (mounted && identical(source, book)) {
-      final input = await _chooseStatement(issue);
+      final input = await _chooseStatement(issue, skipped);
       if (!mounted || !identical(source, book) || input == null) return;
       if (input == _StatementInput.prompt) {
         await _copyGuide();
@@ -898,6 +910,7 @@ extension _Archive on _OverviewState {
           batch.duplicates == 0 &&
           batch.conflicts.isEmpty) {
         issue = _StatementIssue.empty;
+        skipped = _skipDetails(batch, context.english);
         continue;
       }
       await _confirmStatement(lib, source, revision, batch);
@@ -921,43 +934,78 @@ extension _Archive on _OverviewState {
       }
       final en = context.english;
       final n = batch.entries.length;
+      final reasons = _skipDetails(batch, en);
       if (n == 0 && !reviewed) {
         notice(
           en
-              ? 'No new entries · ${batch.duplicates} duplicates · ${batch.rejected} skipped'
-              : '没有新流水 · 重复 ${batch.duplicates} · 跳过 ${batch.rejected}',
+              ? 'No new entries · ${batch.duplicates} duplicates${reasons.isEmpty ? "" : " · $reasons"}'
+              : '没有新流水 · 重复 ${batch.duplicates}${reasons.isEmpty ? "" : " · $reasons"}',
         );
         return;
       }
       final target = en
           ? (book.demo ? 'sample ledger' : 'personal ledger')
           : (book.demo ? '示例账本' : '个人账本');
+      final cross = batch.fromSample == true && !book.demo;
+      final totals = <String, ({int paid, int earned})>{};
+      for (final e in batch.entries) {
+        final prior = totals[e.unit] ?? (paid: 0, earned: 0);
+        totals[e.unit] = (
+          paid: prior.paid + (e.income ? 0 : e.raw),
+          earned: prior.earned + (e.income ? e.raw : 0),
+        );
+      }
+      final details = [
+        if (n == 0)
+          en
+              ? 'No entries added. Skip these matches next time.'
+              : '未新增流水。再次导入时跳过已核对的记录。'
+        else
+          en
+              ? '$n new · ${batch.duplicates} duplicates · ${batch.rejected} skipped'
+              : '新增 $n 笔 · 已跳过重复 ${batch.duplicates} · 跳过 ${batch.rejected}',
+        if (reasons.isNotEmpty) reasons,
+        if (batch.fromSample != null)
+          en
+              ? 'Only income and expenses are added. Use Restore for the entire ledger.'
+              : '仅追加独立收支。要保留转账、还款、退款和计划，请用「从备份恢复」。',
+        if (n > 0 && !cross)
+          en
+              ? '${n - batch.unbound} linked by account name and currency. ${batch.unbound} unlinked.'
+              : '按同名同币种账户更新 ${n - batch.unbound} 笔余额，${batch.unbound} 笔未绑定。',
+        if (batch.unpriced > 0)
+          en
+              ? '${batch.unpriced} without rates retain their original currency.'
+              : '${batch.unpriced} 笔缺少报价，仅保留原币金额。',
+        if (n > 0) en ? 'Undo from a local backup.' : '可从本机备份撤回。',
+      ].join('\n');
       final ok = await archiveConfirm(
         n == 0
             ? (en ? 'Remember this review?' : '记住本次核对？')
             : (en ? 'Import into the $target?' : '导入到$target？'),
-        n == 0
-            ? (en
-                  ? 'No entries added. Skip these matches next time.'
-                  : '未新增流水。再次导入时跳过已核对的记录。')
-            : en
-            ? '$n new · ${batch.duplicates} duplicates · ${batch.rejected} skipped\n'
-                  'Matching CNY account balances will change. ${batch.unbound} unlinked. A local backup lets you undo this.'
-            : '新增 $n 笔 · 已跳过重复 ${batch.duplicates} · 跳过 ${batch.rejected}\n'
-                  '同名人民币账户会更新余额，${batch.unbound} 笔未绑定。可从本机备份撤回。',
+        details,
         n == 0 ? (en ? 'Save' : '保存') : (en ? 'Import' : '导入'),
+        caution: cross,
         summary: n == 0
             ? null
             : watchPrivacy(
                 (ctx) => Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (!hidden)
+                    if (cross)
                       Text(
-                        '${ctx.uiLabel('支出')} ¥${decimal(batch.entries.sum(Flow.expense))} · '
-                        '${ctx.uiLabel('收入')} ¥${decimal(batch.entries.sum(Flow.income))}',
+                        en
+                            ? 'This export is marked as sample data. It will be added to your personal ledger without linking accounts.'
+                            : '这份备份标为示例数据。确认后将追加到个人账本，不关联现有账户。',
                         style: type(14, weight: strong),
                       ),
+                    if (!hidden)
+                      for (final item in totals.entries)
+                        Text(
+                          '${ctx.uiLabel('支出')} ${cash(item.value.paid, item.key)} · '
+                          '${ctx.uiLabel('收入')} ${cash(item.value.earned, item.key)}',
+                          style: type(14, weight: strong),
+                        ),
                     const SizedBox(height: 6),
                     ConstrainedBox(
                       constraints: const BoxConstraints(maxHeight: 210),
@@ -994,7 +1042,7 @@ extension _Archive on _OverviewState {
                                     fitText(
                                       hidden
                                           ? '***'
-                                          : '${e.income ? '+' : '−'}¥${decimal(e.fen)}',
+                                          : '${e.income ? '+' : '−'}${cash(e.raw, e.unit)}',
                                       type(14, weight: strong),
                                     ),
                                   ],
