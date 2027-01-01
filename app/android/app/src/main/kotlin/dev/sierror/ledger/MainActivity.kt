@@ -250,6 +250,10 @@ class MainActivity : FlutterActivity() {
                     pendingRoute = null
                     reply.success(next)
                 }
+                "forgetBillNotices" -> {
+                    if (pendingRoute == "plans" || pendingRoute?.startsWith("notice:") == true) pendingRoute = null
+                    reminders.forget(reply)
+                }
                 "reminders" -> reminders.handle(call, reply)
                 "syncWidgets", "widgetState", "pinWidget", "widgetPreview" -> HomeWidgets.handle(this, call, reply)
                 "iconCache" -> reply.success(File(cacheDir, "brand-v1").absolutePath)

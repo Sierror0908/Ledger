@@ -525,6 +525,47 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a stale grouped result cannot open the replacement ledger journal',
+    (t) async {
+      setBookDay(DateTime.now());
+      final lib = _ReminderLibrary();
+      lib.preferences.addAll({'bill.enabled': true, 'bill.posted': true});
+      lib.personal.options.addAll({
+        'postDue': true,
+        'autoFrom': stamp(dateAt(-1)),
+      });
+      lib.personal.add(bill(-1).copy(auto: true));
+      lib.personal.add(bill(-1).copy(auto: true));
+      final messenger = t.binding.defaultBinaryMessenger;
+      String? result, route;
+      messenger.setMockMethodCallHandler(device, (call) async {
+        if (call.method == 'consumeRoute') return route;
+        if (call.method != 'reminders') return null;
+        if (call.arguments['operation'] == 'posted') {
+          expect(result, isNull);
+          result = call.arguments['route'] as String;
+        }
+        return {'granted': true};
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(device, null);
+        t.view.reset();
+      });
+      await mount(t, lib);
+      expect(result, startsWith('entries:'));
+      expect(lib.personal.records, hasLength(2));
+      route = 'notice:$result';
+      await mount(t, lib);
+      expect(find.text('全部流水'), findsWidgets);
+      lib.personal = basic();
+      await mount(t, lib);
+      expect(find.byKey(const Key('bill-reminders')), findsOneWidget);
+      expect(lib.personal.records, isEmpty);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
   for (final failure in <WriteStage?>[null, ...WriteStage.values]) {
     testWidgets(
       'automatic posting reports only its save stage and never retries ($failure)',
