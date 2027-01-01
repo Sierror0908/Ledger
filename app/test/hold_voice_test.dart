@@ -57,6 +57,79 @@ void main() {
   }
 
   testWidgets(
+    'a spoken purchase keeps merchant, item and exact fen until confirmation',
+    (t) async {
+      await start(t);
+      final g = await hold(t, add);
+      await g.up();
+      await t.pump();
+      reply.complete('京东177块6毛3买了巧克力');
+      await t.pumpAndSettle();
+      expect(book.records, hasLength(before));
+      expect(find.text('巧克力'), findsOneWidget);
+      expect(find.byKey(const Key('intake-price-6300')), findsNothing);
+      await t.tap(done);
+      await t.pumpAndSettle();
+      expect(book.records, hasLength(before + 1));
+      final saved = book.records.values.last;
+      expect(saved.raw, 17763);
+      expect(saved.title, '京东');
+      expect(saved.note, '巧克力');
+      expect(saved.categoryId, 'market');
+      expect(saved.income, isFalse);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets('correcting a quick voice entry keeps a separate saved draft', (
+    t,
+  ) async {
+    await start(t);
+    final previous = book.draft = {
+      'title': '上次的早餐',
+      'amount': '19.50',
+      'note': '给同事的',
+    };
+    final g = await hold(t, add);
+    await g.up();
+    reply.complete('京东177块6毛3买了巧克力');
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('key-8')));
+    await t.pumpAndSettle();
+    await t.pump(const Duration(milliseconds: 600));
+    expect(book.draft, same(previous));
+    await t.tap(done);
+    await t.pumpAndSettle();
+    expect(book.records, hasLength(before + 1));
+    expect(book.records.values.last.raw, 800);
+    expect(book.draft, same(previous));
+  });
+
+  testWidgets(
+    'an unpaid order offers correction and hides the transcript on privacy change',
+    (t) async {
+      await start(t);
+      final dynamic app = t.state(find.byType(Ledger));
+      app.chooseLocale('en');
+      await t.pumpAndSettle();
+      final g = await hold(t, add);
+      await g.up();
+      const phrase = '支付二十五块没有成功';
+      reply.complete(phrase);
+      await t.pumpAndSettle();
+      expect(find.text(phrase), findsOneWidget);
+      expect(find.text('Check payment status'), findsOneWidget);
+      expect(find.text('Edit text'), findsOneWidget);
+      owner.change(() => owner.hidden = true);
+      await t.pumpAndSettle();
+      expect(find.text(phrase), findsNothing);
+      expect(find.text('Edit text'), findsNothing);
+      expect(find.text('Amounts hidden'), findsWidgets);
+      expect(book.records, hasLength(before));
+    },
+  );
+
+  testWidgets(
     'holding the plus captures in place; releasing stops and only fills a draft',
     (t) async {
       await start(t);
