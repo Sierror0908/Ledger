@@ -25,7 +25,8 @@ internal object ResultTiming {
 
 internal object PaymentResults {
     private val success = setOf("支付成功", "付款成功", "支付完成", "付款完成",
-        "扫码付款成功", "扫码支付成功", "订单支付成功", "订单付款成功", "消费成功", "交易成功")
+        "扫码付款成功", "扫码支付成功", "订单支付成功", "订单付款成功", "消费成功", "交易成功",
+        "付款已成功", "支付已成功")
     private val completed = setOf("完成", "返回商家", "返回商户", "返回商家应用", "返回应用", "返回商家服务",
         "返回商户应用", "返回京东", "返回京东商城", "回首页", "返回首页", "继续购物", "返回商家小程序")
     private val returnCountdown = Regex("""^(?:[1-9]秒后(?:自动)?|自动)返回(?:商家|商户|应用|京东)(?:应用)?$""")
@@ -229,22 +230,54 @@ internal object PaymentResults {
     private val inlineRecipient = Regex("""^(向.{1,40}?付款|付款给.{1,40}?|支付给.{1,40}?|收款人[：:]?.{1,40}?|转账给.{1,40}?)([￥¥]\d[\d,.]*元?)$""")
     private val joinedPayment = Regex("""^(支付成功|付款成功)([￥¥]\d[\d,.]*元?|\d[\d,.]*元)((?:付款给|支付给|收款人[：:]?)[^￥¥\d]{1,40}?)(完成|返回商家)?$""")
     private val paidTo = Regex("""^向(.{1,40}?)付款$""")
-    private val secondary = Regex("""^(?:原价|商品金额|商品价格|订单金额|优惠金额|已优惠|商家优惠|商户优惠|平台优惠|优惠|立减|补贴|已立减)[：:]?$""")
+    private val secondary = Regex("""^(?:原价|商品金额|商品价格|订单金额|优惠金额|已优惠|商家优惠|商户优惠|平台优惠|优惠|立减|补贴|已立减|代金券|消费券|抵扣券|红包金额|节省金额)[：:]?$""")
     private val fieldBreak = Regex("""\s+(?=付款方式|支付方式|商家优惠|实际支付金额|实际付款金额|完成$|返回商家$)""")
     private val unresolvedSplit = setOf("支付中", "付款中", "交易中", "扣款中", "处理中", "待支付", "待付款", "收款成功")
     private val methodLabel = Regex("""^(?:付款方式|支付方式)[：:]?$""")
     private val partialStatus = setOf("扫码支付","扫码付款","支付","付款","转账","转出")
     private val forbiddenFragment = setOf("待","未","尚未","未能","不","请","确认","立即","取消","正在","等待")
+    private val checkoutSpaces = Regex("""[\s\p{Z}\u200B\u200E\u200F\u2060\uFEFF]+""")
+    private val brand = Regex("""^(?:支付宝|微信支付|支付结果[：:]|付款结果[：:])(?=(?:支付成功|付款成功|转账成功))""")
+    private val award = Regex("""^(?:[¥￥]?\d{1,4}(?:\.\d{1,2})?元)?(?:优惠券|抵扣券|代金券|立减券)(?:已到账|到账|已领取|已发放)$""")
+    private val reverseResult = Regex("""^([¥￥]\d[\d,.]*元?|\d[\d,.]*元)(支付成功|付款成功)(完成|返回商家)?$""")
+    private val paymentName = Regex("""^(?:收款方|收款人|付款给|支付给)[：:]?(.*)$""")
+    private val oneDigit = Regex("""^\d$""")
+
+    // A checkout may expose individual glyphs as nodes. Join only these
+    // exact headings. In particular, "成功" alone never signals a payment.
+    private fun checkoutFields(input: List<String>): List<String> {
+        val result = mutableListOf<String>()
+        var i = 0
+        while (i < input.size) {
+            var field = input[i++].replaceFirst(brand, "")
+            if (field.length == 1 && field[0] in "支付转" && i + 2 < input.size) {
+                val header = field + input[i] + input[i+1] + input[i+2]
+                if (header in success || header in resultTitles) {
+                    field = header
+                    i += 3
+                }
+            }
+            val reverse = reverseResult.matchEntire(field)
+            when {
+                reverse != null -> result.addAll(reverse.groupValues.drop(1).filter(String::isNotEmpty))
+                field.endsWith("按钮") && field.dropLast(2) in completed -> result.add(field.dropLast(2))
+                award.matches(field) -> result.add("优惠券")
+                else -> result.add(field)
+            }
+        }
+        return result
+    }
 
     // Rejoin only delimited pieces of a single field, never concatenate all
     // numbers on the page. Reject a broken suffix instead of booking its prefix.
-    private fun normalized(nodes: List<String>): List<String>? {
+    private fun normalized(nodes: List<String>, cashier: Boolean): List<String>? {
         if (nodes.size !in 1..128 || nodes.any { it.length > 320 }) return null
-        val raw = nodes.flatMap { it.lines() }.flatMap { it.trim().split(fieldBreak) }
-            .map { it.replace(spaces,"") }
+        val split = nodes.flatMap { it.lines() }.flatMap { it.trim().split(fieldBreak) }
+            .map { it.replace(if (cashier) checkoutSpaces else spaces,"") }
             .flatMap { if (retractable.matches(it)) listOf("待对方收款") else it.split(grouped) }
             .filter { it.isNotEmpty() }
-        if (raw.size > 160) return null
+        if (split.size > 160) return null
+        val raw = if (cashier) checkoutFields(split) else split
         val lines = mutableListOf<String>()
         var i = 0
         while (i < raw.size) {
@@ -290,7 +323,14 @@ internal object PaymentResults {
             }
             if (integerPart.matches(line) && raw.getOrNull(i)?.startsWith('.') == true) {
                 var suffix = raw[i++]
-                if (suffix == ".") suffix += raw.getOrNull(i++) ?: return null
+                if (suffix == ".") {
+                    val fraction = raw.getOrNull(i++) ?: return null
+                    suffix += fraction
+                    if (cashier && oneDigit.matches(fraction)) {
+                        if (!oneDigit.matches(raw.getOrNull(i).orEmpty())) return null
+                        suffix += raw[i++]
+                    }
+                }
                 if (!priceSuffix.matches(suffix)) return null
                 line += suffix
             }
@@ -306,6 +346,9 @@ internal object PaymentResults {
     // Parents can repeat the heading or heading + price of their children.
     // Only fold adjacent identical pairs, never combine separate receipts.
     private fun collapseDescriptions(lines: List<String>): List<String> {
+        val half = lines.size / 2
+        if (half >= 3 && lines.size % 2 == 0 && lines.take(half) == lines.drop(half))
+            return lines.take(half)
         val result = mutableListOf<String>()
         var i = 0
         while (i < lines.size) {
@@ -323,16 +366,50 @@ internal object PaymentResults {
         return result
     }
 
-    fun fields(nodes: List<String>, remittance: Boolean = false, container: Boolean = false): List<String>? {
-        val raw = normalized(nodes) ?: return null
+    private fun unsafeResult(lines: List<String>) = lines.size > 128 || lines.any {
+        it.length > 160 || excluded.containsMatchIn(it) && !payerCode.matches(it) ||
+            unresolved.containsMatchIn(it) && !waiting.matches(it) ||
+            notFinal.containsMatchIn(it) || "另付" in it || "另行支付" in it || "另外支付" in it
+    }
+
+    private fun hasPayerEvidence(lines: List<String>) = lines.indices.any { i ->
+        val line = lines[i]
+        val match = paymentName.matchEntire(line)
+        val name = match?.groupValues?.get(1)?.ifEmpty { lines.getOrNull(i + 1).orEmpty() }.orEmpty()
+        method.matches(line) || payerCode.matches(line) || (name.length in 1..40 &&
+            !invalidShop.containsMatchIn(name) && !money.matches(name) && name !in setOf("我","你","您"))
+    }
+
+    // Accessibility traversal need not follow the visual header/price order.
+    // Accept a standalone price only at a known boundary. Unknown headings
+    // (a balance, reward or payment request) never make an amount eligible.
+    private fun cashierPrice(lines: List<String>, i: Int): Boolean {
+        val price = lines[i]
+        if (!money.matches(price) || !(price.startsWith('¥') || price.startsWith('￥') ||
+                price.endsWith("元") || decimal.matches(price))) return false
+        val previous = lines.getOrNull(i - 1)
+        val next = lines.getOrNull(i + 1).orEmpty()
+        if (previous == null || previous in completed || previous == "支付宝" || previous == "微信支付")
+            return next in success || method.matches(next) || paymentName.matches(next)
+        if (method.matches(previous) || payerCode.matches(previous)) return true
+        val separateName = lines.getOrNull(i - 2)?.let { paymentName.matchEntire(it) }
+            ?.groupValues?.get(1) == ""
+        val name = if (separateName) previous else paymentName.matchEntire(previous)?.groupValues?.get(1)
+        return !name.isNullOrEmpty() && !invalidShop.containsMatchIn(name) && !money.matches(name)
+    }
+
+    fun fields(nodes: List<String>, remittance: Boolean = false, container: Boolean = false,
+               wallet: Boolean = false): List<String>? {
+        val raw = normalized(nodes, wallet) ?: return null
         val lines = if (container) collapseDescriptions(raw) else raw
-        if (lines.size > 128 || lines.any { it.length > 160 ||
-                excluded.containsMatchIn(it) && !payerCode.matches(it) ||
-                unresolved.containsMatchIn(it) && !waiting.matches(it) ||
-                notFinal.containsMatchIn(it) || "另付" in it || "另行支付" in it || "另外支付" in it }) return null
+        if (unsafeResult(lines)) return null
         val signed = container && lines.any { it in resultTitles } && lines.any { signedTransfer.matches(it) }
         val returned = container && "返回" in lines && lines.any { method.matches(it) || payerCode.matches(it) }
-        if (lines.none { it in completed } && !signed && !returned) return null
+        // Some immediate wallet results omit the bottom button from the
+        // accessible tree. A separate payment method or payee can corroborate
+        // the heading only on a review-only cashier. Never use this for OCR.
+        if (lines.none { it in completed } && !signed && !returned &&
+            !(wallet && lines.any { it in success } && hasPayerEvidence(lines))) return null
         if (!remittance && !transferText(lines) &&
             (lines.count { it in success } != 1 || lines.any {
                 ("收款" in it && !recipient.matches(it) && !payerCode.matches(it)) || "收钱" in it || "已收" in it ||
@@ -344,9 +421,33 @@ internal object PaymentResults {
 
     fun parse(pkg: String, nodes: List<String>): PaymentResult? = event(pkg, nodes) as? PaymentResult
 
+    // Only classify a rejected tree. Return a code, never any source fields.
+    fun failure(nodes: List<String>, remittance: Boolean, container: Boolean): String {
+        val lines = normalized(nodes, container) ?: return "incomplete"
+        if (remittance || transferText(lines)) return "unverifiedTransfer"
+        if (lines.none { it in success }) return "noSuccess"
+        if (unsafeResult(lines)) return "incomplete"
+        val totals = mutableSetOf<Long>()
+        val receipt = lines.takeWhile { !ad.containsMatchIn(it) }
+        for ((i,line) in receipt.withIndex()) {
+            if (secondary.matches(receipt.getOrNull(i - 1).orEmpty())) continue
+            val detail = label.matchEntire(line)
+            val value = detail?.groupValues?.get(2)?.ifEmpty { receipt.getOrNull(i + 1).orEmpty() } ?: line
+            val match = money.matchEntire(value) ?: continue
+            if (detail != null || value.contains('¥') || value.contains('￥') || value.endsWith("元") ||
+                decimal.matches(value)) amountFen(match)?.let(totals::add)
+        }
+        return when {
+            totals.size > 1 -> "ambiguousAmount"
+            totals.isEmpty() -> "missingAmount"
+            else -> "incomplete"
+        }
+    }
+
     fun event(pkg: String, nodes: List<String>, remittance: Boolean = false, container: Boolean = false): PaymentEvent? {
         val source = PaymentParser.source(pkg) ?: return null
-        val data = fields(nodes, remittance, container) ?: return null
+        val wallet = container && (source == "ali" || source == "wx")
+        val data = fields(nodes, remittance, container, wallet) ?: return null
         if (remittance || transferText(data)) {
             if (source == "shop" || source == "union") return null
             // FlyBird can render a signed debit and a separate "给…" line
@@ -398,6 +499,7 @@ internal object PaymentResults {
             // Some WeChat/Alipay receipts put the shop between the success
             // heading and the amount. Inferred layouts always require review.
             if (line in success && !money.matches(candidate) && next.length in 2..40 &&
+                next !in completed && next != "更多" && next !in success && !payerCode.matches(next) &&
                 !invalidShop.containsMatchIn(next) && !ad.containsMatchIn(next) &&
                 !recipient.matches(next) && !label.matches(next) && !secondary.matches(next)) {
                 val following = lines.getOrNull(i + 2).orEmpty()
@@ -444,7 +546,7 @@ internal object PaymentResults {
             } else orderNumber(line)
             number?.let(orders::add)
         }
-        if (!anchored) return null
+        if (!anchored && !(wallet && lines.indices.any { cashierPrice(lines,it) })) return null
         if ("交易成功" in lines && !labeled) return null
         if (source == "shop" && !labeled && orders.isEmpty()) return null
         val fen = amounts.singleOrNull() ?: return null

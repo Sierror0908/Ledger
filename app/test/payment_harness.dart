@@ -39,6 +39,8 @@ class PaymentFixture {
   bool notifications = false, screen = false, waiting = false;
   bool? notificationConnected, screenEnabled;
   bool failRead = false, failConsume = false;
+  Future<void> Function(String method)? beforePayment;
+  bool failConfig = false;
   Map settings = {};
   Future<void> start(
     WidgetTester tester, {
@@ -61,7 +63,10 @@ class PaymentFixture {
     }
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(device, (call) async {
-      if (call.method.startsWith('payment')) calls.add(call.method);
+      if (call.method.startsWith('payment')) {
+        calls.add(call.method);
+        await beforePayment?.call(call.method);
+      }
       if (call.method == 'pickReceipts') return images;
       if (call.method == 'paymentRead') {
         if (failRead) throw PlatformException(code: 'read');
@@ -84,6 +89,7 @@ class PaymentFixture {
         };
       }
       if (call.method == 'paymentConfig') {
+        if (failConfig) throw PlatformException(code: 'config');
         settings = call.arguments as Map;
         legacy = settings['reviewedV2'] != true;
       }

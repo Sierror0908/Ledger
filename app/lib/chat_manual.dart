@@ -71,7 +71,7 @@ final ledgerHelp = Map<String, (String, String)>.unmodifiable({
   if (paymentCaptureEnabled) ...{
     'automatic': (
       SettingPage.payments.command,
-      '在个人账本打开${SettingPage.payments.path}，选择支付渠道或展开「选择应用」开启购物应用，再授权「支付成功页」或「支付通知」。云闪付可绑定账户，与购物应用一样逐笔核对。微信支付、支付宝绑定账户并开启「自动入账」后，回到账本时会记入明确的人民币消费。',
+      '在个人账本打开${SettingPage.payments.path}，选好应用，再授权「支付成功页」或「支付通知」。购物应用在「选择应用」里开启。云闪付回执可能缺少实际扣款卡，绑定账户后也需逐笔核对。微信支付、支付宝可为明确的人民币消费开启「自动入账」。',
     ),
     'paymentMissed': (
       SettingPage.payments.command,
@@ -430,6 +430,7 @@ final _manualIndex = [
       'billing',
       '起始日期|开始记账|到期自动|自动(扣|记账).*(订阅|周期)|(订阅|周期|账单|计划).*自动(扣|入账|记账|记一笔)',
     ),
+    ('automatic', '云闪付.*(逐笔|核对)'),
     ('paymentReview', '待确认|(自动记账|支付通知|支付成功页|$_reviewApps).*(核对|重复|处理)'),
     (paymentCaptureEnabled ? 'paymentMissed' : 'screenshot', _paymentMiss),
     (

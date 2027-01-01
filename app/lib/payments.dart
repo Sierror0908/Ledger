@@ -27,6 +27,16 @@ class _Payments extends ChangeNotifier {
   final conflicts = <String>{};
   final possibleTransfers = <String>{};
   final otherSources = <String>{};
+  // A pending write is local feedback, not a change to every control.
+  final operation = ValueNotifier<String?>(null);
+  Json? displayed;
+  Completer<void>? reading;
+  @override
+  void dispose() {
+    operation.dispose();
+    super.dispose();
+  }
+
   PaymentReceipt selected(PaymentReceipt row) =>
       (edits[row.id] ?? row).forAccount(cards[row.id]);
   final choices = <String, Category>{};
@@ -41,26 +51,30 @@ class _Payments extends ChangeNotifier {
 }
 
 extension _PaymentActions on _OverviewState {
+  // Font, keyboard or lifecycle changes can rebuild this route even without
+  // a payment notification. Show a coherent configuration until read-back.
+  Json get _paymentOptions => payments.displayed ?? book.options;
   bool get _hasAutoSource =>
-      book.options['payment.wx'] == true || book.options['payment.ali'] == true;
+      _paymentOptions['payment.wx'] == true ||
+      _paymentOptions['payment.ali'] == true;
   List<String> get _selectedShops {
-    final saved = book.options['payment.shopApps'];
+    final saved = _paymentOptions['payment.shopApps'];
     return saved is List
         ? PaymentReceipt.shoppingApps.keys.where(saved.contains).toList()
         : const [];
   }
 
   bool get _shoppingOn =>
-      book.options['payment.shop'] == true && _selectedShops.isNotEmpty;
+      _paymentOptions['payment.shop'] == true && _selectedShops.isNotEmpty;
   bool get _hasReviewSource =>
-      book.options['payment.union'] == true || _shoppingOn;
+      _paymentOptions['payment.union'] == true || _shoppingOn;
   bool get _hasPaymentSource => _hasAutoSource || _hasReviewSource;
   bool get _paymentNotifications =>
-      !payments.legacy && book.options['payment.notifications'] == true;
+      !payments.legacy && _paymentOptions['payment.notifications'] == true;
   bool get _paymentScreen =>
-      !payments.legacy && book.options['payment.screen'] == true;
+      !payments.legacy && _paymentOptions['payment.screen'] == true;
   bool get _paymentAutomatic =>
-      !payments.legacy && book.options['payment.auto'] == true;
+      !payments.legacy && _paymentOptions['payment.auto'] == true;
   // System permission alone does not mean Android has bound the service.
   // A previously captured receipt still follows the review rules below.
   bool get _notificationsLive =>
@@ -76,10 +90,10 @@ extension _PaymentActions on _OverviewState {
       (_notificationsLive || _screenLive);
   bool get _hasPaymentAccount => PaymentReceipt.automaticSources.any(
     (id) =>
-        book.options['payment.$id'] == true &&
+        _paymentOptions['payment.$id'] == true &&
         book.activeAccounts.any(
           (a) =>
-              a.id == book.options['payment.$id.account'] &&
+              a.id == _paymentOptions['payment.$id.account'] &&
               PaymentReceipt.usable(a),
         ),
   );
@@ -109,6 +123,9 @@ extension _PaymentActions on _OverviewState {
       state.again = true;
       return;
     }
+    // A callback from paymentConfig is already covered by this read.
+    state.again = false;
+    final done = state.reading = Completer<void>();
     state.busy = true;
     final original = book;
     final scope = _paymentScope;
@@ -117,6 +134,7 @@ extension _PaymentActions on _OverviewState {
         'paymentRead',
         scope,
       );
+      state.displayed = null;
       if (!mounted ||
           !identical(book, original) ||
           !_paymentsAllowed ||
@@ -210,6 +228,7 @@ extension _PaymentActions on _OverviewState {
             !state.otherSources.contains(row.id) &&
             (row.screen ? state.screenGranted : state.granted) &&
             state.configured &&
+            !state.configFailed &&
             !diskIssue &&
             !state.cards.containsKey(row.id) &&
             !state.edits.containsKey(row.id) &&
@@ -295,12 +314,15 @@ extension _PaymentActions on _OverviewState {
     } on Exception {
       state.readFailed = true;
     } finally {
+      state.displayed = null;
+      state.reading = null;
+      done.complete();
       state.busy = false;
       if (mounted) {
-        state.update();
         if (state.again) {
-          state.again = false;
           unawaited(refreshPayments(force: state.open));
+        } else {
+          state.update();
         }
       }
     }
@@ -330,9 +352,19 @@ extension _PaymentActions on _OverviewState {
     }
   }
 
-  Future<void> _paymentSetting(String key, dynamic value) async {
-    if (payments.busy || !_paymentsAllowed) return;
+  Future<void> _paymentSetting(
+    String key,
+    dynamic value, {
+    String? indicator,
+  }) async {
     final original = book;
+    // Returning from an account editor or Android can coincide with a read.
+    // Wait for that snapshot before evaluating grants instead of losing the tap.
+    while (payments.reading != null && payments.operation.value == null) {
+      await payments.reading!.future;
+      if (!mounted || !identical(original, book)) return;
+    }
+    if (payments.busy || !_paymentsAllowed) return;
     final opts = book.options;
     final en = context.english;
     final screen = key == 'payment.screen';
@@ -407,8 +439,33 @@ extension _PaymentActions on _OverviewState {
         return;
       }
     }
+    final fields = {
+      key,
+      'payment.scope',
+      'payment.grant',
+      'payment.reviewedV2',
+      'payment.notifications',
+      'payment.screen',
+      'payment.pictures',
+      'payment.auto',
+      'payment.shop',
+    };
+    final previous = Map<String, dynamic>.of(opts);
+    final legacy = payments.legacy;
+    void restore() {
+      for (final k in fields) {
+        if (previous.containsKey(k)) {
+          opts[k] = previous[k];
+        } else {
+          opts.remove(k);
+        }
+      }
+      payments.legacy = legacy;
+    }
+
     payments.busy = true;
-    payments.update();
+    payments.operation.value = indicator ?? key;
+    var saved = false;
     try {
       opts['payment.scope'] ??= _Payments.nonce();
       opts['payment.grant'] = _Payments.nonce();
@@ -446,15 +503,20 @@ extension _PaymentActions on _OverviewState {
         'screen': _paymentScreen,
         'pictures': opts['payment.pictures'] == true,
       };
+      payments.displayed = previous;
       // Disable an input before attempting a disk write. Never enable it
       // until the new settings and consent nonce have been saved.
       if (revoke) {
         await device.invokeMethod<void>('paymentConfig', config);
       }
-      final ok = await persist();
+      saved = await persist();
       if (!mounted || !identical(original, book)) return;
-      // Write failures have a persistent, stage-specific retry in _WriteStatus.
-      if (!ok) return;
+      // A successful revoke must stay off even if the local write failed.
+      // Never let a later retry silently grant a failed expansion of access.
+      if (!saved) {
+        if (!revoke) restore();
+        return;
+      }
       if (!revoke) {
         await device.invokeMethod<void>('paymentConfig', config);
       }
@@ -466,10 +528,20 @@ extension _PaymentActions on _OverviewState {
         await _accessSettings(screen);
       }
     } on Exception {
+      if (!mounted || !identical(original, book)) return;
+      restore();
       payments.configFailed = true;
+      if (saved) await persist();
+      if (mounted && !payments.open) {
+        notice(
+          en ? 'Settings did not sync. Reconnect Ledger.' : '设置未同步，请重新绑定本机',
+        );
+      }
     } finally {
       payments.busy = false;
       if (mounted) await refreshPayments(force: true);
+      payments.displayed = null;
+      if (mounted) payments.operation.value = null;
     }
   }
 
@@ -660,7 +732,7 @@ extension _PaymentActions on _OverviewState {
       await surface<void>(
         (_) => ListenableBuilder(
           listenable: Listenable.merge([payments, widget.writeStatus]),
-          builder: (ctx, _) => watchPrivacy(paymentBody),
+          builder: (ctx, _) => paymentBody(ctx),
         ),
         routeName: 'notifications',
       );
@@ -695,10 +767,10 @@ extension _PaymentActions on _OverviewState {
               : '先查待确认支付和最近流水。点「截图补记」选图，仅在本机识别，退出核对时丢弃未保存的草稿。',
         ),
         (
-          en ? 'Payment and shopping apps' : '支付渠道与购物应用',
+          en ? 'Why review UnionPay?' : '云闪付为什么要核对？',
           en
-              ? 'Choose the apps and a capture method. Only some payment confirmations can be read. Review UnionPay and shopping payments individually. If two apps report one payment, keep one entry.'
-              : '选好应用后，再开启识别方式。仅部分付款回执可识别。云闪付和购物应用逐笔核对，同一笔付款在两处出现时只记一次。',
+              ? 'A receipt may omit the card charged. Check the payment account and amount. If a store reports the same payment, keep only one entry.'
+              : '回执不一定能看出实际扣款卡。请核对账户和金额，购物应用也报了同一笔时只记一次。',
         ),
         (
           en ? 'Transfers' : '转账',
@@ -722,18 +794,24 @@ extension _PaymentActions on _OverviewState {
     final authorized = _captureLive && !diskIssue;
     final hasCard = _hasPaymentAccount;
     final onlySource = PaymentReceipt.automaticSources
-        .where((id) => book.options['payment.$id'] == true)
+        .where((id) => _paymentOptions['payment.$id'] == true)
         .singleOrNull;
     final shops = _selectedShops;
     final en = ctx.english;
     final accounts = book.activeAccounts.where(PaymentReceipt.usable).toList();
     Future<void> choose(String source) async {
+      if (p.operation.value != null) return;
+      final original = book;
       final value = await settlementCard(
         book.options['payment.$source.account'] as String? ?? '',
         allowNew: true,
       );
       if (mounted &&
+          ctx.mounted &&
+          identical(original, book) &&
+          book.options['payment.$source'] == true &&
           value != null &&
+          (value.isEmpty || PaymentReceipt.usable(book.card(value))) &&
           value != book.options['payment.$source.account']) {
         await _paymentSetting('payment.$source.account', value);
       }
@@ -743,10 +821,55 @@ extension _PaymentActions on _OverviewState {
       padding: const EdgeInsets.fromLTRB(8, 7, 8, 12),
       child: Text(text, style: type(14, height: 1.5, color: ctx.secondary)),
     );
-    List<Widget> source(String id, String name, {bool shopping = false}) {
+    final duration = reduce || MediaQuery.disableAnimationsOf(ctx)
+        ? Duration.zero
+        : const Duration(milliseconds: 180);
+    Widget resize(String section, Widget child) => AnimatedSize(
+      key: ValueKey('payment-group-$section'),
+      alignment: Alignment.topCenter,
+      duration: duration,
+      curve: Curves.easeOutCubic,
+      child: child,
+    );
+    // Keep the contents in place as a group closes. Removing them first
+    // would leave a blank panel above the following settings during collapse.
+    Widget expand(bool open, List<Widget> rows) =>
+        TweenAnimationBuilder<double>(
+          tween: Tween(end: open ? 1 : 0),
+          duration: duration,
+          curve: Curves.easeOutCubic,
+          child: Column(
+            children: [
+              for (final row in rows) ...[
+                if (ctx.classic)
+                  Divider(
+                    height: .5,
+                    thickness: .5,
+                    indent: 50,
+                    color: ctx.text.withValues(alpha: .10),
+                  )
+                else
+                  _rule(ctx, indent: 14),
+                row,
+              ],
+            ],
+          ),
+          builder: (_, amount, child) => amount == 0
+              ? const SizedBox.shrink()
+              : ClipRect(
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    heightFactor: amount,
+                    child: IgnorePointer(ignoring: !open, child: child),
+                  ),
+                ),
+        );
+    Widget source(String id, String name, {bool shopping = false}) {
       final key = 'payment.$id';
-      final enabled = shopping ? shops.contains(id) : book.options[key] == true;
-      final account = book.options['$key.account'] as String? ?? '';
+      final enabled = shopping
+          ? shops.contains(id)
+          : _paymentOptions[key] == true;
+      final account = _paymentOptions['$key.account'] as String? ?? '';
       final brand = id == 'waimai' || id == 'eleme'
           ? null
           : brandForTitle(name);
@@ -777,17 +900,19 @@ extension _PaymentActions on _OverviewState {
           ? _paymentSetting('payment.shopApps', [
               ...shops.where((s) => s != id),
               if (!enabled) id,
-            ])
-          : _paymentSetting(key, !enabled);
-      return [
-        _ServiceRow(
-          title,
-          p.busy ? null : toggle,
-          detail: detail,
-          key: Key('notice-$id'),
-          icon: fallback,
-          leading: cache == null || brand == null
-              ? null
+            ], indicator: 'notice-$id')
+          : _paymentSetting(key, !enabled, indicator: 'notice-$id');
+      final control = _ServiceRow(
+        title,
+        toggle,
+        detail: detail,
+        key: Key('notice-$id'),
+        icon: fallback,
+        leading: _paymentProgress(
+          ctx,
+          'notice-$id',
+          cache == null || brand == null
+              ? _SettingsGlyph(fallback, ctx.text)
               : ValueListenableBuilder(
                   valueListenable: cache.slot(brand),
                   child: _SettingsGlyph(fallback, ctx.text),
@@ -795,27 +920,41 @@ extension _PaymentActions on _OverviewState {
                       ? glyph!
                       : BrandTile(bytes, 24, brand: brand, fallback: glyph),
                 ),
-          on: enabled,
         ),
-        if (enabled && !shopping)
-          Padding(
-            padding: const EdgeInsets.only(left: 34),
-            child: _ServiceRow(
-              ctx.english ? 'Default account' : '默认付款账户',
-              p.busy ? null : () => choose(id),
-              key: Key('payment-account-$id'),
-              value: account.isEmpty
-                  ? '未绑定'
-                  : accounts.where((a) => a.id == account).firstOrNull?.name ??
-                        '请重选',
+        on: enabled,
+      );
+      if (shopping) return control;
+      return Column(
+        key: ValueKey('payment-group-$id'),
+        children: [
+          control,
+          expand(enabled, [
+            Padding(
+              padding: const EdgeInsets.only(left: 34),
+              child: _ServiceRow(
+                ctx.english ? 'Default account' : '默认付款账户',
+                () => choose(id),
+                key: Key('payment-account-$id'),
+                value: account.isEmpty
+                    ? '未绑定'
+                    : accounts
+                              .where((a) => a.id == account)
+                              .firstOrNull
+                              ?.name ??
+                          '请重选',
+              ),
             ),
-          ),
-      ];
+          ]),
+        ],
+      );
     }
 
     return Scaffold(
+      // Only the account editor above this route owns the keyboard.
+      resizeToAvoidBottomInset: false,
       backgroundColor: ctx.sheet,
       body: SafeArea(
+        maintainBottomViewPadding: true,
         child: Column(
           children: [
             Padding(
@@ -847,13 +986,27 @@ extension _PaymentActions on _OverviewState {
                     ActionIcon(
                       Icons.refresh_rounded,
                       '刷新',
-                      () => refreshPayments(force: true),
+                      () async {
+                        if (p.busy) return;
+                        p.operation.value = 'refresh';
+                        try {
+                          await refreshPayments(force: true);
+                        } finally {
+                          if (mounted) p.operation.value = null;
+                        }
+                      },
+                      glyph: _paymentProgress(
+                        ctx,
+                        null,
+                        Icon(Icons.refresh_rounded, size: 23, color: ctx.text),
+                      ),
                     ),
                 ],
               ),
             ),
             Expanded(
               child: ListView(
+                key: const PageStorageKey('payment-settings-list'),
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 32),
                 children: [
                   if (!_paymentsAllowed) ...[
@@ -871,7 +1024,7 @@ extension _PaymentActions on _OverviewState {
                       ),
                     ]),
                   ] else ...[
-                    _paymentHeader(ctx),
+                    resize('status', _paymentHeader(ctx)),
                     if (!hidden && p.rows.isNotEmpty)
                       _Section([
                         _ServiceRow(
@@ -896,90 +1049,100 @@ extension _PaymentActions on _OverviewState {
                             ? 'Inbox full. Check recent bills.'
                             : '待确认已满，请核对最近的账单',
                       ),
-                    _Section.preferences([
-                      ...source('wx', '微信支付'),
-                      ...source('ali', '支付宝'),
-                      ...source('union', '云闪付'),
-                    ], title: en ? 'Payment apps' : '支付渠道'),
-                    _Section.preferences([
-                      _ServiceRow(
-                        en ? 'Choose apps' : '选择应用',
-                        () {
-                          p.shopsExpanded = !p.shopsExpanded;
-                          p.update();
-                        },
-                        key: const Key('payment-shops'),
-                        icon: Icons.shopping_bag_outlined,
-                        value: shops.isEmpty
-                            ? (en ? 'None' : '未选择')
-                            : !_shoppingOn
-                            ? (en ? 'Paused' : '已暂停')
-                            : (en
-                                  ? '${shops.length} selected'
-                                  : '已选 ${shops.length} 个'),
-                        chevron: false,
-                        trailing: Icon(
-                          p.shopsExpanded
-                              ? Icons.expand_less_rounded
-                              : Icons.expand_more_rounded,
-                          color: ctx.secondary,
-                        ),
-                      ),
-                      if (p.shopsExpanded)
-                        for (final e in PaymentReceipt.shoppingApps.entries)
-                          Padding(
-                            padding: const EdgeInsets.only(left: 20),
-                            child: source(
-                              e.key,
-                              e.value,
-                              shopping: true,
-                            ).single,
-                          ),
-                      if (shops.isNotEmpty)
-                        _ServiceRow(
-                          en ? 'Capture selected apps' : '识别所选应用',
-                          p.busy
-                              ? null
-                              : () => _paymentSetting(
+                    KeyedSubtree(
+                      key: const ValueKey('payment-channels'),
+                      child: _Section.preferences([
+                        source('wx', '微信支付'),
+                        source('ali', '支付宝'),
+                        source('union', '云闪付'),
+                      ], title: en ? 'Payment apps' : '支付渠道'),
+                    ),
+                    KeyedSubtree(
+                      key: const ValueKey('payment-group-apps'),
+                      child: _Section.preferences([
+                        Column(
+                          children: [
+                            _ServiceRow(
+                              en ? 'Choose apps' : '选择应用',
+                              () {
+                                if (p.operation.value != null) return;
+                                p.shopsExpanded = !p.shopsExpanded;
+                                p.update();
+                              },
+                              key: const Key('payment-shops'),
+                              icon: Icons.shopping_bag_outlined,
+                              value: shops.isEmpty
+                                  ? (en ? 'None' : '未选择')
+                                  : !_shoppingOn
+                                  ? (en ? 'Paused' : '已暂停')
+                                  : (en
+                                        ? '${shops.length} selected'
+                                        : '已选 ${shops.length} 个'),
+                              chevron: false,
+                              trailing: Icon(
+                                p.shopsExpanded
+                                    ? Icons.expand_less_rounded
+                                    : Icons.expand_more_rounded,
+                                color: ctx.secondary,
+                              ),
+                            ),
+                            expand(p.shopsExpanded, [
+                              for (final e
+                                  in PaymentReceipt.shoppingApps.entries)
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 20),
+                                  child: source(e.key, e.value, shopping: true),
+                                ),
+                            ]),
+                            expand(shops.isNotEmpty, [
+                              _ServiceRow(
+                                en ? 'Capture selected apps' : '识别所选应用',
+                                () => _paymentSetting(
                                   'payment.shop',
                                   !_shoppingOn,
                                 ),
-                          key: const Key('notice-shop'),
-                          on: _shoppingOn,
-                          icon: Icons.checklist_rounded,
+                                key: const Key('notice-shop'),
+                                on: _shoppingOn,
+                                icon: Icons.checklist_rounded,
+                              ),
+                            ]),
+                          ],
                         ),
-                    ], title: en ? 'Shopping apps · Review' : '购物应用 · 逐笔核对'),
+                      ], title: en ? 'Shopping apps · Review' : '购物应用 · 逐笔核对'),
+                    ),
                     if (on ||
                         p.granted ||
                         p.screenEnabled ||
                         _paymentScreen ||
                         _paymentNotifications)
-                      _Section.preferences([
-                        ..._paymentMethod(ctx, screen: false),
-                        ..._paymentMethod(ctx, screen: true),
-                        if (_hasAutoSource &&
-                            _paymentScreen &&
-                            (p.screenGranted ||
-                                book.options['payment.pictures'] == true) &&
-                            p.canReadPictures)
-                          _ServiceRow(
-                            ctx.english ? 'Image fallback' : '图片补识别',
-                            p.busy
-                                ? null
-                                : () => _paymentSetting(
-                                    'payment.pictures',
-                                    book.options['payment.pictures'] != true,
-                                  ),
-                            key: const Key('payment-pictures'),
-                            icon: Icons.image_outlined,
-                            on: book.options['payment.pictures'] == true,
-                            detail: p.screenGranted
-                                ? ''
-                                : ctx.english
-                                ? 'Paused'
-                                : '已暂停',
-                          ),
-                      ], title: ctx.english ? 'Capture' : '识别方式'),
+                      resize(
+                        'methods',
+                        _Section.preferences([
+                          ..._paymentMethod(ctx, screen: false),
+                          ..._paymentMethod(ctx, screen: true),
+                          if (_hasAutoSource &&
+                              _paymentScreen &&
+                              (p.screenGranted ||
+                                  _paymentOptions['payment.pictures'] ==
+                                      true) &&
+                              p.canReadPictures)
+                            _ServiceRow(
+                              ctx.english ? 'Image fallback' : '图片补识别',
+                              () => _paymentSetting(
+                                'payment.pictures',
+                                book.options['payment.pictures'] != true,
+                              ),
+                              key: const Key('payment-pictures'),
+                              icon: Icons.image_outlined,
+                              on: _paymentOptions['payment.pictures'] == true,
+                              detail: p.screenGranted
+                                  ? ''
+                                  : ctx.english
+                                  ? 'Paused'
+                                  : '已暂停',
+                            ),
+                        ], title: ctx.english ? 'Capture' : '识别方式'),
+                      ),
                     if (_hasAutoSource && (authorized || _paymentAutomatic))
                       _Section.preferences(
                         [
@@ -988,16 +1151,14 @@ extension _PaymentActions on _OverviewState {
                               onlySource != null)
                             _ServiceRow(
                               '自动入账',
-                              p.busy ? null : () => choose(onlySource),
+                              () => choose(onlySource),
                               key: const Key('payment-auto'),
                               value: ctx.english ? 'Link account' : '绑定付款账户',
                             )
                           else
                             _ServiceRow(
                               '自动入账',
-                              p.busy ||
-                                      !(authorized && hasCard ||
-                                          _paymentAutomatic)
+                              !(authorized && hasCard || _paymentAutomatic)
                                   ? null
                                   : () => _paymentSetting(
                                       'payment.auto',
@@ -1043,7 +1204,7 @@ extension _PaymentActions on _OverviewState {
         screen
             ? (en ? 'Payment result' : '支付成功页')
             : (en ? 'Notifications' : '支付通知'),
-        p.busy || (!_hasPaymentSource && !enabled)
+        !_hasPaymentSource && !enabled
             ? null
             : () => _paymentSetting(key, !enabled),
         key: Key(key),
@@ -1068,6 +1229,31 @@ extension _PaymentActions on _OverviewState {
         ),
     ];
   }
+
+  Widget _paymentProgress(BuildContext ctx, String? source, Widget child) =>
+      ValueListenableBuilder<String?>(
+        valueListenable: payments.operation,
+        child: child,
+        builder: (_, operation, child) {
+          if (operation == null ||
+              (source == null
+                  ? operation.startsWith('notice-')
+                  : operation != source)) {
+            return child!;
+          }
+          return SizedBox.square(
+            dimension: source == null ? 23 : 24,
+            child: CircularProgressIndicator(
+              key: Key('payment-progress-$operation'),
+              semanticsLabel: operation == 'refresh'
+                  ? (ctx.english ? 'Refreshing' : '刷新中')
+                  : (ctx.english ? 'Saving' : '保存中'),
+              strokeWidth: 2,
+              color: ctx.link,
+            ),
+          );
+        },
+      );
 
   Future<void> _openPaymentInbox() {
     if (!paymentCaptureEnabled || book.demo) return Future<void>.value();

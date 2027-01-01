@@ -38,13 +38,13 @@ class PaymentResultService : AccessibilityService() {
     private class Visit(val page: PaymentWindow, val grant: String) {
         val pkg get() = page.pkg
         val window get() = page.id
-        var attempts = 0
+        val reads = PaymentReads(page.container)
+        val failure = PaymentFailure()
         var checkedAt = 0L
         var changedDuringRead = false
         var delivered = false
         var inspectedImage = false
         var waiting = false
-        var reported = false
         @Volatile var ready: PaymentEvent? = null
     }
     private val main = Handler(Looper.getMainLooper())
@@ -110,10 +110,10 @@ class PaymentResultService : AccessibilityService() {
         main.removeCallbacks(inspect)
     }
 
-    private fun failure(v: Visit, code: String) {
-        if (v.reported || v.waiting || v.delivered) return
-        v.reported = true
-        PaymentBuffer.report(this, code)
+    private fun failure(v: Visit, code: String? = null) {
+        if (v.waiting || v.delivered) return
+        if (code != null) v.failure.observe(code)
+        v.failure.pending()?.let { PaymentBuffer.report(this, it) }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
@@ -155,19 +155,15 @@ class PaymentResultService : AccessibilityService() {
     }
 
     private var scheduledAt: Long? = null
-    private fun schedule(v: Visit, changed: Boolean = false) {
+    private fun schedule(v: Visit, changed: Boolean = false): Boolean {
         val now = SystemClock.uptimeMillis()
         val elapsed = now - v.checkedAt
-        // The cashier can stay in one activity from authorisation to receipt.
-        // Coalesce layout events instead of missing a short-lived success view.
-        val delay = if (v.page.container && changed && v.attempts >= 3)
-            ((if (v.attempts < 10) 200L else 450L) - elapsed).coerceAtLeast(0L)
-        else ResultTiming.delay(v.attempts, elapsed, changed) ?: return
+        val delay = v.reads.delay(elapsed, changed) ?: return false
         val at = now + delay
-        if ((scheduledAt ?: Long.MAX_VALUE) <= at) return
+        if ((scheduledAt ?: Long.MAX_VALUE) <= at) return true
         main.removeCallbacks(inspect)
         scheduledAt = at
-        main.postAtTime(inspect, at)
+        return main.postAtTime(inspect, at)
     }
     private fun current(v: Visit): Boolean = visit === v &&
         !getSystemService(KeyguardManager::class.java).isKeyguardLocked &&
@@ -178,12 +174,15 @@ class PaymentResultService : AccessibilityService() {
         if (reading || v.delivered || !current(v)) return
         reading = true
         v.changedDuringRead = false
-        v.attempts++
+        v.reads.begin()
         v.checkedAt = SystemClock.uptimeMillis()
         reader.execute {
             val nodes = runCatching { visibleFields(v) }.getOrNull()
             val result = runCatching { nodes?.let(v.page::parse) }.getOrNull()
-            val imageCandidate = result == null && !v.inspectedImage && v.attempts >= 3 &&
+            if (result == null) v.failure.observe(
+                runCatching { v.page.failure(nodes) }.getOrDefault("incomplete")
+            )
+            val imageCandidate = result == null && !v.inspectedImage && v.reads.attempts >= 3 &&
                 Build.VERSION.SDK_INT >= 34 && PaymentBuffer.pictures(this) &&
                 runCatching { nodes?.let(v.page::mayReadImage) == true }.getOrDefault(false)
             if (result != null && current(v)) v.ready = result
@@ -192,13 +191,9 @@ class PaymentResultService : AccessibilityService() {
                 if (current(v)) {
                     when {
                         accept(v, v.ready) -> Unit
-                        v.attempts < 3 || v.changedDuringRead -> schedule(v, changed = v.changedDuringRead)
+                        schedule(v, changed = v.changedDuringRead) -> Unit
                         imageCandidate && Build.VERSION.SDK_INT >= 34 -> capture(v)
-                        else -> failure(v, when {
-                            nodes == null -> "unreadable"
-                            v.page.remittance || PaymentResults.transferText(nodes) -> "unverifiedTransfer"
-                            else -> "incomplete"
-                        })
+                        else -> failure(v)
                     }
                 } else visit?.let { next ->
                     // A new result may have opened while the old read was
@@ -220,7 +215,10 @@ class PaymentResultService : AccessibilityService() {
                     n.windowId != v.window || n.packageName?.toString() != v.pkg ||
                     n.isEditable || n.isPassword ||
                     (Build.VERSION.SDK_INT >= 34 && n.isAccessibilityDataSensitive)) return false
-                if (n.isVisibleToUser && !fields.add(n.text, n.contentDescription)) return false
+                if (n.isVisibleToUser) {
+                    val state = if (v.page.container && Build.VERSION.SDK_INT >= 30) n.stateDescription else null
+                    if (!fields.add(n.text, n.contentDescription, state)) return false
+                }
                 for (i in 0 until n.childCount) {
                     if (!walk(n.getChild(i) ?: return false, depth + 1)) return false
                 }
@@ -248,7 +246,7 @@ class PaymentResultService : AccessibilityService() {
     private fun deliver(v: Visit, result: PaymentResult) {
         if (!current(v) || v.delivered) return
         val now = System.currentTimeMillis()
-        val id = PaymentParser.id("window:${v.window}:${result.orderId}", now, result.row)
+        val id = v.page.deliveryId(result, now)
         v.delivered = true
         PaymentBuffer.offer(this, id, now, result.row, screen = true, orderId = result.orderId)
     }

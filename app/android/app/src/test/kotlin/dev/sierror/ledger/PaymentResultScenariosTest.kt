@@ -51,6 +51,34 @@ fun checkPaymentResultScenarios() {
     check(visit(ali,flyBird,"转账成功|-123.45|给测试收款人") ==
         PaymentResult(ParsedPayment("ali", "", 12345, false, outgoing = true)))
     check(visit(ali,msp,"转账成功|¥0.01|转账给小明|待对方收款|完成") === WaitingForCollection)
+    for (body in listOf(
+        "支付宝支付成功 0.01 元|付款给|小明|完成",
+        "支|付|成|功|¥|0|.|0|1|完成按钮",
+        "支付结果：支付成功|￥0.01|付款给小明|优惠券已到账|完成",
+        "收款人：小明|￥0.01|支付成功|完成",
+        "收款人|小明|支付成功|付款方式|余额|￥0.01|完成",
+        "支付成功|付款给|小明|支付方式：余额宝|¥0.01",
+        "支付成功|付款方式|余额|收款人：小明|0.01",
+        "¥0.01|支付成功|完成", "¥0.01付款成功|完成",
+        "¥0.01|收款人：小明|付款成功|完成",
+        "完成|￥0.01|支付成功|支付方式：余额",
+        "支付成功|¥0.01|完成|支付成功|¥0.01|完成",
+        "支付成功|¥\u00a00.01|完成", "支付宝支付成功|¥\u200b0.01|完成"
+    )) check(visit(ali,msp,body) == cent) { body }
+    for (bad in listOf(
+        "成功|¥0.01|收款人：小明|完成", "付款给小明|¥0.01|请确认支付|完成",
+        "资金到账|¥0.01|支付成功|完成", "支付成功|收款人：小明|余额|¥99.00",
+        "支付成功|付款方式|余额|立减|￥18.00", "支付成功|领取奖励|¥0.01|完成",
+        "支付成功|代金券|¥10.00|完成", "支付成功|更多|¥12.00|完成",
+        "支付成功|付款给小明|¥0.01|待支付", "支付成功|付款给小明|¥0.01|支付宝收款成功",
+        "支付成功|¥0.01|完成|支付成功|¥9.00|完成",
+        "付款成功|¥0.01|收款人：本人", "支付宝支付成功后|¥0.01|完成",
+        "¥0.01|支付成功|完成|密码", "¥0.01|支付成功|完成|交易详情",
+        "支付成功|¥|0|.|1|完成", "支付宝支付成功|收款人：小明|¥0.01|另付2元"
+    )) check(visit(ali,msp,bad) == null) { bad }
+    // No missing-button fallback in stores, dedicated pages or image recognition.
+    for ((pkg,window) in listOf(taobao to msp, ali to "PayResultActivity", union to "PayResultActivity"))
+        check(visit(pkg,window,"支付成功|实付金额|¥0.01|支付方式：余额") == null)
     val promo = "支付成功|面馆|¥12.34|返回商家|领取15元优惠券|领取最高88元奖励"
     check(visit(ali,msp,promo) == PaymentResult(ParsedPayment("ali","面馆",1234,false)))
     for (window in listOf("com.tencent.mm.plugin.lite.ui.WxaLiteAppLiteUI",
