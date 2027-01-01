@@ -381,6 +381,45 @@ class PaymentReceipt {
     return null;
   }
 
+  // A grant covers exact wallet/account pairs and capture methods. Older
+  // settings only had an on/off bit. Snapshot those links BEFORE the first
+  // change, then only an explicit approval can add back a removed link.
+  static Json automaticScope(
+    LedgerBook b,
+    Json options, {
+    bool approvedOnly = true,
+  }) {
+    if (approvedOnly && options['payment.auto'] != true) return {};
+    final scope = <String, dynamic>{
+      for (final id in automaticSources)
+        if (options['payment.$id'] == true &&
+            options['payment.$id.account'] is String &&
+            usable(b.card(options['payment.$id.account'])))
+          id: options['payment.$id.account'],
+      if (options['payment.screen'] == true) 'screen': true,
+      if (options['payment.notifications'] == true ||
+          !options.containsKey('payment.notifications') &&
+              options['payment.reviewedV2'] != true)
+        'notifications': true,
+    };
+    if (approvedOnly && options.containsKey('payment.autoScope')) {
+      final saved = options['payment.autoScope'];
+      if (saved is! Map) return {};
+      scope.removeWhere((key, value) => saved[key] != value);
+    }
+    if (!automaticSources.any(scope.containsKey) ||
+        scope['screen'] != true && scope['notifications'] != true) {
+      return {};
+    }
+    return scope;
+  }
+
+  bool _authorized(LedgerBook b) {
+    final scope = automaticScope(b, b.options);
+    return scope[source] == account(b) &&
+        scope[screen ? 'screen' : 'notifications'] == true;
+  }
+
   bool canPost(LedgerBook b) =>
       automaticSources.contains(source) &&
       !outgoing &&
@@ -388,13 +427,9 @@ class PaymentReceipt {
       !detail &&
       once == null &&
       !b.demo &&
-      b.options['payment.auto'] == true &&
-      b.options['payment.$source'] == true &&
-      (screen
-          ? b.options['payment.screen'] == true
-          : b.options['payment.notifications'] != false) &&
       grant.isNotEmpty &&
       b.options['payment.grant'] == grant &&
+      _authorized(b) &&
       !processed(b) &&
       reviewReason(b) == null;
 

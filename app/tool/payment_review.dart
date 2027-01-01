@@ -108,6 +108,8 @@ void main() {
           await hit('notice-shop');
           await shot('36-购物已暂停');
           await hit('notice-shop');
+          expect(fixture.ledger.book.options['payment.auto'], isTrue);
+          await hit('payment-auto');
           await hit('payment-auto');
           await shot('37-自动入账范围');
           await tapPayment(t, find.text(en ? 'Enable' : '开启').last);
@@ -253,14 +255,17 @@ void main() {
       await shot('11-已开启');
       await hit('notice-ali', scrollBy: -280);
       expect(fixture.settings['ali'], isTrue);
-      expect(fixture.ledger.book.options['payment.auto'], isFalse);
+      expect(fixture.ledger.book.options['payment.auto'], isTrue);
       // A second account row can push this switch below the fold.
       await reveal(t, 'payment-auto');
       await shot('12-两个来源');
       await t.state<NavigatorState>(find.byType(Navigator).last).maybePop();
       await t.pumpAndSettle();
       expect(
-        find.descendant(of: id('payment-notices'), matching: find.text('先核对')),
+        find.descendant(
+          of: id('payment-notices'),
+          matching: find.text('部分自动入账'),
+        ),
         findsOneWidget,
       );
       await shot('12b-回到设置');

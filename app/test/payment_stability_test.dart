@@ -86,6 +86,111 @@ void main() {
     expect(env.ledger.book.records, isEmpty);
   });
   testWidgets(
+    'review-only inputs and an unbound wallet keep existing automatic links',
+    (t) async {
+      final env = await _open(t);
+      final b = env.ledger.book;
+      expect(b.options.containsKey('payment.autoScope'), isFalse);
+      await tapPayment(t, id('notice-ali'));
+      await tapPayment(t, id('notice-union'));
+      await tapPayment(t, id('payment-account-union'));
+      await tapPayment(t, find.text('饭卡').last);
+      await tapPayment(t, id('payment-shops'));
+      await tapPayment(t, id('notice-jd'));
+      await tapPayment(t, id('payment-shops'));
+      await tapPayment(t, id('payment-pictures'));
+      await tapPayment(t, find.text('同意并开启').last);
+      expect(b.options['payment.auto'], isTrue);
+      expect(b.options['payment.autoScope'], {
+        'wx': 'c',
+        'notifications': true,
+        'screen': true,
+      });
+      expect(id('payment-auto-extend'), findsNothing);
+      env.queue.addAll([
+        env.row('a', fen: 101),
+        {...env.row('b', fen: 202), 'grant': env.settings['grant']},
+        {
+          ...env.row('c', fen: 303, source: 'ali'),
+          'grant': env.settings['grant'],
+        },
+        {
+          ...env.row('d', fen: 404, source: 'union'),
+          'grant': env.settings['grant'],
+        },
+      ]);
+      await _notify(t);
+      await t.pumpAndSettle();
+      expect(b.balance('c'), 8798);
+      expect(env.queue.map((e) => e['fen']), [101, 303, 404]);
+    },
+  );
+  testWidgets(
+    'a new account needs explicit approval, without promoting old receipts',
+    (t) async {
+      final env = await _open(t);
+      final b = env.ledger.book;
+      b.accounts.add(Account('d', '通勤卡', 5000));
+      await tapPayment(t, id('notice-ali'));
+      await tapPayment(t, id('payment-account-ali'));
+      await tapPayment(t, find.text('通勤卡').last);
+      final grant = env.settings['grant'];
+      env.queue.add({...env.row('a', source: 'ali'), 'grant': grant});
+      await _notify(t);
+      await t.pumpAndSettle();
+      expect(b.records, isEmpty);
+      await tapPayment(t, id('payment-auto-extend'));
+      expect(find.textContaining('支付宝 → 通勤卡'), findsOneWidget);
+      await tapPayment(t, find.text('取消').last);
+      expect(env.settings['grant'], grant);
+      await tapPayment(t, id('payment-auto-extend'));
+      await tapPayment(t, find.text('开启').last);
+      expect(id('payment-auto-extend'), findsNothing);
+      expect(b.records, isEmpty);
+      expect(env.queue, hasLength(1));
+      env.queue.add({
+        ...env.row('b', source: 'ali', fen: 1270),
+        'grant': env.settings['grant'],
+      });
+      await _notify(t);
+      await t.pumpAndSettle();
+      expect(env.queue.single['id'], 'a' * 32);
+      expect(b.balance('d'), 3730);
+      await tapPayment(t, id('payment-account-ali'));
+      await tapPayment(t, find.text('饭卡').last);
+      expect(b.options['payment.autoScope'], {
+        'wx': 'c',
+        'notifications': true,
+        'screen': true,
+      });
+      expect(id('payment-auto-extend'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'a reenabled method stays review only while the other method still posts',
+    (t) async {
+      final env = await _open(t);
+      final b = env.ledger.book;
+      await tapPayment(t, id('payment.notifications'));
+      await tapPayment(t, id('payment.notifications'));
+      await tapPayment(t, find.text('同意并开启').last);
+      expect(b.options['payment.autoScope'], {'wx': 'c', 'screen': true});
+      expect(id('payment-auto-extend'), findsOneWidget);
+      env.queue.addAll([
+        {...env.row('a', page: false), 'grant': env.settings['grant']},
+        {...env.row('b', fen: 500), 'grant': env.settings['grant']},
+      ]);
+      await _notify(t);
+      await t.pumpAndSettle();
+      expect(b.balance('c'), 8500);
+      expect(env.queue.single['id'], 'a' * 32);
+      await tapPayment(t, id('payment.screen'));
+      expect(b.options['payment.auto'], isFalse);
+      expect(b.options['payment.autoScope'], isEmpty);
+      expect(b.balance('c'), 8500);
+    },
+  );
+  testWidgets(
     'account editor owns the keyboard and focus while the underlying list stays in place',
     (t) async {
       final env = await _open(t, size: const Size(360, 720));

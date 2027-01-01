@@ -73,8 +73,23 @@ extension _PaymentActions on _OverviewState {
       !payments.legacy && _paymentOptions['payment.notifications'] == true;
   bool get _paymentScreen =>
       !payments.legacy && _paymentOptions['payment.screen'] == true;
-  bool get _paymentAutomatic =>
-      !payments.legacy && _paymentOptions['payment.auto'] == true;
+  Json get _autoScope => payments.legacy
+      ? {}
+      : PaymentReceipt.automaticScope(book, _paymentOptions);
+  Json get _autoChoices =>
+      PaymentReceipt.automaticScope(book, _paymentOptions, approvedOnly: false);
+  bool get _paymentAutomatic => _autoScope.isNotEmpty;
+  bool get _partialAutomatic =>
+      _hasReviewSource ||
+      _autoChoices.length > _autoScope.length ||
+      PaymentReceipt.automaticSources.any(
+        (id) =>
+            _paymentOptions['payment.$id'] == true &&
+            !_autoScope.containsKey(id),
+      );
+  bool get _autoLive =>
+      _screenLive && _autoScope['screen'] == true ||
+      _notificationsLive && _autoScope['notifications'] == true;
   // System permission alone does not mean Android has bound the service.
   // A previously captured receipt still follows the review rules below.
   bool get _notificationsLive =>
@@ -417,15 +432,28 @@ extension _PaymentActions on _OverviewState {
         return;
       }
     }
+    final approvedScope = key == 'payment.auto' && value == true
+        ? _autoChoices
+        : _autoScope;
     if (key == 'payment.auto' && value == true) {
-      if (!_captureLive || !_hasPaymentAccount || diskIssue) {
+      if (!_captureLive || approvedScope.isEmpty || diskIssue) {
         return;
       }
+      final methods = [
+        if (approvedScope['notifications'] == true) en ? 'notifications' : '通知',
+        if (approvedScope['screen'] == true) en ? 'result pages' : '成功页',
+      ].join(en ? ' and ' : '和');
+      final links = [
+        if (approvedScope['wx'] != null)
+          '${en ? "WeChat Pay" : "微信支付"} → ${book.card(approvedScope['wx'])!.name}',
+        if (approvedScope['ali'] != null)
+          '${en ? "Alipay" : "支付宝"} → ${book.card(approvedScope['ali'])!.name}',
+      ].join('\n');
       final approved = await archiveConfirm(
         en ? 'Post expenses automatically?' : '自动入账？',
         en
-            ? 'Only clear CNY purchases from WeChat Pay and Alipay post to a linked account when you return. Review all others.'
-            : '回到账本时，明确的微信、支付宝人民币消费会记入绑定账户。其他付款需核对。',
+            ? 'On return, only clear CNY purchases from $methods will post.\n$links'
+            : '回到账本时，仅自动记入$methods中明确的人民币消费。\n$links',
         en ? 'Enable' : '开启',
       );
       if (!approved ||
@@ -448,6 +476,7 @@ extension _PaymentActions on _OverviewState {
       'payment.screen',
       'payment.pictures',
       'payment.auto',
+      'payment.autoScope',
       'payment.shop',
     };
     final previous = Map<String, dynamic>.of(opts);
@@ -489,7 +518,12 @@ extension _PaymentActions on _OverviewState {
       if (!_hasAutoSource || screen && value == false) {
         opts['payment.pictures'] = false;
       }
-      if (key != 'payment.auto') opts['payment.auto'] = false;
+      // Always rotate the nonce above. Previously queued receipts must remain
+      // reviewable even when their wallet is newly approved for automation.
+      opts['payment.autoScope'] = approvedScope;
+      final retained = _autoScope;
+      opts['payment.autoScope'] = retained;
+      opts['payment.auto'] = retained.isNotEmpty;
       final config = {
         'reviewedV2': true,
         'scope': _paymentScope,
@@ -781,8 +815,8 @@ extension _PaymentActions on _OverviewState {
         (
           en ? 'Automatic posting' : '自动入账',
           en
-              ? 'Only clear CNY purchases from WeChat Pay and Alipay can post automatically to a linked account. Changing the settings turns this off.'
-              : '仅适用于微信支付和支付宝。绑定账户并开启后，回到账本时会记入明确的人民币消费。修改识别设置后需重新开启。',
+              ? 'Only approved WeChat Pay and Alipay accounts and capture methods can post clear CNY purchases. New links and queued payments need review.'
+              : '只记入已确认账户和识别方式下的微信、支付宝人民币消费。新绑定的账户、新开启的识别方式和原有待确认支付仍需核对。',
         ),
       ]),
     );
@@ -793,6 +827,17 @@ extension _PaymentActions on _OverviewState {
     final on = _hasPaymentSource;
     final authorized = _captureLive && !diskIssue;
     final hasCard = _hasPaymentAccount;
+    final activeScope = _autoScope;
+    final canExtend =
+        activeScope.isNotEmpty && _autoChoices.length > activeScope.length;
+    final autoCaption = [
+      if (activeScope.containsKey('wx')) ctx.english ? 'WeChat Pay' : '微信支付',
+      if (activeScope.containsKey('ali')) ctx.english ? 'Alipay' : '支付宝',
+      if (_paymentScreen && !activeScope.containsKey('screen'))
+        ctx.english ? 'Notifications only' : '仅通知',
+      if (_paymentNotifications && !activeScope.containsKey('notifications'))
+        ctx.english ? 'Results only' : '仅成功页',
+    ].join(' · ');
     final onlySource = PaymentReceipt.automaticSources
         .where((id) => _paymentOptions['payment.$id'] == true)
         .singleOrNull;
@@ -1157,7 +1202,11 @@ extension _PaymentActions on _OverviewState {
                             )
                           else
                             _ServiceRow(
-                              '自动入账',
+                              _paymentAutomatic && _partialAutomatic
+                                  ? (en
+                                        ? 'Automatic · $autoCaption'
+                                        : '自动入账 · $autoCaption')
+                                  : '自动入账',
                               !(authorized && hasCard || _paymentAutomatic)
                                   ? null
                                   : () => _paymentSetting(
@@ -1170,12 +1219,19 @@ extension _PaymentActions on _OverviewState {
                                   ? (ctx.english
                                         ? 'Assign a default account first.'
                                         : '请先绑定默认付款账户')
-                                  : !authorized
+                                  : !authorized ||
+                                        _paymentAutomatic && !_autoLive
                                   ? (ctx.english ? 'Paused' : '已暂停')
                                   : '',
                             ),
+                          if (canExtend && authorized)
+                            _ServiceRow(
+                              en ? 'Extend automatic posting' : '扩大自动入账范围',
+                              () => _paymentSetting('payment.auto', true),
+                              key: const Key('payment-auto-extend'),
+                            ),
                         ],
-                        title: _hasReviewSource
+                        title: _hasReviewSource && !_paymentAutomatic
                             ? (en ? 'WeChat Pay and Alipay only' : '仅微信支付和支付宝')
                             : null,
                       ),

@@ -48,8 +48,8 @@ extension _PaymentStatus on _OverviewState {
       _CaptureState.permission => en ? 'Needs access' : '待授权',
       _CaptureState.disconnected => en ? 'Connecting' : '等待连接',
       _CaptureState.live =>
-        _hasPaymentAccount && _paymentAutomatic
-            ? _hasReviewSource
+        _autoLive
+            ? _partialAutomatic
                   ? (en ? 'Partly automatic' : '部分自动入账')
                   : (en ? 'Automatic' : '自动入账')
             : (en ? 'Review first' : '先核对'),

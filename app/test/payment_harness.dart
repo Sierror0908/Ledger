@@ -95,7 +95,8 @@ class PaymentFixture {
       }
       if (call.method == 'paymentConsume') {
         if (failConsume) throw PlatformException(code: 'consume');
-        expect(ledger.saved, ledger.book.records.length);
+        // A paymentAvailable callback can acknowledge during a guarded pump.
+        expectSync(ledger.saved, ledger.book.records.length);
         final ids = (call.arguments as Map)['ids'] as List;
         queue.removeWhere((row) => ids.contains(row['id']));
       }
