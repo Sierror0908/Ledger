@@ -154,6 +154,7 @@ extension _IntakeActions on _ComposerState {
                                   flow == Flow.expense &&
                                   pickedShop == null) {
                                 title = item.title;
+                                suggestNote(item.note);
                                 if (item.category != null) cat = item.category!;
                                 expandedCategory = null;
                               }
@@ -205,11 +206,13 @@ extension _IntakeActions on _ComposerState {
                 dimension: 14,
                 child: CircularProgressIndicator(strokeWidth: 1.5),
               )
-            else if (incomplete ||
-                refinementError != null ||
-                (draft.category == null && !draft.recognizedShop))
+            else if (draft.items.isEmpty &&
+                !draft.recognizedShop &&
+                (incomplete ||
+                    refinementError != null ||
+                    draft.category == null))
               IconButton(
-                tooltip: refinementError ?? '语音整理',
+                tooltip: ctx.uiLabel(refinementError ?? '语音整理'),
                 key: const Key('entry-cleanup'),
                 onPressed: configureSpeech,
                 icon: Icon(
