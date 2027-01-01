@@ -314,11 +314,19 @@ void main() {
       final f = PaymentFixture();
       f.images.add('支付宝账单\n云朵食堂 -18.90\n12-24 08:55\n春日文具 -8.50\n12-23 07:50');
       await _open(t, f);
-      expect(find.text('核对年份'), findsNWidgets(2));
-      await tapPayment(t, find.text('云朵食堂'));
+      expect(find.text('核对年份'), findsNothing);
+      final date = find.text('2026? 12月24日 08:55');
+      expect(date, findsOneWidget);
+      expect(
+        find.bySemanticsLabel(RegExp('推定年份为 2026 年，待确认，12月24日 08:55')),
+        findsOneWidget,
+      );
+      await tapPayment(t, date);
       await tapPayment(t, id('key-9'));
       await tapPayment(t, id('key-完成'));
       expect(f.ledger.book.records, isEmpty);
+      expect(date, findsNothing);
+      expect(find.text('2026? 12月23日 07:50'), findsOneWidget);
       await tapPayment(t, find.text('确认记入').first);
       expect(f.ledger.saved, 1);
       await tapPayment(t, find.text('确认记入'));

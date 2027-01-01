@@ -195,23 +195,42 @@ extension _PaymentTools on _OverviewState {
         ? '+'
         : '−';
     final date = dateAt(entry.day);
+    final inferred = !corrected && scan?.inferredYear == true;
+    final amber = ctx.dark ? const Color(0xffffce85) : const Color(0xff78420b);
+    final detailStyle = type(15, color: ctx.secondary);
     final when = [
       if (corrected || scan?.hasDate == true)
         if (en)
           ctx.ticketDate(date)
-        else if (date.year != today.year ||
-            scan?.inferredYear == true && !corrected)
+        else if (date.year != today.year && !inferred)
           stamp(date)
         else
           shortDate(date),
       if (corrected || scan?.hasTime == true) entry.time,
     ].join(' ');
-    final details = [
-      if (when.isNotEmpty) when,
+    final details = <Widget>[
+      if (inferred)
+        Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(
+                text: '${date.year}? ',
+                style: type(15, color: amber, weight: semibold),
+              ),
+              TextSpan(text: when),
+            ],
+          ),
+          style: detailStyle,
+          semanticsLabel: en
+              ? 'Check the inferred year ${date.year}, $when'
+              : '推定年份为 ${date.year} 年，待确认，$when',
+        )
+      else if (when.isNotEmpty)
+        Text(when, style: detailStyle),
       if (!row.outgoing && entry.account.isNotEmpty)
-        book.nameOf(entry.account)
+        Text(book.nameOf(entry.account), style: detailStyle)
       else if (row.source.isNotEmpty && title != row.platform)
-        ctx.uiLabel(row.platform),
+        Text(ctx.uiLabel(row.platform), style: detailStyle),
     ];
     String? issue() {
       if (blocked) return en ? 'Order already recorded' : '同一订单已记入';
@@ -231,7 +250,6 @@ extension _PaymentTools on _OverviewState {
       }
       if (incoming) return en ? 'Check transfer type' : '请核对是否为收入';
       if (scan.warning != null) return en ? 'Check details' : scan.warning;
-      if (scan.inferredYear) return en ? 'Check year' : '核对年份';
       return null;
     }
 
@@ -251,14 +269,7 @@ extension _PaymentTools on _OverviewState {
             onTap: available && !blocked ? correct : null,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: Wrap(
-                spacing: 12,
-                runSpacing: 4,
-                children: [
-                  for (final detail in details)
-                    Text(detail, style: type(15, color: ctx.secondary)),
-                ],
-              ),
+              child: Wrap(spacing: 12, runSpacing: 4, children: details),
             ),
           ),
         if (warning != null)
@@ -266,13 +277,7 @@ extension _PaymentTools on _OverviewState {
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: Text(
               warning,
-              style: type(
-                16,
-                weight: semibold,
-                color: ctx.dark
-                    ? const Color(0xffffce85)
-                    : const Color(0xff78420b),
-              ),
+              style: type(16, weight: semibold, color: amber),
             ),
           ),
         Padding(
