@@ -54,7 +54,7 @@ extension _SpeechOptions on _OverviewState {
     if (!mounted) return false;
     var pack = await _speechPackReady();
     if (!mounted) return false;
-    var stored = await savedKey(online.speechDestination.root);
+    var stored = await _hasCredential(online.speechDestination);
     var busy = false;
     var applied = false;
     if (!mounted) return false;
@@ -95,6 +95,8 @@ extension _SpeechOptions on _OverviewState {
                   ? _voicePreset(
                       last is String && providers.containsKey(last)
                           ? last
+                          : target.usesPlan
+                          ? 'deepseek'
                           : target.providerId,
                     )
                   : null,
@@ -124,7 +126,7 @@ extension _SpeechOptions on _OverviewState {
             }
           } else if (action == 'online') {
             if (!await allow(Online.chat) || !current()) return;
-            if (!await savedKey(target.root) ||
+            if (!await _hasCredential(target) ||
                 !current() ||
                 target != online.speechDestination ||
                 !online.enabled(Online.chat)) {
@@ -137,7 +139,7 @@ extension _SpeechOptions on _OverviewState {
           }
         } finally {
           if (current()) {
-            stored = await savedKey(online.speechDestination.root);
+            stored = await _hasCredential(online.speechDestination);
             if (current()) refresh();
           }
           busy = false;

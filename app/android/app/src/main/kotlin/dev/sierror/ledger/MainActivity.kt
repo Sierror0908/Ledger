@@ -9,6 +9,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import androidx.core.net.toUri
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -330,6 +331,30 @@ class MainActivity : FlutterActivity() {
                         reply.success(false)
                     }
                 }
+                "chatgptBrowser" -> {
+                    try {
+                        val url = (call.arguments as String).toUri()
+                        require(url.scheme == "https" && url.encodedAuthority == "auth.openai.com" &&
+                            url.encodedPath == "/api/accounts/authorize" && url.fragment == null)
+                        androidx.browser.customtabs.CustomTabsIntent.Builder().build().launchUrl(this, url)
+                        reply.success(true)
+                    } catch (_: Exception) {
+                        reply.success(false)
+                    }
+                }
+                "chatgptSignature" -> {
+                    fileWorker.execute {
+                        val verified = try {
+                            ChatGptSignature.verify(
+                                call.argument<ByteArray>("n")!!, call.argument<ByteArray>("e")!!,
+                                call.argument<ByteArray>("input")!!, call.argument<ByteArray>("signature")!!
+                            )
+                        } catch (_: Exception) {
+                            false
+                        }
+                        runOnUiThread { reply.success(verified) }
+                    }
+                }
                 "serviceToken" -> {
                     val scope = call.argument<String>("scope") ?: ""
                     val key = call.argument<String>("value")
@@ -346,7 +371,8 @@ class MainActivity : FlutterActivity() {
                 "source" -> {
                     try {
                         val url = Uri.parse(call.arguments as String)
-                        require(url.toString() == UpdateAsset.browserMirror ||
+                        require(url.toString() == "https://chatgpt.com/settings/usage" ||
+                            url.toString() == UpdateAsset.browserMirror ||
                             url.scheme == "https" && url.userInfo == null && url.host in setOf(
                             "github.com", "www.exchangerate-api.com", "www.coingecko.com", "open-meteo.com", "creativecommons.org", "www.geonames.org"
                         ))

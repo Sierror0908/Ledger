@@ -1,7 +1,7 @@
 part of 'main.dart';
 
 extension _ClassicSettings on _OverviewState {
-  Future<bool> _hasServiceKey() => savedKey(online.root);
+  Future<bool> _hasServiceKey() => _hasCredential(online.assistant);
 
   Future<void> classicSettings() async {
     var api = _hasServiceKey();

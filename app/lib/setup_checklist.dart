@@ -51,7 +51,7 @@ extension _SetupChecklist on _OverviewState {
     // Check only its presence, never fetch a secret or start a request.
     if (!_configured(_Setup.api) && prefs.containsKey('provider')) {
       final root = online.root;
-      final exists = await savedKey(root);
+      final exists = await _hasServiceKey();
       if (!mounted) return;
       if (exists && root == online.root) {
         setPreference(_Setup.api.confirmed, true);

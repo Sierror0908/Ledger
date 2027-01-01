@@ -51,9 +51,11 @@ class _AssistantState extends State<_Assistant> {
   int? _pendingEpoch;
   bool get busy => _pendingEpoch == owner.privacyEpoch.value;
   Json? _pendingChat;
+  String _streamText = '';
   Json? get pendingChat => busy ? _pendingChat : null;
 
   void _invalidateRequest() {
+    _streamText = '';
     _readSession = null;
     _blockedChange = null;
     proposals = Expando<_ChatChange>();
@@ -304,6 +306,7 @@ class _AssistantState extends State<_Assistant> {
       thread = sentThread;
       _pendingEpoch = epoch;
       _pendingChat = request;
+      _streamText = '';
     });
     if (original.isNotEmpty) question.clear();
     followChat();
@@ -398,6 +401,9 @@ class _AssistantState extends State<_Assistant> {
               response = await owner.online.answerOnline(
                 payload,
                 permitted: permitted,
+                onText: (text) {
+                  if (permitted()) setState(() => _streamText = text);
+                },
               );
             }
           }
@@ -478,6 +484,7 @@ class _AssistantState extends State<_Assistant> {
         setState(() {
           _pendingEpoch = null;
           _pendingChat = null;
+          _streamText = '';
         });
       }
     }

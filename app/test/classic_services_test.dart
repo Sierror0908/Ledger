@@ -859,6 +859,43 @@ void main() {
   }
 
   testWidgets(
+    'ChatGPT preview does not access a book or replace API credentials on cancel',
+    (t) async {
+      await start(t, compact: true, stored: true);
+      final dynamic host = t.state(find.byType(Overview));
+      final service = host.online as OnlineServices;
+      service.prefs['provider'] = 'openai';
+      service.prefs['model.openai'] = 'test-model';
+      final prior = service.assistant;
+      final ops = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(device, (call) async {
+            if (call.method == 'serviceToken') {
+              final op = call.arguments['operation'];
+              ops.add('$op ${call.arguments['scope']}');
+              return op == 'exists' ? true : null;
+            }
+            if (call.method == 'chatgptBrowser') {
+              fail('cancel must not launch a browser');
+            }
+            return null;
+          });
+      await go(t, '助手设置');
+      await hit(t, 'assistant-chatgpt');
+      expect(find.text('Continue with ChatGPT'), findsOneWidget);
+      await hit(t, 'chatgpt-login');
+      await back(t);
+      expect(service.assistant, prior);
+      expect(service.enabled(Online.chat), false);
+      expect(ops.where((o) => !o.startsWith('exists ')), [
+        'read oauth:chatgpt.v1',
+      ]);
+      expect(by('assistant-key'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'assistant selects a fetched ID before saving, without asking twice',
     (t) async {
       final requests = <Uri>[];

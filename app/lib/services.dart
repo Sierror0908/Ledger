@@ -9,12 +9,16 @@ import 'package:crypto/crypto.dart' show sha256;
 import 'package:markdown/markdown.dart' as md;
 
 import 'book.dart';
+import 'chatgpt_protocol.dart';
 import 'period.dart';
 import 'ledger_plot.dart';
 export 'ledger_plot.dart';
 import 'perfect_stub.dart' if (dart.library.ui) 'perfect_layers.dart';
 
 part 'chat_memory.dart';
+part 'chatgpt_oauth.dart';
+part 'chatgpt_http.dart';
+part 'chatgpt_accounts.dart';
 part 'chat_request.dart';
 part 'chat_prompts.dart';
 part 'chat_focus.dart';
@@ -105,6 +109,7 @@ int? _priceMicros(Object? value, {bool inverse = false}) {
 
 typedef ModelProvider = ({String label, String root, String model});
 const providers = <String, ModelProvider>{
+  'chatgpt': (label: 'ChatGPT', root: _resource, model: ''),
   'gemini': (
     label: 'Gemini',
     root: 'https://generativelanguage.googleapis.com/v1beta/openai',
@@ -177,7 +182,9 @@ typedef AiDestination = ({
 });
 
 extension AiAddress on AiDestination {
-  String get scope => 'chat:${fixedRoot(root)}';
+  bool get usesPlan => providerId.startsWith('chatgpt:');
+  String get binding => providerId.substring('chatgpt:'.length);
+  String get scope => usesPlan ? providerId : 'chat:${fixedRoot(root)}';
   String get consent => sha256
       .convert(utf8.encode(jsonEncode([providerId, scope, model])))
       .toString();
@@ -247,12 +254,14 @@ class OnlineServices {
     this.prefs, {
     this.transport,
     this.token,
+    this.chatGpt,
     DateTime Function()? clock,
   }) : clock = clock ?? DateTime.now;
   final Json prefs;
   final DateTime Function() clock;
   final SendJson? transport;
   final TokenReader? token;
+  final ChatGptAccounts? chatGpt;
   bool closed = false;
   final _levels = <(String, String), List<String>>{};
   final _clients = <Online, Set<HttpClient>>{};
@@ -274,6 +283,7 @@ class OnlineServices {
       }
       _clients.remove(s);
       if (s == Online.chat) {
+        chatGpt?.cancel();
         prefs['respondOnline'] = false;
         if (prefs['speechCleanup'] != 'local-v1') prefs.remove('speechCleanup');
         if (prefs['receiptCleanup'] is String &&
@@ -290,6 +300,7 @@ class OnlineServices {
 
   void close() {
     closed = true;
+    chatGpt?.cancel();
     for (final connections in _clients.values) {
       for (final c in connections) {
         c.close(force: true);
@@ -622,7 +633,9 @@ class OnlineServices {
   AiDestination _destination(String id) {
     final preset = providers[id] ?? providers['deepseek']!;
     return (
-      providerId: id,
+      providerId: id == 'chatgpt'
+          ? "chatgpt:${prefs['chatgpt.binding'] ?? ''}"
+          : id,
       root: switch (id) {
         'custom' => prefs['customRoot'] as String? ?? '',
         'gemini' => prefs['geminiRoot'] as String? ?? preset.root,
@@ -677,6 +690,9 @@ class OnlineServices {
   Future<List<String>> models({bool speech = false}) async {
     AiDestination current() => speech ? speechDestination : assistant;
     final target = current();
+    if (target.usesPlan) {
+      return (await planModels(target.binding)).map((m) => m.slug).toList();
+    }
     final endpoint = fixedRoot(target.root);
     final ticket = _version[Online.chat];
     final key = await _authorizedKey(endpoint, speech: speech);
@@ -686,6 +702,13 @@ class OnlineServices {
     }
 
     return _discoverModels(endpoint, key, checkSelection);
+  }
+
+  Future<List<ChatGptModel>> planModels(String binding) {
+    check(Online.chat);
+    final ticket = _version[Online.chat];
+    if (chatGpt == null) throw _again;
+    return chatGpt!.models(binding, () => _stillAllowed(Online.chat, ticket));
   }
 
   // Only exact, first-party endpoints have nonstandard discovery protocols.
@@ -744,6 +767,7 @@ class OnlineServices {
   }
 
   AiDestination voiceProfile(String id) {
+    if (id == 'chatgpt') return _destination(id);
     final base = _destination(id);
     final selected = prefs['speechModel.$id'];
     return (
@@ -928,8 +952,16 @@ class OnlineServices {
     return ChatFocus.resolve(plan, book, text, focus);
   }
 
-  Future<String> answerOnline(Json preview, {bool Function()? permitted}) =>
-      _complete(preview, _ChatPrompts.answer(preview), permitted);
+  Future<String> answerOnline(
+    Json preview, {
+    bool Function()? permitted,
+    void Function(String)? onText,
+  }) => _complete(
+    preview,
+    _ChatPrompts.answer(preview),
+    permitted,
+    onText: onText,
+  );
 
   Future<String> _complete(
     Json preview,
@@ -937,6 +969,7 @@ class OnlineServices {
     bool Function()? permitted, {
     bool speech = false,
     bool receipt = false,
+    void Function(String)? onText,
     List<Json> functions = const [],
   }) async {
     if (permitted?.call() == false) throw const ServiceCancelled();
@@ -947,11 +980,6 @@ class OnlineServices {
     final endpoint = fixedRoot(target.root), id = target.model;
     if (!validModelId(id)) throw const ServiceFailure('请先选择模型');
     final ticket = _version[Online.chat];
-    final key = await _authorizedKey(endpoint, speech: speech);
-    _stillAllowed(Online.chat, ticket);
-    if (_echoesKey(body, key) || _echoesKey(id, key)) {
-      throw const SecretInPrompt();
-    }
     void checkSelection() {
       if (permitted?.call() == false) throw const ServiceCancelled();
       _stillAllowed(Online.chat, ticket);
@@ -961,6 +989,28 @@ class OnlineServices {
     }
 
     checkSelection();
+    if (target.usesPlan) {
+      if (endpoint != _resource ||
+          target.binding.isEmpty ||
+          chatGpt == null ||
+          target.binding != prefs['chatgpt.binding']) {
+        throw _again;
+      }
+      return chatGpt!.complete(
+        target.binding,
+        id,
+        instruction,
+        body,
+        checkSelection,
+        receipt: receipt,
+        preview: onText,
+      );
+    }
+    final key = await _authorizedKey(endpoint, speech: speech);
+    checkSelection();
+    if (_echoesKey(body, key) || _echoesKey(id, key)) {
+      throw const SecretInPrompt();
+    }
     final data = await _send(
       Online.chat,
       Uri.parse('$endpoint/chat/completions'),

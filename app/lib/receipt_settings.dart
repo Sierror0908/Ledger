@@ -11,7 +11,7 @@ extension _ReceiptOptions on _OverviewState {
   Future<void> receiptSettings() async {
     var installed = await _semanticReady();
     if (!mounted) return;
-    var stored = await savedKey(online.receiptDestination.root);
+    var stored = await _hasCredential(online.receiptDestination);
     if (!mounted) return;
     var busy = false;
     await preferenceScreen('图片整理', (ctx, refresh) {
@@ -41,7 +41,7 @@ extension _ReceiptOptions on _OverviewState {
           if (!ready) {
             await assistantSettings(inside: true);
             if (current()) {
-              stored = await savedKey(online.receiptDestination.root);
+              stored = await _hasCredential(online.receiptDestination);
             }
             return;
           }
@@ -65,7 +65,7 @@ extension _ReceiptOptions on _OverviewState {
             action: en ? 'Allow' : '允许',
           );
           if (!ok || !current() || target != online.receiptDestination) return;
-          stored = await savedKey(target.root);
+          stored = await _hasCredential(target);
           if (!current() ||
               !stored ||
               target != online.receiptDestination ||

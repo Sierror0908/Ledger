@@ -79,6 +79,8 @@
 
 ## 开发与许可
 
+开发分支提供 [ChatGPT 账号登录预览](docs/chatgpt.md)。在「设置 → AI 助手」中选择「使用 ChatGPT 账号登录」。可用性取决于账号授权和 Android 浏览器对本机回调的支持。上方 1.1.2 发布包不含此改动。
+
 [构建与测试](docs/build.md) · [Android CI](.github/workflows/ci.yml) · [安全问题](SECURITY.md) · [第三方声明](NOTICE.md)
 
 Ledger 采用 [GNU AGPL 3.0](LICENSE)（`AGPL-3.0-only`）。
