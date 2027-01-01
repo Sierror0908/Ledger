@@ -31,7 +31,9 @@ internal object PaymentResults {
     private val returnCountdown = Regex("""^(?:[1-9]秒后(?:自动)?|自动)返回(?:商家|商户|应用|京东)(?:应用)?$""")
     private val notFinal = Regex("""未完成|未成功|未扣款|未生效|未能|待扣款|待确认支付|等待付款|等待支付|无效|已关闭|已中止|已作废|已拒绝|已过期|付款中|扣款中|待付|待转账|未转账|未转出|不成功|确认支付|确认付款|立即支付|立即付款|请支付|继续付款|去付款|去支付|安全验证|信息验证|提交订单|订单详情|历史账单|全部账单|交易记录""")
     private val excluded = Regex("失败|待付款|未付款|待支付|未支付|支付中|处理中|交易关闭|取消|退款|退回|退还|撤销|撤回|收款成功|收款码|二维码收款|收款到账|到账|转入|收到|收款通知|已收取|还款|还信用卡|充值|提现|代付|账单详情|交易详情|转账详情|聊天记录|按住说话|密码|验证码|指纹|人脸|外币|美元|港币|港元|日元|韩元|汇率|[€$]|USD|JPY|HKD")
-    private val label = Regex("""^(实付金额|实际支付|实际付款|实付款|实付|支付金额|付款金额|消费金额)[：:]?(.*)$""")
+    private val label = Regex("""^(实付金额|实际支付金额|实际付款金额|实际支付|实际付款|实付款|实付|支付金额|付款金额|消费金额)[：:]?(.*)$""")
+    private val unresolved = Regex("""请稍候|请稍等|待处理|待查询|待扣费|未扣费|未付清|未确认|未结算|查询中|支付结果未知|正在支付|正在付款|支付结果确认中|等待|(?:此次|本次)?(?:支付|付款)成功后""")
+    private val payerCode = Regex("""^(?:付款方式[：:]?|支付方式[：:]?)?(?:扫(?:描)?(?:个人|商家|对方)?收款码(?:付款|支付)|向(?:个人|商家|对方)收款码付款)$""")
     private val money = Regex("""^(?:人民币)?([¥￥]?)((?:\d{1,3}(?:,\d{3}){1,2}|\d{1,7})(?:\.\d{1,2})?)(元?)$""")
     private val recipient = Regex("""^(?:收款方全称|收款方|收款人|商家名称|商户名称|商户全称|商户|商家|付款给|支付给)[：:]?(.*)$""")
     private val shopOrder = Regex("""^(?:订单号|订单编号|交易单号)[：:]?([0-9]{8,36})$""")
@@ -225,9 +227,11 @@ internal object PaymentResults {
     private val signedTransfer = Regex("""^[−-]([¥￥]?\d{1,7}\.\d{2}元?)$""")
     private val joinedResult = Regex("""^(扫码支付成功|扫码付款成功|支付成功|付款成功|支付完成|付款完成|转账成功|转账完成|转出成功)[：:]?([−-]?[￥¥]?\d[\d,.]*元?|[￥¥])?(完成|返回商家|返回商户|返回应用)?$""")
     private val inlineRecipient = Regex("""^(向.{1,40}?付款|付款给.{1,40}?|支付给.{1,40}?|收款人[：:]?.{1,40}?|转账给.{1,40}?)([￥¥]\d[\d,.]*元?)$""")
-    private val joinedPayment = Regex("""^(支付成功|付款成功)([￥¥]\d[\d,.]*元?|\d[\d,.]*元)((?:付款给|支付给|收款人[：:]?)[^￥¥\d]{1,40}?)(完成|返回商家)$""")
+    private val joinedPayment = Regex("""^(支付成功|付款成功)([￥¥]\d[\d,.]*元?|\d[\d,.]*元)((?:付款给|支付给|收款人[：:]?)[^￥¥\d]{1,40}?)(完成|返回商家)?$""")
     private val paidTo = Regex("""^向(.{1,40}?)付款$""")
-    private val secondary = Regex("""^(?:原价|商品金额|商品价格|订单金额|优惠金额|已优惠|优惠|立减|补贴|已立减)[：:]?$""")
+    private val secondary = Regex("""^(?:原价|商品金额|商品价格|订单金额|优惠金额|已优惠|商家优惠|商户优惠|平台优惠|优惠|立减|补贴|已立减)[：:]?$""")
+    private val fieldBreak = Regex("""\s+(?=付款方式|支付方式|商家优惠|实际支付金额|实际付款金额|完成$|返回商家$)""")
+    private val unresolvedSplit = setOf("支付中", "付款中", "交易中", "扣款中", "处理中", "待支付", "待付款", "收款成功")
     private val methodLabel = Regex("""^(?:付款方式|支付方式)[：:]?$""")
     private val partialStatus = setOf("扫码支付","扫码付款","支付","付款","转账","转出")
     private val forbiddenFragment = setOf("待","未","尚未","未能","不","请","确认","立即","取消","正在","等待")
@@ -236,7 +240,8 @@ internal object PaymentResults {
     // numbers on the page. Reject a broken suffix instead of booking its prefix.
     private fun normalized(nodes: List<String>): List<String>? {
         if (nodes.size !in 1..128 || nodes.any { it.length > 320 }) return null
-        val raw = nodes.flatMap { it.lines() }.map { it.trim().replace(spaces,"") }
+        val raw = nodes.flatMap { it.lines() }.flatMap { it.trim().split(fieldBreak) }
+            .map { it.replace(spaces,"") }
             .flatMap { if (retractable.matches(it)) listOf("待对方收款") else it.split(grouped) }
             .filter { it.isNotEmpty() }
         if (raw.size > 160) return null
@@ -245,7 +250,10 @@ internal object PaymentResults {
         while (i < raw.size) {
             var line = raw[i++]
             val next = raw.getOrNull(i).orEmpty()
-            if (line in forbiddenFragment || line in setOf("+","-","−")) return null
+            if (line in forbiddenFragment || line in setOf("+","-","−") ||
+                line in unresolvedSplit || line + next in unresolvedSplit ||
+                line.endsWith("未") && (next in partialStatus || next in success ||
+                    next in resultTitles || next == "成功" || next == "完成")) return null
             if (line in partialStatus && next in setOf("成功","完成")) line += raw[i++]
             if (methodLabel.matches(line) && method.matches(line + next)) line += raw[i++]
             if (orderLabel.matches(line)) {
@@ -254,7 +262,7 @@ internal object PaymentResults {
             }
             val merged = joinedPayment.matchEntire(line)
             if (merged != null) {
-                lines.addAll(merged.groupValues.drop(1))
+                lines.addAll(merged.groupValues.drop(1).filter(String::isNotEmpty))
                 continue
             }
             val inline = joinedResult.matchEntire(line)
@@ -273,7 +281,12 @@ internal object PaymentResults {
             }
             if (line == "¥" || line == "￥") {
                 line += raw.getOrNull(i++) ?: return null
-                if (!money.matches(line)) return null
+                if (!money.matches(line) && !(line.endsWith('.') && integerPart.matches(line.dropLast(1)))) return null
+            }
+            if (line.endsWith('.') && integerPart.matches(line.dropLast(1))) {
+                val fraction = raw.getOrNull(i++) ?: return null
+                if (!priceSuffix.matches(".$fraction")) return null
+                line += fraction
             }
             if (integerPart.matches(line) && raw.getOrNull(i)?.startsWith('.') == true) {
                 var suffix = raw[i++]
@@ -290,15 +303,39 @@ internal object PaymentResults {
         return lines
     }
 
+    // Parents can repeat the heading or heading + price of their children.
+    // Only fold adjacent identical pairs, never combine separate receipts.
+    private fun collapseDescriptions(lines: List<String>): List<String> {
+        val result = mutableListOf<String>()
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i++]
+            if (line in success) {
+                if (line == result.lastOrNull()) continue
+                if (result.size >= 2 && line == result[result.size - 2] &&
+                    money.matches(result.last()) && result.last() == lines.getOrNull(i)) {
+                    i++
+                    continue
+                }
+            }
+            result.add(line)
+        }
+        return result
+    }
+
     fun fields(nodes: List<String>, remittance: Boolean = false, container: Boolean = false): List<String>? {
-        val lines = normalized(nodes) ?: return null
-        if (lines.size > 128 || lines.any { it.length > 160 || excluded.containsMatchIn(it) ||
+        val raw = normalized(nodes) ?: return null
+        val lines = if (container) collapseDescriptions(raw) else raw
+        if (lines.size > 128 || lines.any { it.length > 160 ||
+                excluded.containsMatchIn(it) && !payerCode.matches(it) ||
+                unresolved.containsMatchIn(it) && !waiting.matches(it) ||
                 notFinal.containsMatchIn(it) || "另付" in it || "另行支付" in it || "另外支付" in it }) return null
         val signed = container && lines.any { it in resultTitles } && lines.any { signedTransfer.matches(it) }
-        if (lines.none { it in completed } && !signed) return null
+        val returned = container && "返回" in lines && lines.any { method.matches(it) || payerCode.matches(it) }
+        if (lines.none { it in completed } && !signed && !returned) return null
         if (!remittance && !transferText(lines) &&
             (lines.count { it in success } != 1 || lines.any {
-                ("收款" in it && !recipient.matches(it)) || "收钱" in it || "已收" in it ||
+                ("收款" in it && !recipient.matches(it) && !payerCode.matches(it)) || "收钱" in it || "已收" in it ||
                 "本人" in it || "自己" in it || "还贷" in it || "还钱" in it ||
                 "给你" in it || "向你" in it || "给您" in it || "向您" in it ||
                 "向我" in it || "给我" in it || "入账" in it })) return null
@@ -332,12 +369,12 @@ internal object PaymentResults {
         var labeled = false
         var inferred = container || source == "shop" || source == "union"
         var anchored = false
-        val personal = lines.any { it.startsWith("收款人") || it.startsWith("给") ||
+        val personal = lines.any { it.startsWith("收款人") || it.startsWith("给") || payerCode.matches(it) ||
             container && (it.startsWith("付款给") || it.startsWith("支付给")) }
         for ((i, line) in lines.withIndex()) {
             val next = lines.getOrNull(i + 1).orEmpty()
             val previous = lines.getOrNull(i - 1).orEmpty()
-            if (secondary.matches(previous) && money.matches(line)) {
+            if (secondary.matches(previous) && money.matches(line.removePrefix("-").removePrefix("−"))) {
                 inferred = true
                 continue
             }
@@ -374,7 +411,7 @@ internal object PaymentResults {
             if (line in success && target != null) {
                 val separateName = target.groupValues[1].isEmpty()
                 val name = if (separateName) lines.getOrNull(i + 2).orEmpty() else target.groupValues[1]
-                if (invalidShop.containsMatchIn(name) || name.length !in 2..40) continue
+                if (invalidShop.containsMatchIn(name) || name.length !in 1..40) continue
                 val following = lines.getOrNull(i + if (separateName) 3 else 2).orEmpty()
                 if (money.matches(following)) {
                     candidate = following
@@ -392,7 +429,8 @@ internal object PaymentResults {
             // Promotional and balance fields may explain a different value;
             // they never identify the settlement and must not enable auto-post.
             if (detail == null && !money.matches(line) && additionalMoney.containsMatchIn(line)) {
-                if ("实付" in line || "付款" in line || "支付" in line) return null
+                if ("实付" in line || "付款" in line || "支付" in line ||
+                    "其他金额" in line || "交易金额" in line || "应付金额" in line || "另扣" in line) return null
                 inferred = true
             }
             recipient.matchEntire(line)?.let { shop ->

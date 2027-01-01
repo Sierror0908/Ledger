@@ -88,5 +88,44 @@ fun checkPaymentResultScenarios() {
         meituan to msp, jd to "com.meituan.android.hybridcashier.HybridCashierActivity",
         "me.ele" to "me.ele.component.pops2.TransparentAppWebActivity"
     )) check(visit(pkg,window,purchase) == null) { window }
+    for ((pkg, activity) in listOf(ali to msp, ali to flyBird,
+        wx to "com.tencent.mm.plugin.lite.ui.WxaLiteAppLiteUI")) {
+        val page = checkNotNull(PaymentWindow.open(pkg, 9, activity))
+        fun parse(body: String) = page.parse(body.split('|'))
+        for (body in listOf(
+            "支付成功|¥12.34|支付方式|余额|商家优惠|-¥1.00|更多|完成",
+            "支付成功|¥12.34|支付方式|余额|商家优惠|¥1.00|完成",
+            "支付成功 ¥12.34 支付方式 余额 商家优惠 −¥1.00 完成",
+            "支付成功|实际支付金额|¥12.34|优惠|¥1.00|完成",
+            "支付成功|实际付款金额：12.34元|订单金额|¥22.34|商家优惠|−10.00元|完成",
+            "支付成功|收款人：李|¥|12.|34|更多|完成",
+            "支付成功|¥12.34|扫个人收款码付款|付款给小明|完成",
+            "付款成功|¥12.34|付款方式：扫描收款码支付|完成",
+            "支付成功|¥12.34|支付方式|余额|更多|返回",
+            "支付成功|支付成功|¥12.34|完成",
+            "支付成功¥12.34|支付成功|¥12.34|完成",
+            "支付成功|¥12.34|支付有福利|最高返88元|完成"
+        )) {
+            val row = (parse(body) as? PaymentResult)?.row
+            check(row != null && row.fen == 1234L && !row.outgoing && !row.confident) { body }
+        }
+        for (extra in listOf(
+            "等待银行确认", "支付结果待查询", "暂未扣费", "等待商户确认", "支付结果未知",
+            "此次支付成功后", "此次支付成功后领取优惠券|待付款", "实际支付金额|¥10.00",
+            "支付|中", "当前状态：未|付款", "支付未|成功", "应付金额¥36.00", "订单详情", "个人收款码", "收款码",
+            "对方向您扫码付款", "已收款", "实际支付金额0.00元", "其他金额¥13.00",
+            "支付成功|¥14.34", "支付有福利|实际支付金额|¥2.00"
+        )) {
+            check(parse("支付成功|¥12.34|完成|$extra") == null) { extra }
+            check(parse("$extra|支付成功|¥12.34|完成") == null) { extra }
+        }
+        for (bad in listOf("支付成功|¥12.34|更多", "支付成功|¥12.34|返回",
+            "支付成功|商家优惠|¥12.34|完成", "支付成功|¥12.|345|完成",
+            "支付成功|¥12|.3|4|完成", "扫个人收款码付款|¥12.34|完成",
+            "收款码|收款成功|¥12.34|完成", "当前状态：未|支付成功|¥12.34|完成",
+            "此次支付成功后|¥12.34|完成")) {
+            check(parse(bad) == null) { bad }
+        }
+    }
     println("Payment result and checkout routing checks passed")
 }
