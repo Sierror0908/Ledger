@@ -12,7 +12,6 @@ import android.net.Uri
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
@@ -346,7 +345,9 @@ class MainActivity : FlutterActivity() {
                         intent.putExtra(Intent.EXTRA_TITLE, name)
                     } else {
                         intent.type = "*/*"
-                        if (call.method != "pickSemantic") intent.putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/*", "application/octet-stream"))
+                        if (call.method != "pickSemantic") {
+                            intent.putExtra(Intent.EXTRA_MIME_TYPES, ImportText.mimeTypes(call.method == "pickStatement"))
+                        }
                     }
                     pending = reply
                     try {
@@ -504,24 +505,9 @@ class MainActivity : FlutterActivity() {
                 val response: Any = if (requestCode == pickEmblem || requestCode == pickCardImage) {
                     EmblemImage.thumbnail(contentResolver, uri, card = requestCode == pickCardImage)
                 } else if (requestCode == pickBackup || requestCode == pickStatement) {
-                    val buffer = ByteArray(32 * 1024)
-                    val out = ByteArrayOutputStream()
                     contentResolver.openInputStream(uri)?.use { input ->
-                        while (true) {
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            if (out.size() + n > (if (requestCode == pickStatement) 8 * 1024 * 1024 else maxBytes)) throw IOException()
-                            out.write(buffer, 0, n)
-                        }
+                        ImportText.read(input, requestCode == pickStatement)
                     } ?: throw IOException()
-                    val bytes = out.toByteArray()
-                    try {
-                        bytes.decodeToString(throwOnInvalidSequence = true)
-                    } catch (e: java.nio.charset.CharacterCodingException) {
-                        if (requestCode != pickStatement) throw e
-                        // Some mainland payment apps still issue GBK CSV exports.
-                        charset("GB18030").newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
-                    }
                 } else {
                     val bytes = snapshot ?: throw IOException()
                     if (bytes.size > maxBytes) throw IOException()
@@ -529,8 +515,15 @@ class MainActivity : FlutterActivity() {
                     true
                 }
                 runOnUiThread { reply.success(response) }
+            } catch (e: ImportText.Failure) {
+                val code = if (requestCode == pickStatement) e.code else "file"
+                runOnUiThread { reply.error(code, e.message, null) }
             } catch (_: Exception) {
-                val reason = if (requestCode == pickEmblem || requestCode == pickCardImage) "请选择 24 MB 以内的有效图片" else "文档读写失败或文件大于 64 MB"
+                val reason = when (requestCode) {
+                    pickStatement -> "流水文件读取失败"
+                    pickEmblem, pickCardImage -> "请选择 24 MB 以内的有效图片"
+                    else -> "文档读写失败或文件大于 64 MB"
+                }
                 runOnUiThread { reply.error("file", reason, null) }
             }
         }
