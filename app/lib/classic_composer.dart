@@ -1575,7 +1575,7 @@ extension _ClassicComposer on _ComposerState {
                   flex: day.abs() > 1 && !narrow ? 14 : 11,
                   child: pill(
                     'date',
-                    '${dayName(day)} $time',
+                    dateCaption,
                     editTime,
                     hold: reviewing ? null : configure,
                     glyph: narrow && !plan && !transfer

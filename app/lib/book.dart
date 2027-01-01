@@ -426,7 +426,7 @@ class LedgerBook {
     }
     if (e.day < _minPostingDay ||
         e.day > _maxPostingDay ||
-        !_entryClock.hasMatch(e.time)) {
+        (e.dateOnly ? e.planned : !_entryClock.hasMatch(e.time))) {
       throw const FormatException('时间不正确');
     }
     if (e.title.trim().isEmpty ||

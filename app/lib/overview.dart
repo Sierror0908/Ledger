@@ -34,6 +34,8 @@ class Overview extends StatefulWidget {
 class _OverviewState extends State<Overview>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   bool get classic => widget.classic;
+  bool get dateOnlyEntries => prefs['dateOnlyEntries'] == true;
+  String get manualTime => dateOnlyEntries ? '' : clockTime();
   bool get studio => widget.studio;
   late LedgerBook book =
       widget.library?.book ??
@@ -1958,7 +1960,7 @@ class _OverviewState extends State<Overview>
               style: type(15, weight: semibold),
             ),
             subtitle: Text(
-              '${shortDate(dateAt(item.day))}  ·  ${item.time}',
+              item.dated(shortDate(dateAt(item.day)), separator: '  ·  '),
               style: type(12, color: context.secondary),
               overflow: TextOverflow.ellipsis,
             ),

@@ -8,6 +8,11 @@ extension _ClassicSettings on _OverviewState {
     SettingPage page,
   ) => switch (page) {
     SettingPage.setup => (LucideIcons.list_checks, 'setup-settings', setupPage),
+    SettingPage.dateOnly => (
+      Icons.calendar_today_outlined,
+      'date-only-entries',
+      _chooseEntryPrecision,
+    ),
     SettingPage.book => (
       LucideIcons.layout_grid,
       'book-settings',
@@ -93,6 +98,17 @@ extension _ClassicSettings on _OverviewState {
     SettingPage.about => (LucideIcons.info, 'about-settings', aboutPage),
   };
 
+  // Search and assistant links may open a choice, never flip a switch.
+  Future<void> _chooseEntryPrecision() async {
+    final selected = await choice<bool>('记账时间', const [
+      (false, '日期与时间'),
+      (true, '只记日期'),
+    ], current: dateOnlyEntries);
+    if (mounted && selected != null && selected != dateOnlyEntries) {
+      setPreference('dateOnlyEntries', selected);
+    }
+  }
+
   // All entry points reuse the same destination. Visiting a preference
   // dismisses its suggestion, never turns on the feature.
   Future<void> visitSetting(SettingPage page) async {
@@ -160,6 +176,18 @@ extension _ClassicSettings on _OverviewState {
           trailing: trailing,
         );
         switch (page) {
+          case SettingPage.dateOnly:
+            final (icon, key, _) = _setting(page);
+            return _ServiceRow(
+              page.title,
+              () {
+                setPreference('dateOnlyEntries', !dateOnlyEntries);
+                refresh();
+              },
+              key: Key(key),
+              icon: icon,
+              on: dateOnlyEntries,
+            );
           case SettingPage.setup:
             final pending = _setupReminders.length;
             return pending == 0 ? row() : row(trailing: _PendingCount(pending));

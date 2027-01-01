@@ -133,6 +133,10 @@ class Entry {
   int get raw => nativeAmount ?? fen;
   int get received => intoAmount ?? raw;
   bool get planned => flow == Flow.planned;
+  // An absent time is a civil date, distinct from a real midnight posting.
+  bool get dateOnly => time.isEmpty;
+  String dated(String date, {String separator = ' '}) =>
+      dateOnly ? date : '$date$separator$time';
   Flow get intent => planned ? plannedFlow : flow;
   bool get transfer => intent == Flow.transfer;
   bool get correction => flow == Flow.adjustment;

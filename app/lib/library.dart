@@ -35,7 +35,95 @@ Future<String> decodeImportedPicture(
 
 enum _StatementInput { file, prompt }
 
-enum _StatementIssue { backup, unreadable, invalid, empty }
+enum _StatementIssue {
+  backup,
+  unreadable,
+  encoding,
+  format,
+  size,
+  invalid,
+  empty,
+}
+
+class _StatementTotals extends StatelessWidget {
+  const _StatementTotals(this.totals);
+  final Map<String, ({int paid, int earned})> totals;
+  @override
+  Widget build(BuildContext context) {
+    Widget cell(String value, {bool header = false}) => Expanded(
+      child: fitText(
+        value,
+        type(
+          header ? 13 : 15,
+          weight: header ? semibold : strong,
+          color: header ? context.secondary : context.text,
+        ),
+        alignment: Alignment.centerRight,
+      ),
+    );
+    Widget line(
+      String unit,
+      String out,
+      String incoming, {
+      bool header = false,
+    }) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 44,
+            child: fitText(
+              unit,
+              type(13, color: context.secondary),
+              alignment: Alignment.centerLeft,
+            ),
+          ),
+          cell(out, header: header),
+          const SizedBox(width: 8),
+          cell(incoming, header: header),
+        ],
+      ),
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 11),
+      margin: const EdgeInsets.only(top: 12, bottom: 6),
+      decoration: BoxDecoration(
+        color: context.secondary.withValues(alpha: .08),
+        borderRadius: BorderRadius.circular(13),
+      ),
+      child: Column(
+        children: [
+          line(
+            context.english ? 'Unit' : '币种',
+            context.uiLabel('支出'),
+            context.uiLabel('收入'),
+            header: true,
+          ),
+          for (final row in totals.entries)
+            line(
+              row.key,
+              row.value.paid == 0
+                  ? '—'
+                  : rawUnits(
+                      row.value.paid,
+                      places(row.key),
+                      group: true,
+                      compact: false,
+                    ),
+              row.value.earned == 0
+                  ? '—'
+                  : rawUnits(
+                      row.value.earned,
+                      places(row.key),
+                      group: true,
+                      compact: false,
+                    ),
+            ),
+        ],
+      ),
+    );
+  }
+}
 
 extension _Archive on _OverviewState {
   void checkClock() {
@@ -657,7 +745,7 @@ extension _Archive on _OverviewState {
 
   String matchLine(Entry e) {
     final account = e.account.isEmpty ? '' : '\n${book.nameOf(e.account)}';
-    return '${e.title}${e.isRefund ? " · 退款" : ""}  ·  ${visibleCash(e.raw.abs(), e.unit)}\n${stamp(dateAt(e.day))} ${e.time}$account';
+    return '${e.title}${e.isRefund ? " · 退款" : ""}  ·  ${visibleCash(e.raw.abs(), e.unit)}\n${e.dated(stamp(dateAt(e.day)))}$account';
   }
 
   Future<bool?> reviewMatch(Entry row, ReceiptMatch match) =>
@@ -811,6 +899,9 @@ extension _Archive on _OverviewState {
       null => '导入数据',
       _StatementIssue.backup => '这是完整账本备份',
       _StatementIssue.unreadable => '无法读取文件',
+      _StatementIssue.encoding => ctx.english ? 'Unknown encoding' : '无法识别编码',
+      _StatementIssue.format => ctx.english ? 'Unsupported file' : '暂不支持此文件',
+      _StatementIssue.size => ctx.english ? 'Check file size' : '请检查文件大小',
       _StatementIssue.invalid => '文件格式不匹配',
       _StatementIssue.empty => '没有可导入的流水',
     };
@@ -818,6 +909,14 @@ extension _Archive on _OverviewState {
       null => '保留已有流水，预览查重后再导入。',
       _StatementIssue.backup => '未更改账本。要替换当前账本，请返回选择「从备份恢复」。',
       _StatementIssue.unreadable => '未更改账本。请确认文件可读且不超过 8 MB。',
+      _StatementIssue.encoding =>
+        ctx.english ? 'Save a copy as UTF-8 and try again.' : '请另存为 UTF-8 后重试。',
+      _StatementIssue.format =>
+        ctx.english
+            ? 'Extract archives first. Save spreadsheets as CSV.'
+            : '压缩包请先解压，Excel 请另存为 CSV。',
+      _StatementIssue.size =>
+        ctx.english ? 'Select a nonempty file up to 8 MB.' : '文件不能为空或超过 8 MB。',
       _StatementIssue.invalid => '未更改账本。请选择兼容的流水文件，每次最多 10000 笔。',
       _StatementIssue.empty =>
         ctx.english
@@ -879,8 +978,13 @@ extension _Archive on _OverviewState {
       final String? text;
       try {
         text = await device.invokeMethod<String>('pickStatement');
-      } on PlatformException {
-        issue = _StatementIssue.unreadable;
+      } on PlatformException catch (error) {
+        issue = switch (error.code) {
+          'encoding' => _StatementIssue.encoding,
+          'format' => _StatementIssue.format,
+          'size' => _StatementIssue.size,
+          _ => _StatementIssue.unreadable,
+        };
         continue;
       } on MissingPluginException {
         issue = _StatementIssue.unreadable;
@@ -955,29 +1059,35 @@ extension _Archive on _OverviewState {
           earned: prior.earned + (e.income ? e.raw : 0),
         );
       }
+      final tally = [
+        if (n > 0) en ? '$n new' : '新增 $n 笔',
+        if (batch.duplicates > 0)
+          en ? '${batch.duplicates} duplicates' : '重复 ${batch.duplicates} 笔',
+        if (batch.rejected > 0)
+          en ? '${batch.rejected} skipped' : '跳过 ${batch.rejected} 笔',
+      ].join(' · ');
       final details = [
         if (n == 0)
           en
               ? 'No entries added. Skip these matches next time.'
-              : '未新增流水。再次导入时跳过已核对的记录。'
-        else
-          en
-              ? '$n new · ${batch.duplicates} duplicates · ${batch.rejected} skipped'
-              : '新增 $n 笔 · 已跳过重复 ${batch.duplicates} · 跳过 ${batch.rejected}',
+              : '未新增流水。再次导入时跳过已核对的记录。',
         if (reasons.isNotEmpty) reasons,
         if (batch.fromSample != null)
           en
-              ? 'Only income and expenses are added. Use Restore for the entire ledger.'
-              : '仅追加独立收支。要保留转账、还款、退款和计划，请用「从备份恢复」。',
-        if (n > 0 && !cross)
+              ? 'To keep linked transactions, restore the full backup instead.'
+              : '要保留关联流水和计划，请从备份恢复。',
+        if (n > batch.unbound && !cross)
           en
-              ? '${n - batch.unbound} linked by account name and currency. ${batch.unbound} unlinked.'
-              : '按同名同币种账户更新 ${n - batch.unbound} 笔余额，${batch.unbound} 笔未绑定。',
+              ? '${n - batch.unbound} entries affect matching account balances.'
+              : '${n - batch.unbound} 笔会更新同名同币种账户余额。',
+        if (batch.unbound > 0 && !cross)
+          en
+              ? '${batch.unbound} entries have no account.'
+              : '${batch.unbound} 笔未绑定账户。',
         if (batch.unpriced > 0)
           en
               ? '${batch.unpriced} without rates retain their original currency.'
               : '${batch.unpriced} 笔缺少报价，仅保留原币金额。',
-        if (n > 0) en ? 'Undo from a local backup.' : '可从本机备份撤回。',
       ].join('\n');
       final ok = await archiveConfirm(
         n == 0
@@ -992,23 +1102,25 @@ extension _Archive on _OverviewState {
                 (ctx) => Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    Text(
+                      tally,
+                      key: const Key('statement-tally'),
+                      style: type(14, weight: semibold),
+                    ),
                     if (cross)
-                      Text(
-                        en
-                            ? 'This export is marked as sample data. It will be added to your personal ledger without linking accounts.'
-                            : '这份备份标为示例数据。确认后将追加到个人账本，不关联现有账户。',
-                        style: type(14, weight: strong),
-                      ),
-                    if (!hidden)
-                      for (final item in totals.entries)
-                        Text(
-                          '${ctx.uiLabel('支出')} ${cash(item.value.paid, item.key)} · '
-                          '${ctx.uiLabel('收入')} ${cash(item.value.earned, item.key)}',
-                          style: type(14, weight: strong),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          en
+                              ? 'Sample data will be added without linking your accounts.'
+                              : '这是示例数据，导入后不关联个人账户。',
+                          style: type(14, color: ctx.accent, weight: semibold),
                         ),
+                      ),
+                    if (!hidden) _StatementTotals(totals),
                     const SizedBox(height: 6),
                     ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 210),
+                      constraints: const BoxConstraints(maxHeight: 216),
                       child: ListView.builder(
                         primary: false,
                         shrinkWrap: true,
@@ -1016,34 +1128,44 @@ extension _Archive on _OverviewState {
                         itemBuilder: (ctx, i) {
                           final e = batch.entries[i];
                           return Container(
-                            constraints: const BoxConstraints(minHeight: 60),
-                            padding: const EdgeInsets.symmetric(vertical: 6),
+                            constraints: const BoxConstraints(minHeight: 54),
+                            padding: const EdgeInsets.symmetric(vertical: 7),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
                                 Text(
-                                  '${stamp(dateAt(e.day))}  ${e.time} · ${batch.book.nameOf(e.account)}',
+                                  [
+                                    e.dated(
+                                      stamp(dateAt(e.day)),
+                                      separator: '  ',
+                                    ),
+                                    if (e.account.isNotEmpty)
+                                      batch.book.nameOf(e.account),
+                                  ].join(' · '),
                                   style: type(12, color: ctx.secondary),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                 ),
-                                OverflowBar(
-                                  alignment: MainAxisAlignment.spaceBetween,
-                                  overflowAlignment: OverflowBarAlignment.end,
-                                  spacing: 8,
+                                Row(
                                   children: [
-                                    Text(
-                                      e.title,
-                                      style: type(14),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
+                                    Expanded(
+                                      child: Text(
+                                        e.title,
+                                        style: type(14),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
                                     ),
-                                    fitText(
-                                      hidden
-                                          ? '***'
-                                          : '${e.income ? '+' : '−'}${cash(e.raw, e.unit)}',
-                                      type(14, weight: strong),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: fitText(
+                                        hidden
+                                            ? '***'
+                                            : '${e.income ? '+' : '−'}${cash(e.raw, e.unit)}',
+                                        type(14, weight: strong),
+                                        alignment: Alignment.centerRight,
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -1053,6 +1175,7 @@ extension _Archive on _OverviewState {
                         },
                       ),
                     ),
+                    const SizedBox(height: 10),
                   ],
                 ),
               ),

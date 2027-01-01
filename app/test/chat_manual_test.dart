@@ -87,6 +87,7 @@ void main() {
         'transferFee': '跨币种转账手续费',
         'note': '填写备注',
         'date': '补记昨天',
+        'dateOnly': '只记日期',
         'draft': '找回草稿',
         'edit': '编辑流水',
         'delete': '删除一笔记录',

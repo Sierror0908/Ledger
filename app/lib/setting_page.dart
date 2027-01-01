@@ -11,6 +11,7 @@ enum SettingPage {
   book('分类', '分类管理 二级分类 子类 类别 Categories'),
   merchants('常用商家', '商户 快捷 排序 添加 删除 商家排序 Merchants'),
   templates('随手记', '模板 快捷模板 常用项目 快捷记账 Quick add', command: '管理随手记'),
+  dateOnly('只记日期', '记账时间 仅日期 不记时间 时分 Date only Time of entry'),
   recurring(
     '周期账单',
     '按月 计划 代扣账单 待扣 代扣 订阅 到期自动记一笔 到期自动记账 开始记账 起始日期 Recurring bills',
@@ -107,6 +108,7 @@ const settingSections = <(String, List<SettingPage>)>[
       if (paymentCaptureEnabled) SettingPage.payments,
       SettingPage.cleanup,
       SettingPage.templates,
+      SettingPage.dateOnly,
     ],
   ),
   (

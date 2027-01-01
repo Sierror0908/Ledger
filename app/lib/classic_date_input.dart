@@ -14,12 +14,14 @@ extension _ClassicDateInput on _OverviewState {
     String title, {
     _EntrySchedule? schedule,
     bool startSchedule = false,
+    bool omitClock = false,
   }) => receiptPanel<(int, String)>(
     (ctx) => _ReceiptDateInput(
       this,
       day,
-      time,
+      time.isEmpty ? clockTime() : time,
       title,
+      omitClock: omitClock || time.isEmpty,
       schedule: schedule,
       startSchedule: startSchedule,
     ),
@@ -33,12 +35,14 @@ class _ReceiptDateInput extends StatefulWidget {
     this.time,
     this.title, {
     this.timeOnly = false,
+    this.omitClock = false,
     this.schedule,
     this.startSchedule = false,
   });
   final _EntrySchedule? schedule;
   final bool startSchedule;
   final bool timeOnly;
+  final bool omitClock;
   final _OverviewState owner;
   final int day;
   final String time, title;
@@ -60,6 +64,8 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
   bool year = false, keyboard = false;
   late bool clock = widget.timeOnly;
   late bool scheduling = widget.startSchedule;
+  late bool omitClock = widget.omitClock;
+  bool get onlyDay => omitClock && widget.schedule?.plan != true;
   int wheelVersion = 0, field = 2;
   int direction = 1;
   int get start => widget.owner.book.weekStart;
@@ -179,7 +185,9 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
 
   void press(String key) {
     if (key == '下一格') {
-      enterField(field == 4 && widget.timeOnly ? 3 : (field + 1) % 5);
+      enterField(
+        field == 4 && widget.timeOnly ? 3 : (field + 1) % (onlyDay ? 3 : 5),
+      );
       return;
     }
     change(() {
@@ -196,7 +204,7 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
       digits += key;
       values[field] = digits;
       if (digits.length == width) {
-        if (field < 4) {
+        if (field < (onlyDay ? 2 : 4)) {
           field++;
           clock = field >= 3;
           digits = '';
@@ -211,7 +219,7 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
       return;
     }
     tick();
-    Navigator.pop(context, (day, '${two(hour)}:${two(minute)}'));
+    Navigator.pop(context, (day, onlyDay ? '' : '${two(hour)}:${two(minute)}'));
   }
 
   String get relation => switch (day) {
@@ -246,6 +254,25 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
         alignment: Alignment.topCenter,
         children: [
           const Positioned(top: 0, child: _ReceiptGrip(dismissible: true)),
+          if (widget.omitClock &&
+              !keyboard &&
+              !scheduling &&
+              widget.schedule?.plan != true)
+            Positioned(
+              left: 0,
+              top: 6,
+              child: ActionIcon(
+                key: const Key('date-precision'),
+                onlyDay ? Icons.more_time_rounded : Icons.timer_off_outlined,
+                context.uiLabel(onlyDay ? '添加时间' : '只记日期'),
+                () => change(() {
+                  omitClock = !omitClock;
+                  clock = !omitClock;
+                }),
+                fill: gray,
+                size: 20,
+              ),
+            ),
           Positioned(
             left: 43,
             right: 43,
@@ -399,7 +426,9 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
       }
 
       return Expanded(
-        flex: schedule == null
+        flex: onlyDay
+            ? (isPlan ? 28 : 72)
+            : schedule == null
             ? (isClock ? 37 : 63)
             : isPlan
             ? 24
@@ -505,11 +534,16 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
     return SizedBox(
       height: 90,
       child: CustomPaint(
-        painter: _InputTicketFill(gray, context.secondary, schedule != null),
+        painter: _InputTicketFill(
+          gray,
+          context.secondary,
+          schedule != null,
+          onlyDay,
+        ),
         child: Row(
           children: [
             side(),
-            side(isClock: true),
+            if (!onlyDay) side(isClock: true),
             if (schedule != null) side(isPlan: true),
           ],
         ),
@@ -1333,12 +1367,21 @@ class _YearRulerState extends State<_YearRuler> {
 }
 
 class _InputTicketFill extends CustomPainter {
-  const _InputTicketFill(this.color, this.rule, this.withSchedule);
+  const _InputTicketFill(
+    this.color,
+    this.rule,
+    this.withSchedule,
+    this.onlyDay,
+  );
   final Color color, rule;
-  final bool withSchedule;
+  final bool withSchedule, onlyDay;
   @override
   void paint(Canvas c, Size s) {
-    final splits = withSchedule ? const [.44, .76] : const [.63];
+    final splits = onlyDay
+        ? (withSchedule ? const [.72] : const <double>[])
+        : withSchedule
+        ? const [.44, .76]
+        : const [.63];
     final p = Path()
       ..fillType = PathFillType.evenOdd
       ..addRRect(
@@ -1369,7 +1412,8 @@ class _InputTicketFill extends CustomPainter {
   bool shouldRepaint(_InputTicketFill old) =>
       old.color != color ||
       old.rule != rule ||
-      old.withSchedule != withSchedule;
+      old.withSchedule != withSchedule ||
+      old.onlyDay != onlyDay;
 }
 
 class _TimeTicks extends CustomPainter {

@@ -57,7 +57,7 @@ class StatementExport {
     final fee = e.link.startsWith('fee:');
     return [
       dateAt(e.day),
-      _Clock(e.time),
+      e.dateOnly ? null : _Clock(e.time),
       _type(e),
       e.title,
       _Money(e.isRefund ? -e.raw : e.raw, e.unit),

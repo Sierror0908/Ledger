@@ -511,7 +511,7 @@ extension _LoanDesk on _OverviewState {
                                     ),
                                     const SizedBox(height: 3),
                                     Text(
-                                      '$day ${e.time} · $payer',
+                                      '${e.dated(day)} · $payer',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: type(12.5, color: ctx.secondary),
@@ -923,7 +923,7 @@ extension _LoanVouchers on _OverviewState {
     final credit = c.type.debtLike && !c.type.receivableOrDebt;
     final note = item == null
         ? _nextPayment(c, due, relative: true, compact: true)
-        : '${_shortDay(item.day)} ${item.time}';
+        : item.dated(_shortDay(item.day));
     final label = item == null
         ? c.name
         : '${book.nameOf(item.account)} → ${book.nameOf(item.to)}';
@@ -2275,7 +2275,10 @@ extension _Settlements on _OverviewState {
         _BillTicket(
           logo: _AccountEmblem(c, 80),
           title: e.title,
-          subtitle: '${_shortDay(e.day)}  ${week(dateAt(e.day))}  ${e.time}',
+          subtitle: e.dated(
+            '${_shortDay(e.day)}  ${week(dateAt(e.day))}',
+            separator: '  ',
+          ),
           raw: e.raw,
           code: e.unit,
           hidden: hidden,
@@ -2295,7 +2298,7 @@ extension _Settlements on _OverviewState {
         _BillBlock([
           _BillLine('从', book.nameOf(e.account)),
           _BillLine('到', book.nameOf(e.to)),
-          _BillLine('发生时间', '${_longDay(e.day)} ${e.time}'),
+          _BillLine(e.dateOnly ? '日期' : '发生时间', e.dated(_longDay(e.day))),
           if (e.occurrence.isNotEmpty)
             _BillLine('对应期次', e.occurrence.split('@').last),
           if (fee != null) _BillLine('利息与费用', visibleCash(fee.raw, fee.unit)),

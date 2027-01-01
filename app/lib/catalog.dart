@@ -539,7 +539,7 @@ extension _Catalog on _OverviewState {
           entry.copy(
             id: '',
             day: target,
-            time: clockTime(),
+            time: manualTime,
             fen: value,
             nativeAmount: entry.raw,
           ),

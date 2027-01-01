@@ -180,6 +180,13 @@ void main() {
           device,
           (c) async => switch (c.method) {
             'holdDictation' => recording.future,
+            'pickStatement' =>
+              '日期,时间,收支,商户,金额,币种\n'
+                  '2026-12-28,,支出,地铁,3.00,CNY\n'
+                  '2026-12-28,09:18,收入,工资,12345.00,CNY\n'
+                  '2026-12-28,15:17,支出,海外订阅,14.00,USD\n'
+                  '2026-12-28,15:18,支出,图书,108.20,TRY\n'
+                  '2026-12-28,15:19,转账,转账,70.00,CNY',
             'serviceToken' => false,
             'semanticReady' => false,
             'lockDelay' => -1,
@@ -294,6 +301,10 @@ void main() {
 
         Future<void> inspect(String section) =>
             inspectReview(t, '$profile/$page-$section');
+        if (page == '记支出') {
+          final dynamic owner = t.state(find.byType(Overview));
+          owner.prefs['dateOnlyEntries'] = true;
+        }
         if (_private && page != '首次启动') {
           final dynamic owner = t.state(find.byType(Overview));
           owner.change(() => owner.hidden = true);
@@ -404,6 +415,17 @@ void main() {
           await t.pumpAndSettle();
         }
 
+        if (page == '记支出') {
+          await hit('entry-date');
+          expect(key('date-clock'), findsNothing);
+          await inspect('date-only');
+          await hit('date-keypad');
+          await inspect('date-numbers');
+          await hit('date-keypad');
+          await hit('date-precision');
+          await inspect('with-time');
+          await hit('date-confirm');
+        }
         if (page == '版本与来源') {
           for (final option in ['channel', 'repository', 'providers']) {
             await hit('about-$option');
@@ -429,6 +451,19 @@ void main() {
           await inspect('prompt');
           await hit('guide-done');
           expect(key('import-file'), findsOneWidget);
+          await hit('import-file');
+          for (
+            int i = 0;
+            i < 50 && key('statement-tally').evaluate().isEmpty;
+            i++
+          ) {
+            await t.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 25)),
+            );
+            await t.pumpAndSettle();
+          }
+          expect(key('statement-tally'), findsOneWidget);
+          await inspect('statement');
           await pop();
           await hit('backup-local');
           await inspect('backups');
@@ -438,6 +473,8 @@ void main() {
           await pop();
         }
         if (page == '全部设置') {
+          await hit('date-only-entries');
+          await inspect('date-selected');
           await hit('speech-settings');
           expect(key('speech-basic'), findsNothing);
           expect(key('receipt-basic'), findsNothing);

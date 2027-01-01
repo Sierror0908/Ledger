@@ -224,6 +224,10 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
   LedgerBook get book => owner.book;
   late int day;
   late String time, title, note, amount, source, target, received;
+  late final String _planFallback = clockTime();
+  String get entryClock => plan && time.isEmpty ? _planFallback : time;
+  String get dateCaption =>
+      entryClock.isEmpty ? dayName(day) : '${dayName(day)} $entryClock';
   final _noteFocus = FocusNode();
   final _inputChanges = ValueNotifier<int>(0);
   late final TextEditingController _noteInput;
@@ -357,7 +361,7 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
         draft?['time'] ??
         widget.original?.time ??
         widget.captureTime ??
-        clockTime();
+        (reviewing || widget.asTemplate ? clockTime() : owner.manualTime);
     flow = Flow.values.firstWhere(
       (x) => x.name == draft?['flow'],
       orElse: () => widget.flow ?? e?.intent ?? Flow.expense,
@@ -692,14 +696,16 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
   Future<void> editTime({bool startSchedule = false}) async {
     if (done || busy) return;
     final schedule = _EntrySchedule(this);
-    final integrated = owner.classic || startSchedule;
+    final integrated = owner.classic || startSchedule || time.isEmpty;
     final result = integrated
         ? await owner.classicDay(
             day,
-            time,
+            entryClock,
             reviewing ? '日期与时间' : '日期与周期',
             schedule: reviewing ? null : schedule,
             startSchedule: startSchedule,
+            omitClock:
+                time.isEmpty || (plan && draftable && owner.dateOnlyEntries),
           )
         : await owner.chooseDay(day, time);
     if (result == null || !mounted) return;
@@ -774,7 +780,7 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
       title = draft.title;
       suggestNote(draft.note);
       day = draft.day;
-      time = draft.clock ?? clockTime();
+      time = draft.clock ?? (reviewing ? clockTime() : owner.manualTime);
       source = draft.account ?? source;
       if (!PaymentReceipt.usable(book.card(source)) ||
           book.card(source)?.unit != 'CNY') {
@@ -909,7 +915,7 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
         : (name.isEmpty ? cat.name : name);
     final entry = Entry(
       day,
-      time,
+      entryClock,
       text,
       converted ?? 0,
       transfer ? Kind.train : cat.icon,
@@ -1050,7 +1056,7 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
         _editedNote = false;
         _suggestedNote = '';
         _noteInput.clear();
-        time = clockTime();
+        time = owner.manualTime;
         busy = false;
         success = '已记入 $text';
       });
@@ -1301,7 +1307,7 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
                             Expanded(
                               flex: 12,
                               child: _Button(
-                                '${dayName(day)} $time',
+                                dateCaption,
                                 editTime,
                                 icon: Icons.calendar_today_rounded,
                                 small: true,

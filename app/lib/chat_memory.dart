@@ -186,7 +186,7 @@ class ChatDetails {
         notes |= hasNote;
         rows.add(
           [
-            '${stamp(dateAt(e.day))} ${e.time}',
+            e.dated(stamp(dateAt(e.day))),
             book.labelOf(e),
             e.title,
             e.amount(false),
