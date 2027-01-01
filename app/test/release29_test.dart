@@ -216,7 +216,11 @@ void main() {
       addTearDown(() => dir!.delete(recursive: true));
       final lib = Library(dir!, clock: () => sampleDay);
       await t.runAsync(() => lib.open(target: false));
-      lib.personal = personal();
+      // This is the opted-in posting path. Pre-upgrade grants remain
+      // review-only, covered separately in payment_detail_test.dart.
+      lib.personal = personal()
+        ..options['payment.reviewedV2'] = true
+        ..options['payment.notifications'] = true;
       lib.preferences['brandAsked'] = true;
       final row = receipt('c');
       bool ack = false;
@@ -227,10 +231,17 @@ void main() {
           return {
             'granted': true,
             'configured': true,
+            'grant': row['grant'],
+            'legacy': false,
             'rows': jsonEncode([row, row]),
           };
         }
-        if (call.method == 'paymentConsume') ack = true;
+        if (call.method == 'paymentConsume') {
+          final args = call.arguments as Map;
+          expect(args['scope'], lib.book.options['payment.scope']);
+          expect(args['ids'], [row['id']]);
+          ack = true;
+        }
         return null;
       });
       await t.pumpWidget(Ledger(library: lib));
@@ -248,6 +259,7 @@ void main() {
       await t.runAsync(() => cold.open(target: false));
       expect(cold.book.records.length, 1);
       expect(cold.book.balance('card'), 7800);
+      expect(PaymentReceipt.read(row)!.processed(cold.book), isTrue);
       expect(find.byType(Overview), findsOneWidget);
       await show(t, '自动记账');
       expect(find.text('测试中'), findsOneWidget);
