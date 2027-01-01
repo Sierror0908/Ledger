@@ -87,14 +87,16 @@ class _OverviewState extends State<Overview>
       }
       return;
     }
-    if (!const {
-      'home',
-      'add',
-      'plans',
-      'report',
-      'budget',
-      'receiptImage',
-    }.contains(next)) {
+    final billNotice = next?.startsWith('notice:') == true;
+    if (!billNotice &&
+        !const {
+          'home',
+          'add',
+          'plans',
+          'report',
+          'budget',
+          'receiptImage',
+        }.contains(next)) {
       return;
     }
     // Only discard read-only navigation. An unnamed form, confirmation or
@@ -125,6 +127,10 @@ class _OverviewState extends State<Overview>
     if (atPlans) return;
     if (!root) {
       notice('请先完成当前操作');
+      return;
+    }
+    if (billNotice) {
+      await _openBillNotice(next!.substring('notice:'.length));
       return;
     }
     if (next == 'receiptImage') {
@@ -176,16 +182,33 @@ class _OverviewState extends State<Overview>
     final lib = widget.library;
     if (lib == null) return true;
     final request = ++writeNumber;
+    final ledger = book;
+    final full = !settingsOnly || diskIssue;
+    final posted = full && _delivery.posted.isNotEmpty
+        ? _delivery.posted.toList()
+        : null;
+    if (posted != null) _delivery.posted.clear();
     bool ok = false;
+    WriteStage? failure;
     try {
-      ok = await lib.save(prefsOnly: settingsOnly && !diskIssue);
+      ok = await lib.save(prefsOnly: !full);
+      if (!ok) failure = lib.failedStage ?? WriteStage.book;
     } catch (_) {
-      ok = false;
+      failure = WriteStage.book;
     }
     if (mounted && request == writeNumber && (diskIssue || !ok)) {
       diskIssue = !ok;
     }
     if (ok && request == writeNumber) syncPlatform(afterSave: true);
+    if (posted != null &&
+        mounted &&
+        identical(book, ledger) &&
+        identical(lib.book, ledger)) {
+      if (failure == WriteStage.backup || failure == WriteStage.settings) {
+        unawaited(syncReminders());
+      }
+      unawaited(_notifyRecurring(posted, failure));
+    }
     return ok;
   }
 

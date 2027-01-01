@@ -252,7 +252,7 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
             bottom: 7,
             height: 19,
             child: fitText(
-              error ?? title,
+              error == null ? title : context.uiLabel(error!),
               type(14, color: error != null ? red : context.secondary),
             ),
           ),
@@ -266,7 +266,7 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
                         ? Icons.access_time_rounded
                         : Icons.calendar_today_outlined)
                   : Icons.dialpad_rounded,
-              keyboard ? '切换选择模式' : '用数字键打',
+              context.uiLabel(keyboard ? '切换选择模式' : '用数字键打'),
               toggleKeyboard,
               fill: gray,
               size: 20,
@@ -287,7 +287,7 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
       return Semantics(
         button: true,
         selected: on,
-        label: const ['年', '月', '日', '小时', '分钟'][id],
+        label: context.uiLabel(const ['年', '月', '日', '小时', '分钟'][id]),
         value: value.isEmpty ? '未填写' : value,
         excludeSemantics: true,
         onTap: () => enterField(id),
@@ -1012,7 +1012,11 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
   );
 
   Widget shortcuts() {
-    final labels = clock ? ['零点', '早上', '中午', '晚上'] : ['今天', '昨天', '前天'];
+    final labels = clock && context.english
+        ? ['00:00', '08:00', '12:00', '20:00']
+        : clock
+        ? ['零点', '早上', '中午', '晚上']
+        : ['今天', '昨天', '前天'];
     const hours = [0, 8, 12, 20];
     return Row(
       children: [
@@ -1073,7 +1077,7 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
                       color: context.text,
                     )
                   : fitText(
-                      key,
+                      context.uiLabel(key),
                       type(
                         key == '下一格' ? 15 : 25,
                         weight: semibold,
@@ -1133,7 +1137,11 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
                     ),
                   ],
                   const SizedBox(height: 14),
-                  _ReceiptAction('完成', submit, key: const Key('date-confirm')),
+                  _ReceiptAction(
+                    context.uiLabel('完成'),
+                    submit,
+                    key: const Key('date-confirm'),
+                  ),
                   const SizedBox(height: 16),
                 ],
               ),
@@ -1178,19 +1186,20 @@ class _ReceiptWheelState extends State<_ReceiptWheel> {
   @override
   Widget build(BuildContext context) {
     final hours = widget.count == 24;
-    String read(int delta) =>
-        '${(widget.value + delta) % widget.count} ${hours ? "点" : "分"}';
+    String read(int delta) => context.english
+        ? ((widget.value + delta) % widget.count).toString()
+        : '${(widget.value + delta) % widget.count} ${hours ? "点" : "分"}';
     return Semantics(
       container: true,
       excludeSemantics: true,
-      label: hours ? '小时' : '分钟',
+      label: context.uiLabel(hours ? '小时' : '分钟'),
       value: read(0),
       increasedValue: read(1),
       decreasedValue: read(-1),
       onIncrease: () => step(1),
       onDecrease: () => step(-1),
       onTap: widget.typeValue,
-      hint: '点按用数字键输入',
+      hint: context.english ? 'Tap to use keypad' : '点按用数字键输入',
       child: ListWheelScrollView.useDelegate(
         controller: controller,
         physics: const FixedExtentScrollPhysics(),

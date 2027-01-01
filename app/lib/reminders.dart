@@ -1,14 +1,38 @@
 part of 'main.dart';
 
 /// A compact union of reminder days, with one bit per civil date. The Android
-/// receiver needs no access to accounts, titles, amounts or identifiers. The
+/// receiver never gets accounts, titles, amounts or raw identifiers. The
 /// last supported civil date takes fewer than 14 KiB even at the 1900 boundary.
 /// Indexing against UTC midnights here avoids losing a day at a DST change.
 /// The receiver always schedules the selected time in the device's local zone.
 class BillReminderDates {
-  const BillReminderDates._(this.anchor, this.encoded);
+  const BillReminderDates._(
+    this.anchor,
+    this.encoded, [
+    this.targets = const [],
+  ]);
   final int anchor;
   final String encoded;
+  final List<String> targets;
+
+  // A plan ID alone may be reused by a restored or imported book. Match the
+  // original plan (or posted entry) again in Flutter before opening a detail.
+  static String _token(Entry e) => sha256
+      .convert(
+        utf8.encode(
+          jsonEncode([
+            e.id,
+            e.occurrenceKey,
+            e.occurrence,
+            e.title,
+            e.account,
+            e.to,
+            e.time,
+          ]),
+        ),
+      )
+      .toString()
+      .substring(0, 32);
 
   static int ordinal(DateTime date) =>
       DateTime.utc(date.year, date.month, date.day).millisecondsSinceEpoch ~/
@@ -27,7 +51,11 @@ class BillReminderDates {
     return civil((ordinal(now) - 2).clamp(first, last));
   }
 
-  static BillReminderDates collect(LedgerBook book, {required DateTime now}) {
+  static BillReminderDates collect(
+    LedgerBook book, {
+    required DateTime now,
+    bool individual = false,
+  }) {
     final anchor = ordinal(now);
     final first = dayOffset(now), last = lastDay;
     final active = book.plans.values
@@ -36,12 +64,31 @@ class BillReminderDates {
     if (book.demo || first > last || active.isEmpty) {
       return BillReminderDates._(anchor, '');
     }
-    final bits = List<int>.filled(((last - first) >> 3) + 1, 0);
+    final bits = Uint8List(((last - first) >> 3) + 1);
+    // Reuse this same pass for optional per-plan targets. Each compressed
+    // bitmap covers the same horizon as the union, including irregular loans.
+    final targets = <String>[];
+    final single = individual ? Uint8List(bits.length) : null;
+    var length = 0;
+    void finish(Entry plan) {
+      if (single == null || length == 0) return;
+      final packed = base64Encode(
+        zlib.encode(Uint8List.sublistView(single, 0, length)),
+      );
+      targets.add('${_token(plan)}|${plan.reminderLead}|$packed');
+      single.fillRange(0, length, 0);
+      length = 0;
+    }
+
     int used = 0, count = 0;
     void mark(int day) {
       final index = day - first;
       if (index < 0 || day > last) return;
       final byte = index >> 3, mask = 1 << (index & 7);
+      if (single != null) {
+        single[byte] |= mask;
+        if (byte >= length) length = byte + 1;
+      }
       if (bits[byte] & mask != 0) return;
       bits[byte] |= mask;
       if (byte >= used) used = byte + 1;
@@ -63,7 +110,7 @@ class BillReminderDates {
     book.pausedAuto.forEach(skip);
 
     for (final p in active) {
-      if (count == last - first + 1) break;
+      if (!individual && count == last - first + 1) break;
       final lead = p.reminderLead, earliest = first + lead;
       if (earliest > last) continue;
       if (p.settlementId != null) {
@@ -71,6 +118,7 @@ class BillReminderDates {
         for (final bill in book.occurrences(p, earliest, last)) {
           mark(bill.day - lead);
         }
+        finish(p);
         continue;
       }
       final skipDays = excluded[p.id];
@@ -102,8 +150,13 @@ class BillReminderDates {
           if (skipDays == null || !skipDays.contains(due)) mark(due - lead);
         }
       }
+      finish(p);
     }
-    return BillReminderDates._(anchor, base64Encode(bits.sublist(0, used)));
+    return BillReminderDates._(
+      anchor,
+      base64Encode(bits.sublist(0, used)),
+      targets,
+    );
   }
 
   static const _daysBefore = [
@@ -136,7 +189,8 @@ class BillReminderDates {
 
 /// Retain only a projection of the latest book version. Foreground resumes,
 /// permission changes, theme updates and draft edits reuse the same payload.
-final _projectedDates = Expando<({int revision, BillReminderDates dates})>();
+final _projectedDates =
+    Expando<({int revision, bool individual, BillReminderDates dates})>();
 
 String _reminderClock(int minute) => '${two(minute ~/ 60)}:${two(minute % 60)}';
 String _leadName(int lead, {bool english = false}) => english
@@ -159,6 +213,7 @@ enum _Delivery { unknown, denied, failed, restricted, idle, scheduled }
 class _ReminderDelivery extends ValueNotifier<_Delivery> {
   _ReminderDelivery() : super(_Delivery.unknown);
   int revision = 0;
+  final posted = <Entry>[];
 
   void update(Json? status) {
     value = switch (status) {
@@ -176,10 +231,22 @@ final _reminderDelivery = Expando<_ReminderDelivery>();
 
 extension _Reminders on _OverviewState {
   bool get remindersEnabled => prefs['bill.enabled'] == true;
-  int get reminderMinute {
-    final n = prefs['bill.minute'];
-    return n is int && n >= 0 && n < 1440 ? n : 540;
+  int _minute(String key, int fallback) {
+    final n = prefs[key];
+    return n is int && n >= 0 && n < 1440 ? n : fallback;
   }
+
+  int get reminderMinute => _minute('bill.minute', 540);
+  bool get _byBill => prefs['bill.individual'] == true;
+  bool get _notifyPosted => prefs['bill.posted'] == true;
+  bool get _quiet => prefs['bill.quiet'] == true;
+  int get _start => _minute('bill.start', 22 * 60);
+  int get _end => _minute('bill.end', 7 * 60);
+  bool get _mutedTime =>
+      _quiet &&
+      (_start < _end
+          ? reminderMinute >= _start && reminderMinute < _end
+          : reminderMinute >= _start || reminderMinute < _end);
 
   _ReminderDelivery get _delivery =>
       _reminderDelivery[this] ??= _ReminderDelivery();
@@ -193,6 +260,8 @@ extension _Reminders on _OverviewState {
       _Delivery.denied => en ? 'Needs access' : '待授权',
       _Delivery.failed => en ? 'Schedule failed' : '排程失败',
       _Delivery.restricted => en ? 'Restricted' : '后台受限',
+      _Delivery.idle ||
+      _Delivery.scheduled when _mutedTime => ctx.uiLabel('免打扰'),
       _Delivery.idle => en ? 'None scheduled' : '暂无提醒',
       _Delivery.scheduled => _reminderClock(reminderMinute),
     };
@@ -224,7 +293,10 @@ extension _Reminders on _OverviewState {
     }
   }
 
-  Future<Json?> _synchronizeBills() async {
+  Future<Json?> _synchronizeBills({
+    bool refresh = false,
+    bool checkOnly = false,
+  }) async {
     final clock = DateTime.now();
     final now = BillReminderDates.projectionStart(clock);
     final anchor = BillReminderDates.ordinal(now);
@@ -234,31 +306,110 @@ extension _Reminders on _OverviewState {
         clock.year >= 1900 &&
         clock.year <= 2199;
     var dates = BillReminderDates._(anchor, '');
-    if (active) {
+    if (active && !checkOnly) {
       final old = _projectedDates[book];
       if (old != null &&
           old.revision == book.revision &&
+          old.individual == _byBill &&
           old.dates.anchor == anchor) {
         dates = old.dates;
       } else {
-        dates = BillReminderDates.collect(book, now: now);
-        _projectedDates[book] = (revision: book.revision, dates: dates);
+        dates = BillReminderDates.collect(book, now: now, individual: _byBill);
+        _projectedDates[book] = (
+          revision: book.revision,
+          individual: _byBill,
+          dates: dates,
+        );
       }
     }
     if (!mounted) return null;
     final ledger = book;
     final delivery = _delivery;
     final request = ++delivery.revision;
-    final result = await _reminderCall('sync', {
-      'enabled': active,
-      'minute': reminderMinute,
-      'anchor': dates.anchor,
-      'days': dates.encoded,
-    });
+    final result = checkOnly
+        ? await _reminderCall('status')
+        : await _reminderCall('sync', {
+            'enabled': active,
+            if (refresh) 'refresh': true,
+            if (prefs['language'] == 'en') 'english': true,
+            if (active && _notifyPosted) 'posted': true,
+            if (active && _quiet) ...{'start': _start, 'end': _end},
+            'minute': reminderMinute,
+            'anchor': dates.anchor,
+            'days': dates.encoded,
+            if (dates.targets.isNotEmpty) 'targets': dates.targets,
+          });
     if (mounted && identical(ledger, book) && request == delivery.revision) {
       delivery.update(active ? result : null);
     }
     return result;
+  }
+
+  // Collect only occurrences the ledger actually posted. Their existing
+  // save owns the result; notification failures never enqueue another write.
+  int _postRecurring({required int start, DateTime? clock}) {
+    final lib = widget.library;
+    if (lib != null && (lib.switching || !identical(lib.book, book))) return 0;
+    return book.postDue(
+      start: start,
+      clock: clock,
+      onPost: remindersEnabled && _notifyPosted && !book.demo
+          ? _delivery.posted.add
+          : null,
+    );
+  }
+
+  Future<void> _notifyRecurring(Entries batch, WriteStage? failure) async {
+    if (book.demo || !remindersEnabled || !_notifyPosted) return;
+    final current = batch
+        .where((e) => identical(book.records[e.id], e))
+        .toList();
+    if (current.isEmpty) return;
+    final item = current.first;
+    final target = switch (failure) {
+      WriteStage.backup => 'backup',
+      WriteStage.book => 'plans',
+      _ when current.length > 1 => 'entries',
+      _ =>
+        'posted:${BillReminderDates.ordinal(dateAt(item.day))}:${BillReminderDates._token(item)}',
+    };
+    await _reminderCall('posted', {
+      'stage': failure?.name ?? 'success',
+      'route': target,
+    });
+  }
+
+  // Taps only navigate. Never confirm, retry, edit or undo a financial
+  // operation from intent extras. Re-read the active ledger after unlock.
+  Future<void> _openBillNotice(String route) async {
+    if (book.demo || !identical(widget.library?.book, book)) return;
+    if (route == 'backup') return backupPage();
+    if (route == 'entries') return browse('全部流水', book.all.actual);
+    final parts = route.split(':');
+    if (parts.length != 3) return;
+    final day = int.tryParse(parts[1]);
+    if (day == null || day < -25567 || day > 84005) return;
+    final due = dayOffset(BillReminderDates.civil(day));
+    final token = parts[2];
+    if (parts.first == 'bill') {
+      for (final plan in book.plans.values) {
+        if (!plan.remind ||
+            plan.paused ||
+            BillReminderDates._token(plan) != token) {
+          continue;
+        }
+        final row = book.occurrences(plan, due, due).firstOrNull;
+        if (row != null) return plannedDetail(row);
+        break;
+      }
+    } else if (parts.first == 'posted') {
+      for (final e in book.postedOn(due)) {
+        if (e.occurrence.isNotEmpty && BillReminderDates._token(e) == token) {
+          return detail(e);
+        }
+      }
+    }
+    return plansPage();
   }
 
   Future<void> syncReminders() async {
@@ -271,10 +422,36 @@ extension _Reminders on _OverviewState {
     await preferenceScreen(
       SettingPage.reminders.title,
       (ctx, refresh) => [_ReminderControls(this, fromPlans: fromPlans)],
-      help: const [
-        ('默认提前时间', '只用于新账单。已有账单可在编辑时单独调整。'),
-        ('收不到提醒', '先发一条测试通知。若未收到，请检查系统通知、后台运行和省电限制。'),
-      ],
+      help: context.english
+          ? const [
+              (
+                'Default notice',
+                'This applies to new bills. Edit an existing bill to change its reminder.',
+              ),
+              (
+                'Notifications',
+                'Bills are grouped by day unless you choose one reminder per bill. Names and amounts stay hidden.',
+              ),
+              (
+                'Automatic entries',
+                'Get a notification when Ledger records recurring bills. This setting does not turn on automatic posting.',
+              ),
+              (
+                'Quiet hours',
+                'Reminders and entry notifications during quiet hours are skipped. Set the same start and end time to mute all day. Test notifications still work.',
+              ),
+              (
+                'Missing notifications',
+                'Send a test first. Check system notifications, background activity and battery restrictions.',
+              ),
+            ]
+          : const [
+              ('默认提前时间', '只用于新账单。已有账单可在编辑时单独调整。'),
+              ('提醒方式', '同一天的账单默认合并，也可以逐笔提醒。通知始终隐藏账单名和金额。'),
+              ('自动入账通知', '周期账单自动入账后通知你。是否自动入账仍在「周期账单」中设置。'),
+              ('免打扰', '时段内跳过到期提醒和入账通知，结束后不补发。起止时间相同为全天。测试通知不受影响。'),
+              ('收不到提醒', '先发一条测试通知。若未收到，请检查系统通知、后台运行和省电限制。'),
+            ],
     );
     // Other settings entry points already mark this visit in visitSetting.
     if (fromPlans && mounted && identical(before, book)) {
@@ -282,9 +459,9 @@ extension _Reminders on _OverviewState {
     }
   }
 
-  Future<int?> _chooseReminderTime() async {
+  Future<int?> _chooseReminderTime(int initial, String title) async {
     if (classic) {
-      final value = await classicTime(_reminderClock(reminderMinute));
+      final value = await classicTime(_reminderClock(initial), title: title);
       if (value == null ||
           !RegExp(r'^(?:[01]\d|2[0-3]):[0-5]\d$').hasMatch(value)) {
         return null;
@@ -292,9 +469,9 @@ extension _Reminders on _OverviewState {
       return int.parse(value.substring(0, 2)) * 60 +
           int.parse(value.substring(3));
     }
-    int hour = reminderMinute ~/ 60, minute = reminderMinute % 60;
+    int hour = initial ~/ 60, minute = initial % 60;
     return panel<int>(
-      '提醒时间',
+      title,
       (ctx) => Column(
         children: [
           SizedBox(
@@ -398,9 +575,12 @@ class _ReminderControlsState extends State<_ReminderControls>
     }
   }
 
-  Future<void> refresh({bool keepMessage = false}) async {
+  Future<void> refresh({bool keepMessage = false, bool rebuild = false}) async {
     final token = ++revision;
-    final data = await owner._synchronizeBills();
+    final data = await owner._synchronizeBills(
+      checkOnly: owner.widget.library != null && !rebuild,
+      refresh: rebuild,
+    );
     if (!mounted || revision != token) return;
     setState(() {
       status = data;
@@ -435,18 +615,16 @@ class _ReminderControlsState extends State<_ReminderControls>
     owner.change(() => owner.prefs[key] = value);
     final ok = await owner.persist(settingsOnly: true);
     if (!owner.mounted) return;
-    if (!ok) {
+    if (!ok && owner.widget.library?.failedStage != WriteStage.backup) {
       owner.change(
         () => old == null ? owner.prefs.remove(key) : owner.prefs[key] = old,
       );
       message = '保存失败，请重试';
       return;
     }
-    if (!mounted) {
-      await owner.syncReminders();
-      return;
-    }
-    await refresh();
+    // A successful save already synchronises the device before returning.
+    if (!ok) await owner.syncReminders();
+    if (mounted) await refresh();
   }
 
   Future<void> openSystem(String action) async {
@@ -564,9 +742,36 @@ class _ReminderControlsState extends State<_ReminderControls>
     }
   }
 
-  Future<void> chooseTime() async {
-    final n = await owner._chooseReminderTime();
-    if (n != null && mounted) await save('bill.minute', n);
+  Future<void> chooseTime([String key = 'bill.minute']) async {
+    final (value, label) = switch (key) {
+      'bill.start' => (owner._start, '免打扰开始'),
+      'bill.end' => (owner._end, '免打扰结束'),
+      _ => (owner.reminderMinute, '几点提醒'),
+    };
+    final n = await owner._chooseReminderTime(value, context.uiLabel(label));
+    if (n != null && mounted && n != value) await save(key, n);
+  }
+
+  Future<void> chooseGrouping() async {
+    final selected = await owner.serviceSheet<bool>(
+      (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          owner.serviceTitle(ctx.uiLabel('提醒方式')),
+          for (final separate in [false, true])
+            _PreferenceChoice(
+              separate ? '逐笔提醒' : '同日合并',
+              () => Navigator.pop(ctx, separate),
+              owner._byBill == separate,
+              key: Key('reminder-group-$separate'),
+            ),
+        ],
+      ),
+    );
+    if (mounted && selected != null && selected != owner._byBill) {
+      await save('bill.individual', selected);
+    }
   }
 
   Future<void> access() async {
@@ -578,7 +783,7 @@ class _ReminderControlsState extends State<_ReminderControls>
   }
 
   Future<void> refreshSchedule() async {
-    await refresh();
+    await refresh(rebuild: true);
     if (!mounted) return;
     if (status?['granted'] is! bool) {
       message = '暂时无法读取系统设置';
@@ -604,39 +809,71 @@ class _ReminderControlsState extends State<_ReminderControls>
     if (status?['granted'] is! bool) return checked ? '暂时无法读取' : '正在检查';
     if (!granted) return '等待通知权限';
     if (status?['error'] == true) return '排程失败，请重试';
+    if (owner._mutedTime) return owner._start == owner._end ? '已暂停' : '免打扰期间跳过';
     final n = status?['next'];
     if (n is! int) return '暂无待提醒的账单';
     final d = BillReminderDates.civil(n);
+    if (context.english) {
+      final date = MaterialLocalizations.of(context).formatShortDate(d);
+      return '$date  ${_reminderClock(owner.reminderMinute)}';
+    }
     final prefix = d.year == DateTime.now().year ? '' : '${d.year} 年 ';
     return '$prefix${shortDate(d)}  ${_reminderClock(owner.reminderMinute)}';
   }
 
-  Widget classicReminder(BuildContext context) {
+  @override
+  Widget build(BuildContext context) {
     final limited = status?['restricted'] == true;
-    final time = _reminderClock(owner.reminderMinute);
     final enabled = owner.remindersEnabled;
     final personal = !owner.book.demo;
     final detail = personal && enabled;
     final known = status?['granted'] is bool;
-    final showPrivacy = detail && granted && status?['error'] != true;
+    final note = message ?? (!personal ? '示例账本仅支持测试通知' : null);
+    final canConfigure = enabled || !personal;
+    final accessRow = _ServiceRow(
+      '系统通知',
+      () => operate(access),
+      key: const Key('reminder-access'),
+      icon: granted
+          ? Icons.notifications_none_rounded
+          : Icons.notifications_off_outlined,
+      value: granted
+          ? '已开启'
+          : !checked
+          ? '检查中'
+          : !known
+          ? '状态未知'
+          : canRequest
+          ? '允许通知'
+          : '未开启',
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _Section.preferences(
-          [
+        _Section.preferences([
+          _ServiceRow(
+            '到期提醒',
+            () => operate(enableMaster),
+            key: const Key('reminder-master'),
+            icon: LucideIcons.bell,
+            on: enabled,
+          ),
+          if (detail && !granted) accessRow,
+          if (detail && limited)
             _ServiceRow(
-              '到期提醒',
-              () => operate(enableMaster),
-              key: const Key('reminder-master'),
-              icon: Icons.notifications_active_outlined,
-              on: enabled,
+              '后台运行受限',
+              () => operate(() => openSystem('background')),
+              key: const Key('reminder-background'),
+              icon: Icons.battery_alert_outlined,
+              value: '去设置',
             ),
+          if (canConfigure) ...[
             _ServiceRow(
               '提醒时间',
               () => operate(chooseTime),
               key: const Key('reminder-time'),
               icon: Icons.schedule_rounded,
-              value: time,
+              value: _reminderClock(owner.reminderMinute),
             ),
             _ServiceRow(
               '默认提前时间',
@@ -646,22 +883,53 @@ class _ReminderControlsState extends State<_ReminderControls>
               value: _leadName(owner._leadPreference, english: context.english),
             ),
           ],
-          note:
-              message ??
-              (!personal
-                  ? context.uiLabel('示例账本仅支持测试通知')
-                  : showPrivacy
-                  ? context.uiLabel('同日合并提醒，隐藏账单名和金额')
-                  : null),
-        ),
-        if (detail)
+          if (detail) ...[
+            _ServiceRow(
+              '提醒方式',
+              () => operate(chooseGrouping),
+              key: const Key('reminder-group'),
+              icon: Icons.layers_outlined,
+              value: owner._byBill ? '逐笔提醒' : '同日合并',
+            ),
+            _ServiceRow(
+              '自动入账通知',
+              () => operate(() => save('bill.posted', !owner._notifyPosted)),
+              key: const Key('reminder-posted'),
+              icon: Icons.receipt_long_outlined,
+              on: owner._notifyPosted,
+            ),
+          ],
+        ], note: note == null ? null : context.uiLabel(note)),
+        if (detail) ...[
+          _Section.preferences([
+            _ServiceRow(
+              owner._quiet && owner._start == owner._end ? '全天免打扰' : '免打扰',
+              () => operate(() => save('bill.quiet', !owner._quiet)),
+              key: const Key('reminder-quiet'),
+              icon: Icons.bedtime_outlined,
+              on: owner._quiet,
+            ),
+            if (owner._quiet)
+              for (final start in [true, false])
+                _ServiceRow(
+                  start ? '开始时间' : '结束时间',
+                  () => operate(
+                    () => chooseTime(start ? 'bill.start' : 'bill.end'),
+                  ),
+                  key: Key(start ? 'reminder-start' : 'reminder-end'),
+                  icon: start
+                      ? Icons.nights_stay_outlined
+                      : Icons.wb_sunny_outlined,
+                  value: _reminderClock(start ? owner._start : owner._end),
+                ),
+          ]),
           _Section.preferences([
             if (known)
               _ServiceRow(
                 '下次提醒',
                 null,
-                icon: Icons.alarm_outlined,
                 key: const Key('reminder-next'),
+                icon: Icons.alarm_outlined,
                 value: upcoming,
               ),
             _ServiceRow(
@@ -676,223 +944,29 @@ class _ReminderControlsState extends State<_ReminderControls>
               () => operate(refreshSchedule),
               key: const Key('reminder-refresh'),
               icon: Icons.refresh_rounded,
+              chevron: false,
             ),
           ]),
+        ],
         _Section.preferences([
-          if (!granted || detail)
+          if (detail && granted || !detail && !granted) accessRow,
+          if (!detail && !owner.classic)
             _ServiceRow(
-              '系统通知',
-              () => operate(access),
-              key: const Key('reminder-access'),
-              icon: Icons.notifications_none_rounded,
-              value: granted
-                  ? '已开启'
-                  : !checked
-                  ? '检查中'
-                  : !known
-                  ? (context.english ? 'Unknown' : '状态未知')
-                  : canRequest
-                  ? '允许通知'
-                  : '未开启',
+              '刷新提醒',
+              () => operate(refreshSchedule),
+              key: const Key('reminder-refresh'),
+              icon: Icons.refresh_rounded,
+              chevron: false,
             ),
-          _ServiceRow(
-            limited ? '后台运行受限' : '后台运行',
-            () => operate(() => openSystem('background')),
-            key: const Key('reminder-background'),
-            icon: limited
-                ? Icons.warning_amber_rounded
-                : Icons.battery_4_bar_outlined,
-            detail: limited ? '省电限制可能延迟提醒' : '',
-          ),
           _ServiceRow(
             '发送测试通知',
             () => operate(sendTest),
             key: const Key('reminder-test'),
             icon: Icons.send_outlined,
+            chevron: false,
           ),
         ]),
       ],
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (owner.classic) return classicReminder(context);
-    final denied = !granted && status != null;
-    final limited = status?['restricted'] == true;
-    final time = _reminderClock(owner.reminderMinute);
-    final next = status?['next'];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _Section([
-          _BillSetting(
-            key: const Key('reminder-master'),
-            icon: Icons.notifications_active_outlined,
-            title: '账单到期提醒',
-            subtitle: '在 $time 合并提醒，系统可能延后送达。',
-            flag: owner.remindersEnabled,
-            tap: () => operate(enableMaster),
-          ),
-          _BillSetting(
-            key: const Key('reminder-access'),
-            icon: granted
-                ? Icons.notifications_none_rounded
-                : Icons.notifications_off_outlined,
-            title: granted
-                ? '系统通知已开启'
-                : canRequest
-                ? '允许 Ledger 发送通知'
-                : '系统通知设置',
-            subtitle: granted ? '点此查看系统通知设置' : '关闭时，仍可在周期账单中查看待办',
-            warning: denied && owner.remindersEnabled,
-            tap: () => operate(access),
-          ),
-          _BillSetting(
-            key: const Key('reminder-background'),
-            icon: limited
-                ? Icons.warning_amber_rounded
-                : Icons.battery_saver_outlined,
-            title: limited ? '后台运行受限' : '后台与电池设置',
-            subtitle: '省电限制可能推迟提醒，点此打开应用详情',
-            warning: limited,
-            tap: () => operate(() => openSystem('background')),
-          ),
-          _BillSetting(
-            key: const Key('reminder-time'),
-            title: '提醒时间',
-            icon: Icons.schedule_rounded,
-            value: time,
-            tap: () => operate(chooseTime),
-          ),
-          _BillSetting(
-            key: const Key('reminder-default'),
-            title: '新加的账单默认',
-            subtitle: '每笔账单可单独修改',
-            value: _leadName(owner._leadPreference),
-            icon: Icons.event_outlined,
-            tap: () => operate(chooseDefault),
-          ),
-          _BillSetting(
-            key: const Key('reminder-test'),
-            title: '发一条试试',
-            icon: Icons.send_outlined,
-            subtitle: '立即发送测试通知，不记账',
-            tap: () => operate(sendTest),
-          ),
-        ]),
-        _Section([
-          _Option('下次提醒', null, icon: Icons.alarm_rounded, value: upcoming),
-          if (!owner.book.demo && owner.remindersEnabled)
-            _Option(
-              '查看待办',
-              showPending,
-              icon: Icons.event_note_outlined,
-              value: status?['missed'] == true ? '有未送达的提醒' : '',
-            ),
-          _Option(
-            '刷新提醒',
-            () => operate(refreshSchedule),
-            icon: Icons.refresh_rounded,
-            key: const Key('reminder-refresh'),
-          ),
-        ], note: message ?? (next == null ? null : '同一天合并提醒，通知中不显示金额和账单名。')),
-      ],
-    );
-  }
-}
-
-class _BillSetting extends StatelessWidget {
-  const _BillSetting({
-    required this.title,
-    required this.icon,
-    required this.tap,
-    this.subtitle,
-    this.value,
-    this.flag,
-    this.warning = false,
-    super.key,
-  });
-  final String title;
-  final IconData icon;
-  final VoidCallback tap;
-  final String? subtitle, value;
-  final bool? flag;
-  final bool warning;
-
-  @override
-  Widget build(BuildContext context) {
-    final classic = context.classic;
-    final ink = warning
-        ? (classic
-              ? (context.dark
-                    ? const Color(0xffff8a62)
-                    : const Color(0xffbd410b))
-              : context.accent)
-        : context.text;
-    return Semantics(
-      button: true,
-      toggled: flag,
-      child: GestureDetector(
-        onTap: tap,
-        behavior: HitTestBehavior.opaque,
-        child: Padding(
-          padding: classic
-              ? const EdgeInsets.fromLTRB(16, 10, 16, 10)
-              : const EdgeInsets.fromLTRB(15, 15, 13, 15),
-          child: Row(
-            children: [
-              Icon(icon, size: classic ? 23 : 22, color: ink),
-              SizedBox(width: classic ? 17 : 13),
-              Expanded(
-                flex: 3,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: type(
-                        classic ? 16.1 : 15.5,
-                        color: ink,
-                        weight: classic ? FontWeight.w500 : semibold,
-                      ),
-                    ),
-                    if (subtitle != null) ...[
-                      SizedBox(height: classic ? 2.5 : 4),
-                      Text(
-                        subtitle!,
-                        style: type(
-                          classic ? 13 : 12.5,
-                          height: 1.385,
-                          color: context.secondary,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              if (flag != null)
-                _Toggle(flag!)
-              else ...[
-                if (value != null)
-                  Flexible(
-                    flex: 2,
-                    child: Align(
-                      alignment: Alignment.centerRight,
-                      child: fitText(value!, type(15, weight: strong)),
-                    ),
-                  ),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  size: 19,
-                  color: context.secondary,
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
     );
   }
 }

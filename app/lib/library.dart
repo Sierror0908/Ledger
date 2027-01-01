@@ -72,7 +72,7 @@ extension _Archive on _OverviewState {
       if (prefs['ratesAuto'] == true && book.needsBillRate(start, n)) {
         unawaited(refreshQuotes(Online.fiat, manual: false, forBill: true));
       }
-      final posted = book.postDue(start: start, clock: n);
+      final posted = _postRecurring(start: start, clock: n);
       if (posted > 0) {
         unawaited(persist());
         if (mounted) change(() {});
