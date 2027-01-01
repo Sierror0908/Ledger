@@ -95,6 +95,13 @@ internal class Reminders(private val screen: Activity) {
         }
     }
 
+    fun forget(reply: MethodChannel.Result) {
+        BillAlarms.queue.execute {
+            runCatching { BillAlarms.forget(app) }
+            screen.runOnUiThread { reply.success(null) }
+        }
+    }
+
     fun permissionResult(decided: Boolean = true) {
         val reply = pending ?: return
         pending = null
@@ -189,6 +196,22 @@ internal object BillAlarms {
         if (intent.getStringExtra("noticeToken") != token(context)) return null
         val path = intent.getStringExtra("noticeRoute") ?: return null
         return if (path == "plans") path else "notice:$path"
+    }
+
+    // Preserve the permission decision but retire every old route, including
+    // immutable PendingIntents already copied by the system notification UI.
+    fun forget(context: Context) {
+        val prefs = preferences(context)
+        prefs.edit().clear().putBoolean("asked", asked(context)).commit()
+        armedAt = null
+        runCatching {
+            val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            manager.cancel(alarm(context))
+        }
+        val notices = getManager(context)
+        for (shown in notices.activeNotifications) {
+            if (shown.id in ALARM_ID..POSTED_ID) notices.cancel(shown.tag, shown.id)
+        }
     }
 
     fun asked(context: Context) = preferences(context).getBoolean("asked", false)

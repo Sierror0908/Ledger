@@ -1,5 +1,17 @@
 part of 'main.dart';
 
+// A successful replacement can reuse every identifier from the old book.
+// Invalidate its OS cards and pending destinations before showing the new one.
+Future<void> _forgetBillNotices() async {
+  try {
+    await device.invokeMethod<void>('forgetBillNotices');
+  } on PlatformException {
+    // The book is already durable. Never ask the user to repeat the import.
+  } on MissingPluginException {
+    // There is no Android alarm service in desktop tests.
+  }
+}
+
 /// A compact union of reminder days, with one bit per civil date. The Android
 /// receiver never gets accounts, titles, amounts or raw identifiers. The
 /// last supported civil date takes fewer than 14 KiB even at the 1900 boundary.
@@ -28,6 +40,9 @@ class BillReminderDates {
             e.account,
             e.to,
             e.time,
+            e.intent.name,
+            e.unit,
+            if (e.transfer) e.targetUnit,
           ]),
         ),
       )
@@ -366,12 +381,13 @@ extension _Reminders on _OverviewState {
         .toList();
     if (current.isEmpty) return;
     final item = current.first;
+    final receipt =
+        '${BillReminderDates.ordinal(dateAt(item.day))}:${BillReminderDates._token(item)}';
     final target = switch (failure) {
       WriteStage.backup => 'backup',
       WriteStage.book => 'plans',
-      _ when current.length > 1 => 'entries',
-      _ =>
-        'posted:${BillReminderDates.ordinal(dateAt(item.day))}:${BillReminderDates._token(item)}',
+      _ when current.length > 1 => 'entries:$receipt',
+      _ => 'posted:$receipt',
     };
     await _reminderCall('posted', {
       'stage': failure?.name ?? 'success',
@@ -384,7 +400,6 @@ extension _Reminders on _OverviewState {
   Future<void> _openBillNotice(String route) async {
     if (book.demo || !identical(widget.library?.book, book)) return;
     if (route == 'backup') return backupPage();
-    if (route == 'entries') return browse('全部流水', book.all.actual);
     final parts = route.split(':');
     if (parts.length != 3) return;
     final day = int.tryParse(parts[1]);
@@ -402,9 +417,10 @@ extension _Reminders on _OverviewState {
         if (row != null) return plannedDetail(row);
         break;
       }
-    } else if (parts.first == 'posted') {
+    } else if (parts.first == 'posted' || parts.first == 'entries') {
       for (final e in book.postedOn(due)) {
         if (e.occurrence.isNotEmpty && BillReminderDates._token(e) == token) {
+          if (parts.first == 'entries') return browse('全部流水', book.all.actual);
           return detail(e);
         }
       }

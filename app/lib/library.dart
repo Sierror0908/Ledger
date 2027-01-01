@@ -374,6 +374,7 @@ extension _Archive on _OverviewState {
         )).book;
       }
       done = await lib.replace(next, allowSampleImport: cross);
+      if (done && !lib.book.demo) await _forgetBillNotices();
       if (paymentCaptureEnabled &&
           done &&
           !target &&
