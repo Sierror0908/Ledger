@@ -15,8 +15,16 @@ internal object PaymentParser {
     private val amount = Regex("""(?:[¥￥]\s*|人民币\s*)?([0-9]{1,7}(?:\.[0-9]{1,2})?)\s*元?""")
     private val paid = Regex("""^(?:你|您)?(?:已)?(?:成功)?(?:支付成功|付款成功|消费成功|支付|付款|消费)(?:金额)?\s*[:：]?\s*(.+)$""")
     private val target = Regex("""^(?:你|您)?(?:已)?(?:向|在)(.{1,40}?)(?:成功)?(?:支付|付款|消费)(?:了|成功)?\s*[:：]?\s*(.+)$""")
-    private val shop = Regex("""^(?:商户名称|收款方|商家|商户|对方|交易对象)[:：]\s*(.{1,40})$""")
+    private val shop = Regex("""^(?:商户名称|商户全称|商家名称|收款方|商家|商户|对方|交易对象)[:：]\s*(.{1,40})$""")
     private val forbiddenName = Regex("""[¥￥<>@:/\\]|[0-9]{7,}|\p{C}""")
+    private val wxTitles = setOf("微信支付","微信支付凭证")
+    private val aliTitles = setOf("支付宝","支付宝支付","支付成功","付款成功","付款通知","消费通知")
+
+    fun receiptTitle(pkg: String, title: String) = title.length <= 80 && when (pkg) {
+        WX -> title.trim() in wxTitles
+        ALI -> title.trim() in aliTitles
+        else -> false
+    }
 
     fun parse(pkg: String, title: String, body: String, message: Boolean = false): ParsedPayment? =
         (event(pkg, title, body, message) as? PaymentResult)?.row
@@ -26,16 +34,16 @@ internal object PaymentParser {
         if (title.length > 80 || body.length > 400) return null
         val head = title.trim()
         val text = body.trim()
-        val knownTitle = if (source == "wx") head in setOf("微信支付","微信支付凭证")
-                         else head in setOf("支付宝","支付宝支付","支付成功","付款成功","付款通知","消费通知")
-        if (!knownTitle) return null
-        val lines = text.split(Regex("[\\n，,；;。]")).map { it.trim() }.filter { it.isNotEmpty() }
+        if (!receiptTitle(pkg, head)) return null
+        val lines = text.split(Regex("[\\n，,；;。]")).map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
         if (PaymentResults.transferText(lines)) {
             // A conversation can use the payment service's display name.
             if (message) return null
             return PaymentResults.outgoing(source, lines)
         }
         if (reject.containsMatchIn((head + text).replace("收款方：", "").replace("收款方:", ""))) return null
+        val number = lines.lastOrNull()?.let(PaymentResults::orderNumber)
+        if (number != null) lines.removeAt(lines.lastIndex)
         if (lines.size !in 1..2) return null
         val first = lines.first()
         val to = target.matchEntire(first)
@@ -52,8 +60,11 @@ internal object PaymentParser {
         }
         if (forbiddenName.containsMatchIn(merchant)) return null
         if (merchant.contains(Regex("""(?:支付|付款|消费|余额|金额|返现|优惠|折扣|本人|自己|还贷|还钱|[0-9]元)"""))) return null
-        return PaymentResult(ParsedPayment(source,merchant,fen,!message && merchant.isNotBlank() &&
-            ((to != null && (first.contains("已") || first.contains("了"))) || first.contains("成功") || head.endsWith("成功"))))
+        val confident = !message && merchant.isNotBlank() &&
+            ((to != null && (first.contains("已") || first.contains("了"))) ||
+                first.contains("成功") || head.endsWith("成功"))
+        return PaymentResult(ParsedPayment(source,merchant,fen,confident),
+            number?.let { digest("$source|$it") }.orEmpty())
     }
 
     fun id(key: String, posted: Long, row: ParsedPayment): String {

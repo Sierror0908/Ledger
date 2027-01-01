@@ -32,6 +32,9 @@ class PaymentTestLedger extends Library {
 class PaymentFixture {
   final ledger = PaymentTestLedger();
   final queue = <Json>[];
+  final images = <String>[];
+  String recent = '';
+  bool legacy = false;
   final calls = <String>[];
   bool notifications = false, screen = false, waiting = false;
   bool? notificationConnected;
@@ -52,12 +55,14 @@ class PaymentFixture {
         'payment.screen': true,
         'payment.notifications': true,
         'payment.auto': true,
+        if (!legacy) 'payment.reviewedV2': true,
       });
       settings = {'scope': '0' * 32, 'grant': '1' * 32};
     }
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(device, (call) async {
       if (call.method.startsWith('payment')) calls.add(call.method);
+      if (call.method == 'pickReceipts') return images;
       if (call.method == 'paymentRead') {
         if (failRead) throw PlatformException(code: 'read');
         return {
@@ -66,13 +71,21 @@ class PaymentFixture {
             'notificationConnected': notificationConnected,
           'screenGranted': screen,
           'waiting': waiting,
+          'legacy': legacy,
+          'recent': recent,
+          'recentAt': sampleDay
+              .add(const Duration(hours: 11, minutes: 24))
+              .millisecondsSinceEpoch,
           'canReadPictures': true,
           'configured': settings['scope'] == call.arguments,
           'grant': settings['grant'],
           'rows': jsonEncode(queue),
         };
       }
-      if (call.method == 'paymentConfig') settings = call.arguments as Map;
+      if (call.method == 'paymentConfig') {
+        settings = call.arguments as Map;
+        legacy = settings['reviewedV2'] != true;
+      }
       if (call.method == 'paymentConsume') {
         if (failConsume) throw PlatformException(code: 'consume');
         expect(ledger.saved, ledger.book.records.length);
@@ -111,6 +124,26 @@ class PaymentFixture {
     'grant': '1' * 32,
   };
 }
+
+const samplePaymentDetail = '''
+账单详情
+晴天书店
+-18.00
+当前状态 支付成功
+支付时间 2026年12月29日 11:23:54
+付款方式 零钱
+交易单号 420000248820261224001
+''';
+
+const sampleRefundDetail = '''
+退款详情
+晴天书店
++4.20
+退款状态 退款成功
+退款时间 2026-12-29 14:26:03
+退款单号 520000248820261224001
+交易单号 420000248820261224001
+''';
 
 Future<void> tapPayment(WidgetTester t, Finder finder) async {
   if (finder.hitTestable().evaluate().isEmpty) {

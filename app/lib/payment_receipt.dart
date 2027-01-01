@@ -13,6 +13,9 @@ class PaymentReceipt {
     this.screen = false,
     this.outgoing = false,
     this.orderId = '',
+    this.detail = false,
+    this.refund = false,
+    this.purchaseOrder = '',
   });
   final String? once;
   PaymentReceipt forAccount(String? id) => PaymentReceipt(
@@ -27,6 +30,9 @@ class PaymentReceipt {
     screen: screen,
     outgoing: outgoing,
     orderId: orderId,
+    detail: detail,
+    refund: refund,
+    purchaseOrder: purchaseOrder,
   );
   PaymentReceipt edited({required String name, required int fen}) =>
       PaymentReceipt(
@@ -41,11 +47,14 @@ class PaymentReceipt {
         screen: screen,
         outgoing: outgoing,
         orderId: orderId,
+        detail: detail,
+        refund: refund,
+        purchaseOrder: purchaseOrder,
       );
-  final String id, source, name, grant, orderId;
+  final String id, source, name, grant, orderId, purchaseOrder;
   final DateTime time;
   final int fen;
-  final bool strict, screen, outgoing;
+  final bool strict, screen, outgoing, detail, refund;
   String get label => outgoing
       ? (source == 'wx' ? '微信转账' : '支付宝转账')
       : (source == 'wx' ? '微信支付' : '支付宝');
@@ -105,12 +114,14 @@ class PaymentReceipt {
     fen,
     Kind.market,
     account: account(b),
+    flow: refund ? Flow.income : Flow.expense,
   );
   ReceiptMatch? match(LedgerBook b) =>
       ReceiptMatch.find(b, candidate(b), cautious: true, payment: this);
 
-  Entry? pendingBill(LedgerBook book) =>
-      outgoing ? null : ReceiptMatch.pendingBill(book, candidate(book));
+  Entry? pendingBill(LedgerBook book) => outgoing || refund
+      ? null
+      : ReceiptMatch.pendingBill(book, candidate(book));
 
   bool possibleDuplicate(LedgerBook book) =>
       _knownAmounts(book).isNotEmpty ||
@@ -161,9 +172,11 @@ class PaymentReceipt {
     if (orderConflict(b)) return '同一订单的金额不同';
     final similar = match(b);
     if (similar != null) return '可能已记过 · ${similar.reason}';
+    if (refund) return '选择原消费，按实际到账账户冲减支出';
     if (outgoing) return '转出待核对，尚未入账';
     if (held(b)) return '可能是同一笔转出，请核对';
     if (pendingBill(b) != null) return '可能是本期扣款';
+    if (detail) return '请核对账单日期、商家和金额';
     if (name.trim().isEmpty || name == label) return '请核对商家';
     if (!strict || fen <= 0 || fen > maxUnits) return '请核对商家和金额';
     if (day > 0 || day < -7) return '请核对支付日期';
@@ -175,6 +188,8 @@ class PaymentReceipt {
 
   bool canPost(LedgerBook b) =>
       !outgoing &&
+      !refund &&
+      !detail &&
       once == null &&
       !b.demo &&
       b.options['payment.auto'] == true &&
@@ -201,6 +216,9 @@ class PaymentReceipt {
   static String? _postedOrder(LedgerBook b, Entry e) =>
       (b.options['payment.posted'] as Map?)?[e.id] as String?;
   static bool posted(LedgerBook b, Entry e) => _postedOrder(b, e) != null;
+  bool postedOrder(LedgerBook b) =>
+      orderId.isNotEmpty &&
+      (b.options['payment.posted'] as Map?)?.containsValue(_order) == true;
   bool _distinctOrder(LedgerBook b, Entry e) {
     if (orderId.isEmpty) return false;
     final earlier = _postedOrder(b, e);
@@ -247,13 +265,29 @@ class PaymentReceipt {
     }
   }
 
+  // PR #4's merchant key normalization is for suggestions only. Exact
+  // overrides and opt-outs win. Never use a similar name for deduplication.
+  static final _separators = RegExp(r'[\s·•*()（）\[\]【】_\-]+');
+  Category? merchantCategory(LedgerBook b) {
+    if (outgoing || refund) return null;
+    final exact = b.suggestMerchant(name);
+    if (exact != null ||
+        b.merchantRules.containsKey(name) ||
+        b.merchants.containsKey(name)) {
+      return exact;
+    }
+    final normalized = name.replaceAll(_separators, '');
+    if (normalized.length < 2 || normalized == name) return null;
+    return b.suggestMerchant(normalized);
+  }
+
   Category? category(LedgerBook b) {
-    if (outgoing) return null;
+    if (outgoing || refund) return null;
     bool usable(Category c) =>
         !c.hidden &&
         !c.income &&
         (c.parent.isEmpty || b.category(c.parent)?.hidden == false);
-    final known = b.suggestMerchant(name);
+    final known = merchantCategory(b);
     if (known != null) return known;
     for (final k in ['misc', 'other', 'market']) {
       final c = b.category(k);
@@ -268,10 +302,11 @@ class PaymentReceipt {
     bool asExpense = false,
     int? observedFen,
   }) {
+    if (refund) throw const FormatException('请选择原消费');
     if (outgoing && (!asExpense || selected == null)) {
       throw const FormatException('请先确认转出用途和支出分类');
     }
-    if (b.demo || processed(b) || !validAccount(b)) {
+    if (b.demo || processed(b) || postedOrder(b) || !validAccount(b)) {
       throw const FormatException('请重新核对账户和记录');
     }
     final cat = selected ?? category(b);
@@ -295,6 +330,78 @@ class PaymentReceipt {
       ),
     );
     if (selected != null && !outgoing) b.rememberMerchant(name, cat);
+    _remember(b, 'payment.posted', e.id, _order);
+    mark(b, observedFen: observedFen);
+    return e;
+  }
+
+  Entry postTransfer(LedgerBook b, String destination, {int? observedFen}) {
+    final from = account(b);
+    if (!outgoing ||
+        refund ||
+        b.demo ||
+        processed(b) ||
+        postedOrder(b) ||
+        from == destination ||
+        !usable(b.card(from)) ||
+        !usable(b.card(destination))) {
+      throw const FormatException('请重新核对转出和转入账户');
+    }
+    final e = b.transfer(from, destination, fen, day: day, time: clock);
+    _remember(b, 'payment.posted', e.id, _order);
+    mark(b, observedFen: observedFen);
+    return e;
+  }
+
+  // Look up purchases only when the user opens the refund picker. A known
+  // order narrows the choice. A name is only a sorting hint for manual review.
+  Iterable<Entry> purchases(LedgerBook b) sync* {
+    if (!refund) return;
+    bool eligible(Entry e) =>
+        e.day <= day &&
+        b.ordinaryPurchase(e) &&
+        e.raw - b.refunded(e.id) >= fen;
+    if (purchaseOrder.isNotEmpty) {
+      final posted = b.options['payment.posted'] as Map? ?? const {};
+      for (final item in posted.entries) {
+        if (item.value != '$source:$purchaseOrder') continue;
+        final e = b.records[item.key];
+        if (e != null && eligible(e)) yield e;
+        return;
+      }
+    }
+    final merchant = ReceiptMatch.merchant(name);
+    final others = <Entry>[];
+    for (final d in b._reverseDays) {
+      if (d > day) continue;
+      for (final e in b.postedOn(d).where(eligible)) {
+        if (merchant.isNotEmpty && merchant == ReceiptMatch.merchant(e.title)) {
+          yield e;
+        } else {
+          others.add(e);
+        }
+      }
+    }
+    yield* others;
+  }
+
+  Entry postRefund(LedgerBook b, Entry purchase, {int? observedFen}) {
+    if (!refund ||
+        outgoing ||
+        b.demo ||
+        processed(b) ||
+        postedOrder(b) ||
+        !usable(b.card(account(b))) ||
+        !purchases(b).contains(purchase)) {
+      throw const FormatException('请重新核对原单和到账账户');
+    }
+    final e = b.refund(
+      purchase,
+      fen,
+      day: day,
+      time: clock,
+      account: account(b),
+    );
     _remember(b, 'payment.posted', e.id, _order);
     mark(b, observedFen: observedFen);
     return e;

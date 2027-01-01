@@ -34,6 +34,7 @@ class PaymentResultService : AccessibilityService() {
         var delivered = false
         var inspectedImage = false
         var waiting = false
+        var reported = false
     }
     private val main = Handler(Looper.getMainLooper())
     private val reader = Executors.newSingleThreadExecutor()
@@ -121,6 +122,11 @@ class PaymentResultService : AccessibilityService() {
                             Build.VERSION.SDK_INT >= 34 &&
                             !v.inspectedImage && PaymentBuffer.pictures(this) -> capture(v)
                         v.attempts < 3 -> schedule()
+                        !v.reported && !v.waiting && (nodes != null || v.remittance) -> {
+                            v.reported = true
+                            PaymentBuffer.report(if (v.remittance ||
+                                nodes?.let(PaymentResults::transferText) == true) "unverifiedTransfer" else "incomplete")
+                        }
                     }
                 } else visit?.let { if (current(it) && !it.delivered) schedule() }
             }
@@ -174,7 +180,9 @@ class PaymentResultService : AccessibilityService() {
         if (!current(v) || !PaymentBuffer.pictures(this)) return
         runCatching {
             takeScreenshotOfWindow(v.window, mainExecutor, object : TakeScreenshotCallback {
-                override fun onFailure(errorCode: Int) = Unit
+                override fun onFailure(errorCode: Int) {
+                    if (current(v) && !v.delivered) PaymentBuffer.report("incomplete")
+                }
                 override fun onSuccess(screenshot: ScreenshotResult) {
                     val buffer = screenshot.hardwareBuffer
                     if (!current(v) || v.delivered || !PaymentBuffer.pictures(this@PaymentResultService)) {
@@ -192,7 +200,10 @@ class PaymentResultService : AccessibilityService() {
                                 recognize(v, copy)
                             }
                         }.getOrNull()
-                        if (result != null) main.post { deliver(v,result.copy(row = result.row.copy(confident = false))) }
+                        main.post {
+                            if (result != null) deliver(v,result.copy(row = result.row.copy(confident = false)))
+                            else if (current(v) && !v.delivered) PaymentBuffer.report("incomplete")
+                        }
                     }
                 }
             })

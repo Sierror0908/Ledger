@@ -33,6 +33,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart' hide Flow;
 
 import 'book.dart';
+import 'payment_detail.dart';
 import 'dock_refraction.dart';
 import 'computer_settings.dart';
 export 'computer_settings.dart' show agentPrompt;
@@ -81,6 +82,7 @@ part 'grid_editor.dart';
 part 'category_tiles.dart';
 part 'phone_agent.dart';
 part 'payments.dart';
+part 'payment_tools.dart';
 part 'page_layout.dart';
 
 part 'summaries.dart';

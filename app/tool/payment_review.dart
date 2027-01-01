@@ -45,6 +45,54 @@ void main() {
       await fixture.start(t, configured: review, size: size);
     }
 
+    for (final en in [false, true]) {
+      testWidgets(
+        '$label · payment details and diagnostics · ${en ? "en" : "zh"}',
+        (t) async {
+          final fixture = PaymentFixture()
+            ..screen = true
+            ..notifications = true
+            ..recent = 'unverifiedTransfer';
+          if (en) fixture.ledger.preferences['language'] = 'en';
+          fixture.images.addAll([samplePaymentDetail, sampleRefundDetail]);
+          await boot(t, fixture, review: true);
+          Future<void> shot(String name) =>
+              inspectReview(t, '$label/${en ? "en" : "zh"}-$name');
+          await tapPayment(t, id('dock-search'));
+          await t.enterText(id('global-query'), '自动记账');
+          await t.pumpAndSettle();
+          await tapPayment(t, id('action-自动记账'));
+          await shot('21-识别状态');
+          await tapPayment(t, id('payment-recent'));
+          expect(
+            find.text(en ? 'Why did WeChat not trigger?' : '微信转账为什么没触发？'),
+            findsOneWidget,
+          );
+          await shot('22-未触发原因');
+          await t.state<NavigatorState>(find.byType(Navigator).last).maybePop();
+          await t.pumpAndSettle();
+          await tapPayment(t, id('payment-details'));
+          await shot('23-主动补记');
+          await tapPayment(t, id('detail-wx'));
+          await shot('24-详情核对');
+          expect(fixture.ledger.book.records, isEmpty);
+          await tapPayment(t, find.text(en ? 'Confirm entry' : '确认记入'));
+          await tapPayment(t, find.text(en ? 'Original purchase' : '原消费'));
+          await shot('25-退款原单');
+          await tapPayment(
+            t,
+            id('refund-purchase-${fixture.ledger.book.records.keys.single}'),
+          );
+          expect(
+            find.text(en ? 'Choose the original purchase.' : '请选择原消费'),
+            findsNothing,
+          );
+          await shot('26-原单退款');
+          expect(fixture.ledger.book.balance('c'), 7200);
+        },
+      );
+    }
+
     testWidgets('$label · choose app, create account, review access', (
       t,
     ) async {
@@ -114,6 +162,7 @@ void main() {
       );
       await t.pumpAndSettle();
       await hit('card-save');
+      expect(find.text('绑定默认付款账户后可开启'), findsNothing);
       await shot('06-绑定账户');
       await hit('payment.notifications');
       await shot('07-通知权限');

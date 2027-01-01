@@ -50,14 +50,16 @@ class PaymentListener : NotificationListenerService() {
         if (n.flags and (Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_ONGOING_EVENT) != 0) return
         if (!PaymentBuffer.enabled(this,pkg)) return
         runCatching {
-            val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
-            val body = (n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
-                ?: n.extras.getCharSequence(Notification.EXTRA_TEXT))?.toString() ?: return
             // Contacts can share the display name of a payment service.
-            // Never automatically post a conversation or message notification.
+            // Do not inspect conversation bodies, even with a matching title.
             val message = n.category == Notification.CATEGORY_MESSAGE ||
                 n.extras.containsKey(Notification.EXTRA_MESSAGES) ||
                 (Build.VERSION.SDK_INT >= 26 && n.shortcutId != null)
+            if (message) return
+            val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
+            if (!PaymentParser.receiptTitle(pkg, title)) return
+            val body = (n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
+                ?: n.extras.getCharSequence(Notification.EXTRA_TEXT))?.toString() ?: return
             if (sbn.postTime <= 0 || sbn.postTime > System.currentTimeMillis()+60_000L) return
             when (val result = PaymentParser.event(pkg, title, body, message)) {
                 is PaymentResult -> PaymentBuffer.offer(this,PaymentParser.id(sbn.key,sbn.postTime,result.row),
@@ -72,6 +74,15 @@ class PaymentListener : NotificationListenerService() {
 /** Private, bounded receipt queue. No raw notifications, payer IDs or chat content. */
 internal object PaymentBuffer {
     var changed: (() -> Unit)? = null
+    // One process-local outcome only. No amount, merchant, order, package,
+    // rejected notification text or page hierarchy in diagnostics.
+    private var recent = ""
+    private var recentAt = 0L
+    fun report(code: String) {
+        recent = code
+        recentAt = System.currentTimeMillis()
+        changed?.invoke()
+    }
     private var lastToast = 0L
     private fun feedback(c: Context, text: String, english: String) {
         // Never show an amount, name or account on top of another app.
@@ -89,7 +100,7 @@ internal object PaymentBuffer {
         if (now - p.getLong("waiting",0L) in 0L..15_000L) return
         p.edit().putLong("waiting",now).apply()
         feedback(c,"转账待对方收款，暂未入账","Awaiting collection. Nothing posted.")
-        changed?.invoke()
+        report("waiting")
     }
     private fun prefs(c: Context) = c.getSharedPreferences("payment-buffer",Context.MODE_PRIVATE)
     private fun selected(c: Context, pkg: String) = when(pkg) {
@@ -97,10 +108,14 @@ internal object PaymentBuffer {
         PaymentParser.ALI -> prefs(c).getBoolean("ali",false)
         else -> false
     }
-    fun enabled(c: Context,pkg: String) = selected(c,pkg) && prefs(c).getBoolean("notifications",true)
+    // This check also runs before the first Flutter launch after an upgrade
+    // or reboot. Pre-experiment grants and old queues never enable capture.
+    private fun approved(c: Context) = prefs(c).getBoolean("reviewedV2", false)
+    fun enabled(c: Context,pkg: String) = approved(c) && selected(c,pkg) &&
+        prefs(c).getBoolean("notifications", false)
     fun pageGrant(c: Context, pkg: String): String? {
         val p = prefs(c)
-        if (!selected(c,pkg) || !p.getBoolean("screen", false)) return null
+        if (!approved(c) || !selected(c,pkg) || !p.getBoolean("screen", false)) return null
         return p.getString("grant",null)?.takeIf { it.isNotBlank() }
     }
     fun pictures(c: Context) = prefs(c).getBoolean("pictures",false)
@@ -124,6 +139,8 @@ internal object PaymentBuffer {
         require(scope.matches(Regex("[0-9a-f]{32}")))
         val edit=p.edit()
         if(p.getString("scope","")!=scope) edit.clear()
+        recent = ""
+        edit.putBoolean("reviewedV2", args["reviewedV2"] == true)
         edit.putString("scope",scope).putBoolean("wx",args["wx"]==true)
             .putBoolean("notifications",args["notifications"] == true)
             .putBoolean("screen",args["screen"] == true)
@@ -136,6 +153,7 @@ internal object PaymentBuffer {
         // A personal ledger replacement does not transfer collection grants
         // or unreviewed records from the previous ledger.
         prefs(c).edit().clear().apply()
+        recent = ""
         PaymentResultService.configurationChanged?.invoke()
     }
     fun offer(c: Context,id: String, posted: Long, row: ParsedPayment,
@@ -164,12 +182,15 @@ internal object PaymentBuffer {
         editor.apply()
         if (row.outgoing) feedback(c,"已识别转出，请回 Ledger 核对","Transfer detected. Review in Ledger.")
         else feedback(c,"Ledger 已收到付款结果","Ledger received a payment result.")
-        changed?.invoke()
+        report(if (row.outgoing) "transfer" else if (screen) "result" else "notification")
     }
     fun read(c: Context, scope: String): Map<String,Any> {
         val p=prefs(c)
         val same=scope.isNotEmpty() && scope==p.getString("scope","")
         return mapOf("granted" to granted(c), "configured" to same,
+            "legacy" to (same && !approved(c)),
+            "recent" to (if (same) recent else ""),
+            "recentAt" to (if (same) recentAt else 0L),
             "notificationConnected" to PaymentListener.connected,
             "screenGranted" to PaymentResultService.connected,
             "canReadPictures" to (Build.VERSION.SDK_INT >= 34),

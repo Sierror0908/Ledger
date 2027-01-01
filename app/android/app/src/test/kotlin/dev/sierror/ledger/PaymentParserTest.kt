@@ -83,5 +83,31 @@ fun checkPaymentParser() {
         "退款","输入密码","验证码","汇率","收款成功","还款","转账","交易关闭")) {
         check(PaymentResults.parse(wx,page+s)==null) { "Ambiguous page: $s" }
     }
+    // Adapted from the PR #4 result and merchant fixtures. A missing label
+    // or a visually inferred shop always requires an in-app review.
+    val coffee = listOf("支付成功", "瑞幸咖啡", "¥18.50", "完成", "交易单号", id)
+    val detail = checkNotNull(PaymentResults.parse(wx, coffee))
+    check(detail.row == ParsedPayment("wx","瑞幸咖啡",1850L,false))
+    val notice = PaymentParser.event(wx,"微信支付","已支付¥18.50，收款方：瑞幸咖啡，交易单号：$id",false)
+    check(notice == detail)
+    check(PaymentResults.parse(wx, coffee + "交易单号：1111222233334444") == null)
+    check(PaymentResults.parse(wx, coffee + "实付金额¥89.00") == null)
+    check(PaymentResults.parse(wx, page + "¥89.00") == null)
+    val shop = listOf("支付成功", "京东商城", "¥1,234.56", "支付方式", "储蓄卡", "完成")
+    check(PaymentResults.parse(wx, shop)?.row?.fen == 123456L)
+    val meal = listOf("支付成功", "付款给 麦当劳", "¥37.10", "优惠¥3.00", "完成")
+    check(PaymentResults.parse(ali, meal)?.row == ParsedPayment("ali","麦当劳",3710L,false))
+    check(PaymentResults.supports(wx, "WalletPaidOrderUI"))
+    check(PaymentResults.supports(ali, "PaySuccessActivity"))
+    for (pkg in listOf(ali,wx)) {
+        for (activity in listOf("MMWebViewUI","XRiverActivity","BillDetailUI","ChatPayResultActivity","ReceiptUI")) {
+            check(!PaymentResults.supports(pkg, activity))
+        }
+        for (reject in listOf("二维码收款","收款码","已收款","待付款","转入","聊天记录","按住说话","提现","退款中")) {
+            check(PaymentResults.event(pkg, coffee + reject) == null)
+        }
+    }
+    check(PaymentResults.event(wx, listOf("转账成功","转账给","顾客","¥19.80","对方已收款","完成")) ==
+        PaymentResult(outgoing))
     println("Payment notification and success page checks passed")
 }

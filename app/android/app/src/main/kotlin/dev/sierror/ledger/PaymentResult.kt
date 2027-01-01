@@ -10,11 +10,19 @@ internal object WaitingForCollection : PaymentEvent
 internal object PaymentResults {
     private val success = setOf("支付成功", "付款成功", "支付完成", "付款完成")
     private val completed = setOf("完成", "返回商家", "返回商户", "返回商家应用", "返回应用", "返回商家服务")
-    private val excluded = Regex("失败|待付款|待支付|支付中|处理中|交易关闭|取消|退款|退回|退还|撤销|撤回|收款成功|到账|转入|还款|还信用卡|充值|代付|账单详情|交易详情|转账详情|聊天记录|密码|验证码|指纹|人脸|外币|美元|港币|日元|韩元|汇率|[€$]|USD|JPY|HKD")
+    private val excluded = Regex("失败|待付款|未付款|待支付|未支付|支付中|处理中|交易关闭|取消|退款|退回|退还|撤销|撤回|收款成功|收款码|二维码收款|收款到账|到账|转入|还款|还信用卡|充值|提现|代付|账单详情|交易详情|转账详情|聊天记录|按住说话|密码|验证码|指纹|人脸|外币|美元|港币|日元|韩元|汇率|[€$]|USD|JPY|HKD")
     private val label = Regex("""^(实付金额|实际支付|实际付款|实付款|实付|支付金额|付款金额)[：:]?(.*)$""")
-    private val money = Regex("""^(?:人民币)?([¥￥]?)(\d{1,7}(?:\.\d{1,2})?)(元?)$""")
-    private val recipient = Regex("""^(?:收款方|商家名称|商户名称|商户|商家|付款给)[：:]?(.*)$""")
+    private val money = Regex("""^(?:人民币)?([¥￥]?)((?:\d{1,3}(?:,\d{3}){1,2}|\d{1,7})(?:\.\d{1,2})?)(元?)$""")
+    private val recipient = Regex("""^(?:收款方全称|收款方|商家名称|商户名称|商户全称|商户|商家|付款给)[：:]?(.*)$""")
     private val order = Regex("""^(?:微信支付订单号|支付宝交易号|交易单号)[：:]?([0-9]{16,36})$""")
+    private val orderLabel = Regex("""^(微信支付订单号|支付宝交易号|交易单号)[：:]?$""")
+    fun orderNumber(line: String) = order.matchEntire(line)?.groupValues?.get(1)
+
+    private fun amountFen(match: MatchResult): Long? {
+        val value = match.groupValues[2].replace(",", "")
+        if (value.substringBefore('.').length > 7) return null
+        return value.toBigDecimal().movePointRight(2).longValueExact().takeIf { it > 0 }
+    }
     private val invalidShop = Regex("""[¥￥<>@:/\\]|[0-9]{6,}|\p{C}|支付|收款|付款|消费|红包|优惠|折扣|返现|积分|账户|方式|完成|返回|账单|详情|余额|订单|广告|银行卡|会员|交易|金额""")
     private val ad = Regex("""^(支付有礼|支付有福利|支付有优惠|支付后优惠|领优惠|为你推荐|推荐服务|广告)""")
     private val spaces = Regex("""\s+""")
@@ -100,8 +108,8 @@ internal object PaymentResults {
             val match = money.matchEntire(value) ?: return null
             if (detail == null && match.groupValues[1].isEmpty() && match.groupValues[3].isEmpty() &&
                 !value.startsWith("人民币")) return null
-            val fen = match.groupValues[2].toBigDecimal().movePointRight(2).longValueExact()
-            if (fen <= 0 || (amount != null && amount != fen)) return null
+            val fen = amountFen(match) ?: return null
+            if (amount != null && amount != fen) return null
             amount = fen
         }
         if (!transferEvidence || !confirmed || amount == null) return null
@@ -115,20 +123,34 @@ internal object PaymentResults {
         val page = activity.substringAfterLast('.')
         // Do not inspect chat, web browsers, account history or number pads.
         return when (pkg) {
-            PaymentParser.WX -> transferPage(pkg, activity) || page.startsWith("WalletOrderInfo") ||
-                page.startsWith("WalletMixOrderInfo") || page == "WalletPayUI" ||
-                page == "WalletPayDeductUI" || page == "WalletPayFinishUI"
-            PaymentParser.ALI -> page.contains("PayResult") || page.contains("PaymentResult") ||
-                page == "FlyBirdWindowActivity" || page == "TransProcessPayActivity" ||
-                page == "MspContainerActivity" || page == "MspUniRenderActivity"
+            PaymentParser.WX -> transferPage(pkg, activity) || page in wxResults
+            PaymentParser.ALI -> page in aliResults
             else -> false
         }
     }
 
+    // A shared WebView, wallet history or embedded checkout is not a result
+    // window. Historical details are read only from user-selected images.
+    private val wxResults = setOf("WalletOrderInfoUI", "WalletOrderInfoNewUI",
+        "WalletOrderInfoOldUI", "WalletMixOrderInfoUI", "WalletPaidOrderUI",
+        "WalletPayUI", "WalletPayDeductUI", "WalletPayFinishUI")
+    private val aliResults = setOf("PayResultActivity", "PaymentResultActivity",
+        "PaySuccessActivity", "MspResultActivity", "FlyBirdWindowActivity",
+        "TransProcessPayActivity", "MspContainerActivity", "MspUniRenderActivity")
+
     fun fields(nodes: List<String>, remittance: Boolean = false): List<String>? {
         if (nodes.size !in 1..96) return null
-        val lines = nodes.flatMap { it.lines() }.map { it.trim().replace(spaces,"") }
+        val raw = nodes.flatMap { it.lines() }.map { it.trim().replace(spaces,"") }
             .filter { it.isNotEmpty() }
+        val lines = mutableListOf<String>()
+        for (line in raw) {
+            if (lines.isNotEmpty() && orderLabel.matches(lines.last())) {
+                val joined = lines.removeAt(lines.lastIndex) + line
+                if (orderNumber(joined) == null) return null
+                lines.add(joined)
+            } else lines.add(line)
+        }
+        if (lines.lastOrNull()?.let(orderLabel::matches) == true) return null
         if (lines.size > 112 || lines.any { it.length > 160 || excluded.containsMatchIn(it) }) return null
         if (lines.none { it in completed }) return null
         if (!remittance && !transferText(lines) &&
@@ -148,32 +170,61 @@ internal object PaymentResults {
         val names = mutableSetOf<String>()
         val orders = mutableSetOf<String>()
         var labeled = false
+        var inferred = false
+        var anchored = false
         for ((i, line) in lines.withIndex()) {
             val next = lines.getOrNull(i + 1).orEmpty()
             val nextMoney = if (next in setOf("¥", "￥")) next + lines.getOrNull(i + 2).orEmpty() else next
             val detail = label.matchEntire(line)
-            val candidate = when {
+            // A second standalone currency value is not a discount label.
+            // Never choose one of two contradictory settlement amounts.
+            money.matchEntire(line)?.let { standalone ->
+                if (standalone.groupValues[1].isNotEmpty() || standalone.groupValues[3].isNotEmpty()) {
+                    amounts.add(amountFen(standalone) ?: return null)
+                }
+            }
+            var candidate = when {
                 detail != null -> detail.groupValues[2].ifEmpty { nextMoney }
                 line in success -> nextMoney
                 else -> ""
             }
+            // Some WeChat/Alipay receipts put the shop between the success
+            // heading and the amount. Inferred layouts always require review.
+            if (line in success && !money.matches(candidate) && next.length in 2..40 &&
+                !invalidShop.containsMatchIn(next) && !ad.containsMatchIn(next) &&
+                !next.contains("领券") && !label.matches(next)) {
+                val following = lines.getOrNull(i + 2).orEmpty()
+                if (money.matches(following)) {
+                    names.add(next)
+                    candidate = following
+                    inferred = true
+                }
+            }
+            if (line in success && recipient.matches(next)) {
+                val following = lines.getOrNull(i + 2).orEmpty()
+                if (money.matches(following)) {
+                    candidate = following
+                    inferred = true
+                }
+            }
             val match = money.matchEntire(candidate)
             if (match != null && (detail != null || match.groupValues[1].isNotEmpty() || match.groupValues[3].isNotEmpty())) {
-                val fen = match.groupValues[2].toBigDecimal().movePointRight(2).longValueExact()
-                if (fen <= 0) return null
+                val fen = amountFen(match) ?: return null
                 amounts.add(fen)
+                anchored = true
                 if (detail != null) labeled = true
             } else if (detail != null) return null
             recipient.matchEntire(line)?.let { shop ->
                 val name = shop.groupValues[1].ifEmpty { next }
                 if (name.length in 2..40 && !invalidShop.containsMatchIn(name)) names.add(name)
             }
-            order.matchEntire(line)?.let { orders.add(it.groupValues[1]) }
+            orderNumber(line)?.let(orders::add)
         }
+        if (!anchored) return null
         val fen = amounts.singleOrNull() ?: return null
         if (orders.size > 1 || names.size > 1) return null
         val merchant = names.singleOrNull().orEmpty()
-        val confident = merchant.isNotEmpty() && (labeled || source == "wx")
+        val confident = !inferred && merchant.isNotEmpty() && (labeled || source == "wx")
         val row = ParsedPayment(source,merchant,fen,confident)
         val orderId = orders.singleOrNull()?.let { PaymentParser.digest("$source|$it") }.orEmpty()
         return PaymentResult(row, orderId)

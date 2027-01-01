@@ -11,10 +11,15 @@ class _Payments extends ChangeNotifier {
       again = false,
       waiting = false,
       full = false,
+      legacy = false,
+      picking = false,
       readFailed = false,
       syncPending = false,
       configFailed = false;
   List<PaymentReceipt> rows = [];
+  String recent = '';
+  DateTime? recentAt;
+  final purchases = <String, Entry>{};
   final cards = <String, String>{};
   final edits = <String, PaymentReceipt>{};
   final conflicts = <String>{};
@@ -37,9 +42,13 @@ extension _PaymentActions on _OverviewState {
       book.options['payment.wx'] == true || book.options['payment.ali'] == true;
   // Before 1.1.3 the only capture method was notification access.
   bool get _paymentNotifications =>
-      book.options['payment.notifications'] == true ||
-      (book.options['payment.notifications'] == null && _hasPaymentSource);
-  bool get _paymentScreen => book.options['payment.screen'] == true;
+      !payments.legacy &&
+      (book.options['payment.notifications'] == true ||
+          (book.options['payment.notifications'] == null && _hasPaymentSource));
+  bool get _paymentScreen =>
+      !payments.legacy && book.options['payment.screen'] == true;
+  bool get _paymentAutomatic =>
+      !payments.legacy && book.options['payment.auto'] == true;
   // A connection change affects live status only. A previously captured
   // notification still follows the authorization and review rules below.
   bool get _notificationWaiting =>
@@ -76,7 +85,7 @@ extension _PaymentActions on _OverviewState {
   }
 
   String _paymentMode(BuildContext ctx) =>
-      _hasPaymentAccount && book.options['payment.auto'] == true
+      _hasPaymentAccount && _paymentAutomatic
       ? (ctx.english ? 'Automatic' : '自动入账')
       : (ctx.english ? 'Review first' : '先核对');
 
@@ -135,13 +144,26 @@ extension _PaymentActions on _OverviewState {
           (data['grant'] == null ||
               data['grant'] == book.options['payment.grant']);
       state.full = data['full'] == true;
+      state.legacy =
+          data['legacy'] == true ||
+          _hasPaymentSource && book.options['payment.reviewedV2'] != true;
+      state.recent = data['recent'] as String? ?? '';
+      final recentAt = data['recentAt'];
+      state.recentAt = recentAt is int && recentAt > 0
+          ? DateTime.fromMillisecondsSinceEpoch(recentAt)
+          : null;
       final wasWaiting = state.waiting;
       state.waiting = data['waiting'] == true;
-      final raw = jsonDecode(data['rows'] as String) as List;
-      final incoming = raw
-          .map(PaymentReceipt.read)
-          .whereType<PaymentReceipt>()
-          .toList();
+      // Only a queue explicitly bound to this ledger may be consumed. A
+      // changed consent nonce blocks automation but keeps old rows reviewable.
+      final raw = scope.isNotEmpty && data['configured'] == true
+          ? jsonDecode(data['rows'] as String) as List
+          : const [];
+      final details = state.rows.where((r) => r.detail).toList();
+      final incoming = [
+        ...details,
+        ...raw.map(PaymentReceipt.read).whereType<PaymentReceipt>(),
+      ];
       state.readFailed = false;
       final amounts = <String, Set<int>>{};
       final transfers = incoming.where((r) => r.outgoing).toList();
@@ -167,6 +189,14 @@ extension _PaymentActions on _OverviewState {
           continue;
         }
         if (!row.processed(book) &&
+            !state.legacy &&
+            !row.detail &&
+            !details.any(
+              (d) =>
+                  d.source == row.source &&
+                  d.orderId.isNotEmpty &&
+                  d.orderId == row.orderId,
+            ) &&
             !transferOrders.contains((row.source, row.orderId, row.fen)) &&
             !state.possibleTransfers.contains(row.id) &&
             (row.screen ? state.screenGranted : state.granted) &&
@@ -190,7 +220,7 @@ extension _PaymentActions on _OverviewState {
       final presented = <(String, String, int)>{};
       for (final row in incoming) {
         if (row.processed(book)) {
-          consumed.add(row.id);
+          if (!row.detail) consumed.add(row.id);
         } else if (queued.add(row.id)) {
           final order = (row.source, row.orderId, row.fen);
           if (row.orderId.isNotEmpty) {
@@ -208,6 +238,7 @@ extension _PaymentActions on _OverviewState {
       state.choices.removeWhere((k, _) => !ids.contains(k));
       state.cards.removeWhere((k, _) => !ids.contains(k));
       state.edits.removeWhere((k, _) => !ids.contains(k));
+      state.purchases.removeWhere((k, _) => !ids.contains(k));
       if (added > 0) {
         ledgerRevision.value = book.revision;
         change(() {}, local: true);
@@ -216,7 +247,7 @@ extension _PaymentActions on _OverviewState {
         if (!await _saveReceipts(original, scope, consumed.toList())) return;
       }
       if (!mounted || !identical(book, original)) return;
-      state.syncPending = false;
+      if (!diskIssue) state.syncPending = false;
       if (!state.open && !hidden && !force) {
         if (ids.difference(oldIds).isNotEmpty) {
           tell(
@@ -338,11 +369,19 @@ extension _PaymentActions on _OverviewState {
     try {
       opts['payment.scope'] ??= _Payments.nonce();
       opts['payment.grant'] = _Payments.nonce();
+      if (payments.legacy) {
+        for (final method in ['notifications', 'screen', 'pictures', 'auto']) {
+          opts['payment.$method'] = false;
+        }
+        payments.legacy = false;
+      }
+      opts['payment.reviewedV2'] = true;
       opts['payment.notifications'] ??= _paymentNotifications;
       opts[key] = value;
       if (screen && value == false) opts['payment.pictures'] = false;
       if (key != 'payment.auto') opts['payment.auto'] = false;
       final config = {
+        'reviewedV2': true,
         'scope': _paymentScope,
         'grant': opts['payment.grant'],
         'wx': opts['payment.wx'] == true,
@@ -395,10 +434,12 @@ extension _PaymentActions on _OverviewState {
       return false;
     }
     try {
-      await device.invokeMethod<void>('paymentConsume', {
-        'scope': scope,
-        'ids': ids,
-      });
+      if (ids.isNotEmpty) {
+        await device.invokeMethod<void>('paymentConsume', {
+          'scope': scope,
+          'ids': ids,
+        });
+      }
       payments.syncPending = false;
       return true;
     } on Exception {
@@ -407,13 +448,27 @@ extension _PaymentActions on _OverviewState {
     }
   }
 
-  Future<void> reviewPayment(PaymentReceipt row, bool accept) async {
+  Future<void> reviewPayment(
+    PaymentReceipt row,
+    bool accept, {
+    String? destination,
+  }) async {
     if (payments.busy || !_paymentsAllowed || hidden || diskIssue) return;
     final original = book;
     final version = book.revision;
     final selected = payments.selected(row);
     final category = payments.choices[row.id];
-    if (accept && selected.outgoing && category == null) {
+    final purchase = payments.purchases[row.id];
+    final en = context.english;
+    if (accept && selected.refund && purchase == null) return;
+    if (accept && selected.postedOrder(book)) {
+      notice(en ? 'Order already recorded.' : '同一订单已记入，请核对原单');
+      return;
+    }
+    if (accept &&
+        selected.outgoing &&
+        destination == null &&
+        category == null) {
       notice('请选择这笔转出的支出分类');
       return;
     }
@@ -424,7 +479,13 @@ extension _PaymentActions on _OverviewState {
       accept = keep;
     } else if (accept &&
         (selected.orderConflict(book) || payments.conflicts.contains(row.id)) &&
-        !await archiveConfirm('同一订单的金额不同', '请核对实付金额，确认这是另一笔支出？', '仍然记入')) {
+        !await archiveConfirm(
+          en ? 'Conflicting order amounts' : '同一订单的金额不同',
+          en
+              ? 'Check this amount. Only one entry can be recorded per order.'
+              : '请核对金额，同一订单只可记入一次。',
+          en ? 'Record this one' : '仍然记入',
+        )) {
       return;
     } else if (accept &&
         selected.pendingBill(book) != null &&
@@ -432,7 +493,30 @@ extension _PaymentActions on _OverviewState {
       return;
     }
     if (!mounted || !identical(original, book) || hidden) return;
-    if (accept &&
+    if (accept && destination != null) {
+      final source = selected.account(book);
+      if (destination == source ||
+          !PaymentReceipt.usable(book.card(source)) ||
+          !PaymentReceipt.usable(book.card(destination))) {
+        notice(en ? 'Choose two different CNY accounts.' : '请选择不同的人民币转出和转入账户');
+        return;
+      }
+      if (!await archiveConfirm(
+        en ? 'Transfer between your accounts?' : '本人账户互转？',
+        '${book.nameOf(source)} → ${book.nameOf(destination)}\n${cash(selected.fen, 'CNY')}',
+        en ? 'Record transfer' : '确认互转',
+      )) {
+        return;
+      }
+    } else if (accept && selected.refund) {
+      if (!await archiveConfirm(
+        en ? 'Refund this purchase?' : '冲减原消费？',
+        '${purchase!.title} → ${book.nameOf(selected.account(book))}\n${cash(selected.fen, 'CNY')}',
+        en ? 'Record refund' : '确认退款',
+      )) {
+        return;
+      }
+    } else if (accept &&
         (selected.outgoing || payments.possibleTransfers.contains(row.id)) &&
         !await archiveConfirm(
           context.english ? 'Record an expense?' : '记为支出？',
@@ -450,6 +534,7 @@ extension _PaymentActions on _OverviewState {
     if (!mounted ||
         !identical(original, book) ||
         payments.busy ||
+        diskIssue ||
         hidden ||
         row.processed(book) ||
         !payments.rows.any((item) => item.id == row.id) ||
@@ -460,12 +545,18 @@ extension _PaymentActions on _OverviewState {
     payments.update();
     try {
       if (accept) {
-        selected.post(
-          book,
-          selected: category,
-          asExpense: selected.outgoing,
-          observedFen: row.fen,
-        );
+        if (destination != null) {
+          selected.postTransfer(book, destination, observedFen: row.fen);
+        } else if (selected.refund) {
+          selected.postRefund(book, purchase!, observedFen: row.fen);
+        } else {
+          selected.post(
+            book,
+            selected: category,
+            asExpense: selected.outgoing,
+            observedFen: row.fen,
+          );
+        }
         ledgerRevision.value = book.revision;
         change(() {}, local: true);
       } else {
@@ -478,7 +569,7 @@ extension _PaymentActions on _OverviewState {
           if (other.nearOutgoing(row)) other.keepForReview(book);
         }
       }
-      await _saveReceipts(original, _paymentScope, [row.id]);
+      await _saveReceipts(original, _paymentScope, [if (!row.detail) row.id]);
     } on FormatException catch (e) {
       if (mounted && !hidden) notice(e.message);
     } finally {
@@ -513,6 +604,11 @@ extension _PaymentActions on _OverviewState {
       return en ? 'Reconnect this device to your ledger.' : '识别未连接，请重新绑定本机';
     }
     if (!_hasPaymentSource) return null;
+    if (p.legacy) {
+      return en
+          ? 'Capture paused after upgrade. Choose a method to resume. Your accounts and pending receipts are unchanged.'
+          : '升级后识别已暂停。账户和待确认记录已保留，请重新选择识别方式。';
+    }
     if (!_paymentScreen && !_paymentNotifications) {
       if (p.screenGranted) {
         return en
@@ -731,15 +827,33 @@ extension _PaymentActions on _OverviewState {
                             : '转账待对方收款，暂未入账',
                       ),
                     if (p.full) note('待确认已满，请核对最近的账单'),
-                    if (!hidden && p.rows.isNotEmpty)
+                    if (!hidden)
                       _Section([
+                        if (p.rows.isNotEmpty)
+                          _ServiceRow(
+                            '待确认支付',
+                            _openPaymentInbox,
+                            key: const Key('payment-inbox'),
+                            icon: Icons.inbox_outlined,
+                            value: '${p.rows.length}',
+                          ),
                         _ServiceRow(
-                          '待确认支付',
-                          _openPaymentInbox,
-                          key: const Key('payment-inbox'),
-                          icon: Icons.inbox_outlined,
-                          value: '${p.rows.length}',
+                          ctx.english ? 'Add from bill details' : '账单补记',
+                          p.busy || diskIssue
+                              ? null
+                              : () => _pickPaymentDetails(ctx),
+                          busy: p.picking,
+                          key: const Key('payment-details'),
+                          icon: Icons.add_photo_alternate_outlined,
                         ),
+                        if (on && !p.legacy)
+                          _ServiceRow(
+                            ctx.english ? 'Last detection' : '最近识别',
+                            () => _paymentDiagnostics(ctx),
+                            value: _recentPayment(ctx),
+                            key: const Key('payment-recent'),
+                            icon: Icons.history_rounded,
+                          ),
                       ]),
                     _Section.preferences([
                       ...source('wx', '微信支付'),
@@ -781,14 +895,14 @@ extension _PaymentActions on _OverviewState {
                             '自动入账',
                             !p.busy &&
                                     ((authorized && hasCard) ||
-                                        book.options['payment.auto'] == true)
+                                        _paymentAutomatic)
                                 ? () => _paymentSetting(
                                     'payment.auto',
-                                    book.options['payment.auto'] != true,
+                                    !_paymentAutomatic,
                                   )
                                 : null,
                             key: const Key('payment-auto'),
-                            on: book.options['payment.auto'] == true,
+                            on: _paymentAutomatic,
                           ),
                         ],
                         note: !hasCard
@@ -799,12 +913,14 @@ extension _PaymentActions on _OverviewState {
                             ? (ctx.english
                                   ? 'Applies once connected.'
                                   : '服务连接后生效')
+                            : !_paymentNotifications && !_paymentScreen
+                            ? (ctx.english
+                                  ? 'Choose a capture method.'
+                                  : '请先开启识别方式')
                             : !authorized
-                            ? (_paymentNotifications || _paymentScreen
-                                  ? (ctx.english
-                                        ? 'Allow access to start.'
-                                        : '授权后可开启')
-                                  : null)
+                            ? (ctx.english
+                                  ? 'Allow access to start.'
+                                  : '授权后可开启')
                             : null,
                       ),
                   ],
@@ -938,12 +1054,21 @@ extension _PaymentActions on _OverviewState {
     final p = payments;
     final value = p.selected(row);
     final id = row.id;
-    final reason = !value.validAccount(book)
+    final en = ctx.english;
+    final posted = value.postedOrder(book);
+    final refundAccount = PaymentReceipt.usable(book.card(value.account(book)));
+    final reason = posted
+        ? '同一订单已记入，请核对原单'
+        : value.refund && !refundAccount
+        ? '请选择到账账户'
+        : !value.validAccount(book)
         ? '请重选付款账户'
         : p.conflicts.contains(id)
         ? '同一订单的金额不同'
         : p.possibleTransfers.contains(id)
         ? '可能是同一笔转出，请核对两次识别结果'
+        : value.refund && value.match(book) == null
+        ? (p.purchases.containsKey(id) ? null : '请选择原消费')
         : value.reviewReason(book);
     bool current() =>
         mounted &&
@@ -954,7 +1079,11 @@ extension _PaymentActions on _OverviewState {
     Future<void> correct({required bool amount}) async {
       final fen = amount
           ? await amountPanel(
-              value.outgoing ? '转出金额' : '实付金额',
+              value.outgoing
+                  ? (en ? 'Sent' : '转出金额')
+                  : value.refund
+                  ? '退款金额'
+                  : '实付金额',
               initial: value.fen,
             )
           : value.fen;
@@ -964,6 +1093,7 @@ extension _PaymentActions on _OverviewState {
           : await input('商家', initial: value.name, max: 40);
       if (name == null || !current()) return;
       p.edits[id] = value.edited(name: name, fen: fen);
+      p.purchases.remove(id);
       p.update();
     }
 
@@ -973,17 +1103,23 @@ extension _PaymentActions on _OverviewState {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
           child: Text(
-            '${value.label} · ${value.screen ? "支付成功页" : "支付通知"}  ${stamp(value.time)} ${value.clock}',
-            style: type(13, color: ctx.secondary),
+            '${ctx.uiLabel(value.source == 'wx' ? '微信支付' : '支付宝')} · '
+            '${value.detail ? (en ? 'Bill details' : '账单补记') : ctx.uiLabel(value.screen ? '支付成功页' : '支付通知')}  '
+            '${en ? ctx.ticketDate(value.time) : stamp(value.time)} ${value.clock}',
+            style: type(14, color: ctx.secondary),
           ),
         ),
         _ServiceRow(
-          value.outgoing ? '转出金额' : '实付金额',
+          value.outgoing
+              ? (en ? 'Sent' : '转出金额')
+              : value.refund
+              ? '退款金额'
+              : '实付金额',
           p.busy ? null : () => correct(amount: true),
           key: Key('amount-$id'),
           value: cash(value.fen, 'CNY'),
         ),
-        if (!value.outgoing)
+        if (!value.outgoing && !value.refund)
           _ServiceRow(
             '商家',
             p.busy ? null : () => correct(amount: false),
@@ -993,7 +1129,11 @@ extension _PaymentActions on _OverviewState {
                 : value.name,
           ),
         _ServiceRow(
-          p.cards.containsKey(id) ? '账户 · 仅本次' : '付款账户',
+          value.refund
+              ? '收款账户'
+              : p.cards.containsKey(id)
+              ? '账户 · 仅本次'
+              : '付款账户',
           p.busy
               ? null
               : () async {
@@ -1014,37 +1154,62 @@ extension _PaymentActions on _OverviewState {
               ? '未绑定'
               : book.nameOf(value.account(book)),
         ),
-        _ServiceRow(
-          '支出分类',
-          p.busy
-              ? null
-              : () async {
-                  final cat = await pickPostingCategory(
-                    (p.choices[id] ?? value.category(book))?.id ?? '',
-                  );
-                  final item = cat == null ? null : book.category(cat);
-                  if (!current() || item == null) return;
-                  p.choices[id] = item;
-                  p.update();
-                },
-          value: (p.choices[id] ?? value.category(book))?.name ?? '请选择',
-          key: Key('category-$id'),
-        ),
-        if (value.outgoing)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: Text(
-              ctx.english
-                  ? 'Choose a category only for an expense. Ignore repayments and transfers between your accounts.'
-                  : '消费请选分类，互转或还款请忽略。',
-              style: type(14, color: ctx.secondary, height: 1.4),
-            ),
+        if (value.refund)
+          _ServiceRow(
+            en ? 'Original purchase' : '原消费',
+            p.busy
+                ? null
+                : () async {
+                    final purchase = await _refundPurchase(value);
+                    if (purchase == null || !current()) return;
+                    p.purchases[id] = purchase;
+                    p.update();
+                  },
+            key: Key('purchase-$id'),
+            value: p.purchases[id]?.title ?? '请选择',
+          )
+        else
+          _ServiceRow(
+            '支出分类',
+            p.busy
+                ? null
+                : () async {
+                    final cat = await pickPostingCategory(
+                      (p.choices[id] ?? value.category(book))?.id ?? '',
+                    );
+                    final item = cat == null ? null : book.category(cat);
+                    if (!current() || item == null) return;
+                    p.choices[id] = item;
+                    p.update();
+                  },
+            value: (p.choices[id] ?? value.category(book))?.name ?? '请选择',
+            key: Key('category-$id'),
+          ),
+        if (value.outgoing && !posted)
+          _ServiceRow(
+            en ? 'Transfer to my account' : '转入本人账户',
+            p.busy || diskIssue
+                ? null
+                : () async {
+                    final destination = await settlementCard(
+                      '',
+                      allowNew: true,
+                    );
+                    if (destination == null ||
+                        destination.isEmpty ||
+                        !current()) {
+                      return;
+                    }
+                    await reviewPayment(row, true, destination: destination);
+                  },
+            key: Key('transfer-$id'),
+            icon: Icons.swap_horiz_rounded,
           ),
         if (reason != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
             child: Text(
-              reason,
+              en ? _englishPaymentReason(reason) : reason,
               style: type(
                 14,
                 weight: semibold,
@@ -1067,9 +1232,16 @@ extension _PaymentActions on _OverviewState {
                 key: Key('ignore-$id'),
               ),
               _Button(
-                value.outgoing ? '记为支出' : '确认记入',
+                value.outgoing
+                    ? (en ? 'Record expense' : '记为支出')
+                    : value.refund
+                    ? '登记退款'
+                    : '确认记入',
                 p.busy ||
                         diskIssue ||
+                        posted ||
+                        (value.refund &&
+                            (!p.purchases.containsKey(id) || !refundAccount)) ||
                         (value.outgoing && !p.choices.containsKey(id))
                     ? null
                     : () => reviewPayment(row, true),
