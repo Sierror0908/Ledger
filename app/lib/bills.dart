@@ -780,6 +780,28 @@ extension _BillRoutes on _OverviewState {
     tick();
   }
 
+  Widget _recurringSummary() {
+    final rows = book.recurringDebits;
+    final totals = <String, int>{};
+    for (final e in rows) {
+      totals[e.unit] = (totals[e.unit] ?? 0) + e.raw;
+    }
+    return _BillBlock([
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        child: Text('未来 30 天预计扣款 · ${rows.length} 笔', style: type(15)),
+      ),
+      for (final item in totals.entries)
+        _BillLine(item.key, visibleCash(item.value, item.key)),
+      for (final e in rows.take(3))
+        _BillLine(
+          e.day == 0 ? '今天' : shortDate(dateAt(e.day)),
+          hidden ? '••••' : '${e.title}  ${visibleCash(e.raw, e.unit)}',
+        ),
+    ]);
+  }
+
+
   Future<void> _billingPage() async {
     await surface<void>(
       (context) => StatefulBuilder(
@@ -992,6 +1014,10 @@ extension _BillRoutes on _OverviewState {
                   ),
                 ],
               const SizedBox(height: 18),
+              if (active.isNotEmpty) ...[
+                _recurringSummary(),
+                const SizedBox(height: 18),
+              ],
               _BillBlock([
                 _BillLine('账单提醒', reminderLabel, tap: () => run(reminderPage)),
                 if (enabled && !book.demo)
@@ -2874,7 +2900,11 @@ extension _BillEditing on _OverviewState {
               ],
               save: save,
               error: error,
-              title: existing ? '编辑周期账单' : '新增周期账单',
+              title: existing
+                  ? '编辑周期账单'
+                  : income
+                  ? '新增周期收入'
+                  : '新增周期账单',
               tint: color,
               gutter: 12,
             );

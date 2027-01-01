@@ -257,6 +257,18 @@ extension _ClassicSummary on _OverviewState {
         )
       else
         for (final item in recent.take(compact ? 3 : 5)) voucher(item, page: 0),
+      if (book.plans.isEmpty && !book.demo) ...[
+        const SizedBox(height: 18),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: _Button(
+            '添加周期账单',
+            servicePicker,
+            fill: true,
+            icon: Icons.event_repeat_rounded,
+          ),
+        ),
+      ],
       if (!compact && bills.isNotEmpty) ...[
         const SizedBox(height: 22),
         group('周期账单', '${bills.length} 个', plansPage),

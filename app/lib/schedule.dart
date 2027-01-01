@@ -129,6 +129,11 @@ extension Schedule on LedgerBook {
 
   Entry? nextDue(Entry plan) =>
       occurrences(plan, plan.day, lastDay).firstOrNull;
+  // Today and the following 29 local calendar days.
+  Entries get recurringDebits => upcoming(0, 29)
+      .where((e) => e.intent == Flow.expense && e.settlementId == null)
+      .toList();
+
   Entries upcoming(int start, int end, {bool autoOnly = false}) {
     final items = [
       for (final p in plans.values)
