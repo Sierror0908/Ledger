@@ -22,8 +22,9 @@ const statementPrompt = '''请把附件中的账单整理成 Ledger 可导入的
 
 交付文件时，另行提示我在 Ledger 依次点「设置 → 数据与备份 → 导入数据 → 选择流水文件」，核对收支和重复项后再确认。''';
 
-Iterable<List<String>> _csv(String s, String delimiter) sync* {
+Iterable<(List<String>, Set<int>)> _csv(String s, String delimiter) sync* {
   var row = <String>[], field = StringBuffer();
+  var quotedCells = <int>{};
   bool quoted = false, closed = false;
   for (var i = 0; i < s.length; i++) {
     final c = s[i];
@@ -43,14 +44,16 @@ Iterable<List<String>> _csv(String s, String delimiter) sync* {
       closed = false;
       if (row.length > 256) throw const FormatException();
       if (c != delimiter) {
-        if (row.any((e) => e.isNotEmpty)) yield row;
+        if (row.any((e) => e.isNotEmpty)) yield (row, quotedCells);
         row = [];
+        quotedCells = <int>{};
       }
     } else if (closed) {
       if (c.trim().isNotEmpty) throw const FormatException();
     } else if (field.isEmpty && c.trim().isEmpty) {
       continue;
     } else if (c == '"' && field.isEmpty) {
+      quotedCells.add(row.length);
       quoted = true;
     } else {
       field.write(c);
@@ -58,7 +61,7 @@ Iterable<List<String>> _csv(String s, String delimiter) sync* {
   }
   if (quoted) throw const FormatException();
   if (row.isNotEmpty || field.isNotEmpty) {
-    yield [...row, field.toString().trim()];
+    yield ([...row, field.toString().trim()], quotedCells);
   }
 }
 
@@ -74,6 +77,7 @@ enum StatementSkip {
   debt('还款或借贷', 'Repayments or loans'),
   refund('退款或退货', 'Refunds or returns'),
   direction('收支方向不明', 'Unclear direction'),
+  order('同一交易单号的收支或金额不一致', 'Conflicting amounts or directions for one order'),
   currency('币种不明或不支持', 'Unknown currency'),
   amount('金额或精度无效', 'Invalid amount or precision'),
   date('日期或时间无效', 'Invalid date or time'),
@@ -85,12 +89,14 @@ enum StatementSkip {
 
 const _dates =
     'date|日期|交易日期|记账日期|交易时间|交易创建时间|支付时间|发生时间|记账时间|datetime|transactiondate|transactiontime';
-const _amounts =
-    'amount|money|金额|金额(元)|金额（元）|交易金额|交易金额(元)|收支金额|实付金额|实付金额(元)|金额(人民币)';
+const _amounts = 'amount|money|金额|交易金额|收支金额|实付金额|$_yuanAmounts';
+const _yuanAmounts = '金额(元)|金额(人民币)|金额(人民币元)|交易金额(元)|收支金额(元)|实付金额(元)';
 String _key(String name) => name
     .trim()
     .replaceFirst('\ufeff', '')
     .toLowerCase()
+    .replaceAll('（', '(')
+    .replaceAll('）', ')')
     .replaceAll(RegExp(r'[\s_-]+'), '');
 final _dayHeaders = {..._dates.split('|'), 'time', '时间'};
 final _amountHeaders = _amounts.split('|').toSet();
@@ -117,15 +123,34 @@ Iterable<Json> _sheet(String text) sync* {
   }
   if (delimiter == null) throw const FormatException();
   List<String>? keys;
-  for (final fields in _csv(text.substring(start), delimiter)) {
+  final amounts = <int>[];
+  for (final (fields, quoted) in _csv(text.substring(start), delimiter)) {
     if (keys == null) {
       keys = fields;
+      if (delimiter == ',') {
+        for (final (i, name) in keys.indexed) {
+          if (_amountHeaders.contains(_key(name))) amounts.add(i);
+        }
+      }
       final known = keys.map(_key).where((s) => s.isNotEmpty).toList();
       if (known.toSet().length != known.length ||
           !known.any(_dayHeaders.contains) ||
           !known.any(_amountHeaders.contains)) {
         throw const FormatException();
       }
+      continue;
+    }
+    // An unquoted thousands separator may turn 1,234.50 into 1 yuan and
+    // a numeric note, even when the row happens to fit the header.
+    if (amounts.any(
+      (i) =>
+          i + 1 < fields.length &&
+          !quoted.contains(i) &&
+          !quoted.contains(i + 1) &&
+          _groupStart.hasMatch(fields[i]) &&
+          _groupEnd.hasMatch(fields[i + 1]),
+    )) {
+      yield {};
       continue;
     }
     if (fields.length > keys.length &&
@@ -135,7 +160,10 @@ Iterable<Json> _sheet(String text) sync* {
     }
     yield {
       for (final (i, key) in keys.indexed)
-        if (key.isNotEmpty && i < fields.length) key: fields[i],
+        if (key.isNotEmpty && i < fields.length)
+          key: fields[i]
+        else if (key == '当前状态' || key == '交易状态')
+          key: '',
     };
   }
 }
@@ -263,7 +291,9 @@ class StatementPreview {
   int get unbound => entries.where((e) => e.account.isEmpty).length;
 
   static StatementPreview read(LedgerBook source, String text) {
-    final copy = decodeBook(encodeBook(source))
+    final snapshot = encodeBook(source);
+    final prior = snapshot['importRefs'] as Json?;
+    final copy = decodeBook(snapshot)
       ..options.addAll(source.options)
       ..draft = source.draft;
     final batch = StatementPreview._(copy);
@@ -272,6 +302,7 @@ class StatementPreview {
       index.add(e);
     }
     final repeats = <String, int>{};
+    final orders = <String, Entry>{};
     int count = 0;
     for (final (row, historical) in _rows(text, batch)) {
       if (++count > 10000) throw const FormatException('每次最多 10000 笔');
@@ -288,9 +319,27 @@ class StatementPreview {
         continue;
       }
       final digest = sha256.convert(utf8.encode(jsonEncode(row))).toString();
-      final key =
+      final legacyKey =
           '$digest-${repeats.update(digest, (n) => n + 1, ifAbsent: () => 1)}';
-      if (copy.seenImport(key)) {
+      final order = _providerOrder(row);
+      final key = order ?? legacyKey;
+      if (order != null) {
+        // A changed memo, counterparty display name or export month is not
+        // a second payment. Check pending review rows as well as saved ones.
+        final previous =
+            orders[order] ?? source.records[prior?[order] ?? prior?[legacyKey]];
+        orders[order] = previous ?? e;
+        if (previous != null) {
+          if (previous.unit != e.unit ||
+              previous.raw.abs() != e.raw ||
+              (previous.income || previous.isRefund) != e.income) {
+            batch._skip(StatementSkip.order);
+          } else {
+            batch.duplicates++;
+          }
+          continue;
+        }
+      } else if (copy.seenImport(key)) {
         batch.duplicates++;
         continue;
       }
@@ -303,12 +352,32 @@ class StatementPreview {
       final saved = batch._save(e);
       copy.linkImport(key, saved.id);
       batch.entries.add(saved);
-      // Multiple date-only rows in the same file can represent distinct
-      // purchases. Never assume an invented shared time for those rows.
-      if (!saved.dateOnly) index.add(saved);
+      index.add(saved, sameBatch: true);
     }
     return batch;
   }
+}
+
+// Only a payment platform's own intact transaction number can identify an
+// order across files. Merchant numbers and Ledger IDs are local to the
+// issuing store or book. Persist the channel-scoped digest, never the ID.
+final _orderNumber = RegExp(r'^\d{12,64}$');
+String? _providerOrder(Json row) {
+  final String channel;
+  final Object? value;
+  if (row.containsKey('当前状态') && row.containsKey('交易类型')) {
+    channel = 'wx';
+    value = row['交易单号'];
+  } else if (row.containsKey('交易状态') && row.containsKey('交易分类')) {
+    channel = 'ali';
+    value = row['交易订单号'];
+  } else {
+    return null;
+  }
+  if (value is! String) return null;
+  final id = value.trim().replaceFirst(RegExp(r"^'"), '');
+  if (!_orderNumber.hasMatch(id)) return null;
+  return "${sha256.convert(utf8.encode("ledger-order:$channel:$id"))}-1";
 }
 
 final _date = RegExp(
@@ -338,6 +407,10 @@ final _refund = RegExp('退款|退货|退回|退还|refund|chargeback');
 final _debt = RegExp('还款|借贷|借款|归还|偿还|repay|lend|loan|borrow');
 final _transfer = RegExp('转账|转帐|转入|转出|提现|充值|调拨|划转|transfer|withdraw|recharge');
 final _number = RegExp(r'^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$');
+final _groupStart = RegExp(r'^[+-]?[¥￥]?[1-9]\d{0,2}$');
+final _groupEnd = RegExp(r'^\d{3}(?:\.\d+)?$');
+const _inTypes = {'收入', 'income', 'in'};
+const _outTypes = {'支出', 'expense', 'expend', 'out'};
 final _unitNames = {
   for (final item in currencies.entries) item.value.toUpperCase(): item.key,
   'RMB': 'CNY',
@@ -352,7 +425,7 @@ Entry _readRow(LedgerBook b, Json original, Entry? historical, bool unbind) {
   if (row.isEmpty || row.length != original.length) {
     throw StatementSkip.structure;
   }
-  String field(String keys) {
+  Iterable<String> fields(String keys) sync* {
     for (final key in keys.split('|')) {
       final item = row[key];
       if (item == null) continue;
@@ -360,24 +433,25 @@ Entry _readRow(LedgerBook b, Json original, Entry? historical, bool unbind) {
         throw StatementSkip.structure;
       }
       final s = item.toString().trim();
-      if (s.isNotEmpty && s != '/') return s;
+      if (s.isNotEmpty && s != '/') yield s;
     }
-    return '';
   }
 
+  String field(String keys) => fields(keys).firstOrNull ?? '';
+
   final auto = row.containsKey('shopname') && row.containsKey('money');
-  final status = field('state|status|当前状态|交易状态|状态').toLowerCase();
-  final type = field('收/支|收支|收支类型|收/支类型|direction|flow|type|类型|交易类型')
-      .toLowerCase();
-  final category = field('subcategory|二级分类|category|分类|catename|交易分类|一级分类');
+  final statuses = fields('state|status|当前状态|交易状态|状态')
+      .map((s) => s.toLowerCase())
+      .toList();
+  final types = fields('收/支|收支|收支类型|收/支类型|direction|flow|type|类型|交易类型')
+      .map((s) => s.toLowerCase())
+      .toList();
+  final categories = fields('subcategory|二级分类|category|分类|catename|交易分类|一级分类');
+  final category = categories.firstOrNull ?? '';
   final semantics = [
-    type,
-    category,
-    field('交易类型'),
-    field('交易分类'),
-    field('类型'),
-    field('type'),
-    status,
+    ...types,
+    ...categories,
+    ...statuses,
   ].join(' ').toLowerCase();
   if (_refund.hasMatch(semantics)) throw StatementSkip.refund;
   if (_debt.hasMatch(semantics)) throw StatementSkip.debt;
@@ -385,57 +459,75 @@ Entry _readRow(LedgerBook b, Json original, Entry? historical, bool unbind) {
       field('转入账户|toaccount|toaccountid|debtid|toamount').isNotEmpty) {
     throw StatementSkip.transfer;
   }
-  if (!const {
-        '',
-        '支付成功',
-        '付款成功',
-        '交易成功',
-        '已收钱',
-        '已收款',
-        '成功',
-        '已完成',
-        '已支付',
-        '对方已收钱',
-        'synced',
-        'edited',
-        'completed',
-        'success',
-        'paid',
-      }.contains(status) ||
+  const successful = {
+    '支付成功',
+    '付款成功',
+    '交易成功',
+    '已收钱',
+    '已收款',
+    '成功',
+    '已完成',
+    '已支付',
+    '对方已收钱',
+    'synced',
+    'edited',
+    'completed',
+    'success',
+    'paid',
+  };
+  if (statuses.any((s) => !successful.contains(s)) ||
+      (row.containsKey('当前状态') || row.containsKey('交易状态')) &&
+          field('当前状态|交易状态').isEmpty ||
       auto &&
-          (!const {'synced', 'edited'}.contains(status) ||
+          (!const {'synced', 'edited'}.contains(statuses.firstOrNull) ||
               (row['fee'] ?? 0) != 0)) {
     throw StatementSkip.pending;
   }
-  final income = const {'收入', 'income', 'in'}.contains(type);
-  if (!income && !const {'支出', 'expense', 'expend', 'out'}.contains(type)) {
+  final income = _inTypes.contains(types.firstOrNull);
+  if (!income && !_outTypes.contains(types.firstOrNull) ||
+      types.any(income ? _outTypes.contains : _inTypes.contains)) {
     throw StatementSkip.direction;
   }
 
-  final currency = field('currency|币种|币别|货币|交易币种|unit').toUpperCase();
-  final code = currency.isEmpty ? 'CNY' : _unitNames[currency] ?? currency;
+  final codes = fields('currency|币种|币别|货币|交易币种|unit')
+      .map((s) => s.toUpperCase())
+      .map((s) => _unitNames[s] ?? s)
+      .toSet();
+  final code = codes.firstOrNull ?? 'CNY';
   // Auto-accounting "money" has a separate CNY-only contract.
-  if (!currencies.containsKey(code) || auto && code != 'CNY') {
+  if (codes.length > 1 ||
+      !currencies.containsKey(code) ||
+      code != 'CNY' && (auto || field(_yuanAmounts).isNotEmpty)) {
     throw StatementSkip.currency;
   }
-  var raw = field(_amounts);
-  if (raw.startsWith('-') && !income) raw = raw.substring(1).trim();
-  if (raw.startsWith('+') && income) raw = raw.substring(1).trim();
-  final symbol = symbolOf(code).trim();
-  if (code == 'CNY') {
-    raw = raw
-        .replaceFirst(RegExp(r'^[¥￥]\s*'), '')
-        .replaceFirst(RegExp(r'元$'), '');
-  } else if (raw.startsWith(symbol)) {
-    raw = raw.substring(symbol.length).trim();
-  }
-  if (!_number.hasMatch(raw)) throw StatementSkip.amount;
-  final units = parseUnits(raw.replaceAll(',', ''), places(code));
-  if (units == null || units <= 0) throw StatementSkip.amount;
+  final amounts = fields(_amounts).map((s) => _minor(s, code, income)).toSet();
+  if (amounts.length != 1) throw StatementSkip.amount;
+  final units = amounts.single;
   final title = field(
     'title|shopname|商户|商户名称|交易对方|对方名称|名称|项目|商品|商品说明|shopitem|merchant|name|description|摘要|交易摘要',
   );
   if (title.isEmpty || title.length > 140) throw StatementSkip.label;
+  if (historical == null) {
+    // A literal operation name is unambiguous. A merchant or product merely
+    // containing such a word is not sufficient evidence to discard a sale.
+    final label = title.toLowerCase();
+    if (const {
+      '退款',
+      '交易退款',
+      '订单退款',
+      '退货退款',
+      '退款到账',
+      'refund',
+    }.contains(label)) {
+      throw StatementSkip.refund;
+    }
+    if (const {'还款', '信用卡还款', '花呗还款', 'repayment'}.contains(label)) {
+      throw StatementSkip.debt;
+    }
+    if (const {'转账', '转帐', '账户转账', 'transfer'}.contains(label)) {
+      throw StatementSkip.transfer;
+    }
+  }
   int day;
   String time;
   if (auto) {
@@ -449,11 +541,12 @@ Entry _readRow(LedgerBook b, Json original, Entry? historical, bool unbind) {
   } else {
     (day, time) = _moment(field(_dates), field('time|时间'));
   }
-  final account = field(
+  final accounts = fields(
     income
         ? 'account|账户|账户名称|accountnameto'
         : 'account|账户|账户名称|accountnamefrom',
-  );
+  ).toSet();
+  final account = accounts.length == 1 ? accounts.single : '';
   final matches = b.usable.where((a) => a.name == account && a.unit == code);
   final bound = unbind || account.isEmpty || matches.length != 1
       ? ''
@@ -523,4 +616,22 @@ Entry _readRow(LedgerBook b, Json original, Entry? historical, bool unbind) {
     note: note,
     excludeBudget: !income && exclude,
   );
+}
+
+int _minor(String raw, String code, bool income) {
+  if (raw.startsWith('-') && !income) raw = raw.substring(1).trim();
+  if (raw.startsWith('+') && income) raw = raw.substring(1).trim();
+  final symbol = symbolOf(code).trim();
+  if (code == 'CNY') {
+    raw = raw
+        .replaceFirst(RegExp(r'^[¥￥]\s*'), '')
+        .replaceFirst(RegExp(r'元$'), '')
+        .trim();
+  } else if (raw.startsWith(symbol)) {
+    raw = raw.substring(symbol.length).trim();
+  }
+  if (!_number.hasMatch(raw)) throw StatementSkip.amount;
+  final units = parseUnits(raw.replaceAll(',', ''), places(code));
+  if (units == null || units <= 0) throw StatementSkip.amount;
+  return units;
 }
