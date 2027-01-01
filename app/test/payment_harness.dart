@@ -109,15 +109,19 @@ class PaymentFixture {
 
   Json row(
     String key, {
+    String source = 'wx',
+    String app = '',
+    String name = '小满食堂',
     int fen = 1080,
     bool strict = true,
     bool page = true,
     String order = '',
   }) => {
     'id': key * 32,
-    'source': 'wx',
+    'source': source,
+    if (app.isNotEmpty) 'app': app,
     'time': sampleDay.add(const Duration(hours: 11)).millisecondsSinceEpoch,
-    'name': '小满食堂',
+    'name': name,
     'fen': fen,
     'strict': strict,
     'screen': page,

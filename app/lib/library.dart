@@ -670,10 +670,16 @@ extension _Archive on _OverviewState {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text('这笔记过吗？', style: type(21, weight: strong)),
-                for (final pair in [('已有', match.entry), ('这次', row)]) ...[
+                Text(
+                  ctx.english ? 'Already recorded?' : '这笔记过吗？',
+                  style: type(21, weight: strong),
+                ),
+                for (final pair in [
+                  (ctx.uiLabel('已有'), match.entry),
+                  (ctx.english ? 'This payment' : '这次', row),
+                ]) ...[
                   const SizedBox(height: 16),
-                  Text(pair.$1, style: type(13, color: ctx.secondary)),
+                  Text(pair.$1, style: type(15, color: ctx.secondary)),
                   Text(matchLine(pair.$2), style: type(16, height: 1.55)),
                 ],
                 const SizedBox(height: 18),

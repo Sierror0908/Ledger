@@ -46,10 +46,11 @@ class PaymentListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val pkg = sbn.packageName
-        if (pkg != PaymentParser.WX && pkg != PaymentParser.ALI) return
+        if (PaymentParser.source(pkg) == null || !PaymentBuffer.enabled(this,pkg)) return
         val n = sbn.notification
         if (n.flags and (Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_ONGOING_EVENT) != 0) return
-        if (!PaymentBuffer.enabled(this,pkg)) return
+        if (n.category == Notification.CATEGORY_PROMO || n.category == Notification.CATEGORY_SOCIAL ||
+            n.category == Notification.CATEGORY_RECOMMENDATION) return
         runCatching {
             // Contacts can share the display name of a payment service.
             // Do not inspect conversation bodies, even with a matching title.
@@ -68,10 +69,14 @@ class PaymentListener : NotificationListenerService() {
                 ?: n.extras.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty()
             if (sbn.postTime <= 0 || sbn.postTime > System.currentTimeMillis()+60_000L) return
             when (val result = PaymentParser.event(pkg, title, body, message)) {
-                is PaymentResult -> PaymentBuffer.offer(this,PaymentParser.id(sbn.key,sbn.postTime,result.row),
+                is PaymentResult -> PaymentBuffer.offer(this,PaymentParser.id(sbn.key,sbn.postTime,result.row,result.orderId),
                     sbn.postTime,result.row,orderId=result.orderId)
                 WaitingForCollection -> PaymentBuffer.waiting(this)
-                null -> PaymentBuffer.report(this, "unverifiedNotification")
+                // A shop can use its app name on ordinary delivery updates.
+                // Those must not replace the status of an actual payment.
+                null -> if (!PaymentParser.storeTitle(pkg, title)) {
+                    PaymentBuffer.report(this, "unverifiedNotification")
+                }
             }
         }
     }
@@ -110,10 +115,11 @@ internal object PaymentBuffer {
         report(c, "waiting")
     }
     private fun prefs(c: Context) = c.getSharedPreferences("payment-buffer",Context.MODE_PRIVATE)
-    private fun selected(c: Context, pkg: String) = when(pkg) {
-        PaymentParser.WX -> prefs(c).getBoolean("wx",false)
-        PaymentParser.ALI -> prefs(c).getBoolean("ali",false)
-        else -> false
+    private fun selected(c: Context, pkg: String): Boolean {
+        val p = prefs(c)
+        return PaymentParser.selected(pkg, p.getStringSet("shopApps", null).orEmpty()) { key ->
+            p.getBoolean(key, false)
+        }
     }
     // This check also runs before the first Flutter launch after an upgrade
     // or reboot. Pre-experiment grants and old queues never enable capture.
@@ -130,7 +136,8 @@ internal object PaymentBuffer {
     private var lastRequest = -60_000L
     fun reconnect(c: Context) {
         if (Build.VERSION.SDK_INT < 24 || PaymentListener.connected ||
-            !(enabled(c, PaymentParser.WX) || enabled(c, PaymentParser.ALI))) return
+            !(enabled(c, PaymentParser.WX) || enabled(c, PaymentParser.ALI) ||
+                enabled(c, PaymentParser.UNION) || PaymentParser.SHOPS.keys.any { enabled(c, it) })) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - lastRequest < 60_000L) return
         runCatching {
@@ -160,7 +167,13 @@ internal object PaymentBuffer {
         if(p.getString("scope","")!=scope) edit.clear()
         edit.remove("recent").remove("recentAt").remove("waiting")
         edit.putBoolean("reviewedV2", args["reviewedV2"] == true)
+        val shops = (args["shopApps"] as? List<*>)?.filterIsInstance<String>().orEmpty()
+            .filter { it in PaymentParser.SHOPS.values }.toSet()
+        val shopping = args["shop"] == true && shops.isNotEmpty()
         edit.putString("scope",scope).putBoolean("wx",args["wx"]==true)
+            .putBoolean("union",args["union"] == true)
+            .putBoolean("shop", shopping)
+            .putStringSet("shopApps", if (shopping) shops else emptySet())
             .putBoolean("notifications",args["notifications"] == true)
             .putBoolean("screen",args["screen"] == true)
             .putBoolean("pictures",args["screen"] == true && args["pictures"] == true)
@@ -182,7 +195,8 @@ internal object PaymentBuffer {
         for (i in 0 until list.length()) {
             val old = list.getJSONObject(i)
             if (old.getString("id")==id) return
-            if (row.outgoing && old.optBoolean("outgoing") && orderId.isNotEmpty() &&
+            if ((row.outgoing || row.source == "shop" || row.source == "union") &&
+                old.optBoolean("outgoing") == row.outgoing && old.optString("app") == row.app && orderId.isNotEmpty() &&
                 old.optString("source") == row.source && old.optString("orderId") == orderId &&
                 old.optLong("fen") == row.fen) return
         }
@@ -193,7 +207,8 @@ internal object PaymentBuffer {
             return
         }
         list.put(JSONObject().put("id",id).put("time",posted).put("source",row.source)
-            .put("name",row.merchant).put("fen",row.fen).put("strict",row.confident)
+            .put("name",row.merchant).put("fen",row.fen).put("app",row.app)
+            .put("strict",row.confident && !row.outgoing && (row.source == "wx" || row.source == "ali"))
             .put("screen",screen).put("orderId",orderId).put("outgoing",row.outgoing)
             .put("grant",p.getString("grant","")))
         val editor = p.edit().putString("rows",list.toString())

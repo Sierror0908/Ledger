@@ -67,7 +67,7 @@ final ledgerHelp = Map<String, (String, String)>.unmodifiable({
   if (paymentCaptureEnabled) ...{
     'automatic': (
       SettingPage.payments.command,
-      '在个人账本打开${SettingPage.payments.path}，选微信支付或支付宝，授权「支付成功页」或「支付通知」即可。默认先核对。绑定默认付款账户并开启「自动入账」后，回到账本时才会自动记入明确的人民币消费。',
+      '在个人账本打开${SettingPage.payments.path}，选择支付渠道或展开「选择应用」开启购物应用，再授权「支付成功页」或「支付通知」。云闪付可绑定账户，与购物应用一样逐笔核对。微信支付、支付宝绑定账户并开启「自动入账」后，回到账本时会记入明确的人民币消费。',
     ),
     'paymentMissed': (
       SettingPage.payments.command,
@@ -83,7 +83,7 @@ final ledgerHelp = Map<String, (String, String)>.unmodifiable({
     ),
     'paymentPictures': (
       SettingPage.payments.command,
-      '${SettingPage.payments.path} → 支付成功页。支持的设备可另行开启「图片补识别」。仅在付款结果缺少可读金额时截取该窗口，在本机识别，不保存原图。结果需核对后记入。',
+      '${SettingPage.payments.path} → 支付成功页。支持的设备可另行开启「图片补识别」。仅在微信支付、支付宝的独立成功页缺少可读金额时截取该窗口，在本机识别，不保存原图。结果需核对后记入。',
     ),
     'paymentReview': (
       SettingPage.payments.command,
@@ -350,8 +350,9 @@ final ledgerHelp = Map<String, (String, String)>.unmodifiable({
   ),
 });
 
+const _reviewApps = '云闪付|购物应用|京东|美团|美团外卖|拼多多|淘宝|淘宝闪购|饿了么';
 const _paymentMiss =
-    '(微信支付|微信付款|支付宝|转账|支付成功页|自动记账)(怎么|为什么|后|了|一直|都|完全|就是){0,3}(没(有)?|未|不)(触发|识别|反应|入账|记账|记上)';
+    '(微信支付|微信付款|支付宝|$_reviewApps|转账|支付成功页|自动记账)(怎么|为什么|后|了|一直|都|完全|就是){0,3}(没(有)?|未|不)(触发|识别|反应|入账|记账|记上)';
 final _paymentHelpRequest = RegExp(r'^(截图补记|账单补记)$|' + _paymentMiss);
 
 // Match the more specific task before its surrounding page. Both callers
@@ -414,7 +415,7 @@ final _manualIndex = [
     ('screenshot', '截图|截屏|识图记账|图片记账|识别图片|图片识别|账单识别|识别账单|ocr'),
     (
       'paymentConnection',
-      '(支付通知|支付成功页|自动记账|通知使用权|无障碍|微信|支付宝).*(等待连接|已授权没反应|授权了没反应|授权了没用|已授权.*没连|断开连接|未连接|未启用)|等待连接.*(通知|支付)',
+      '(支付通知|支付成功页|自动记账|通知使用权|无障碍|微信|支付宝|$_reviewApps).*(等待连接|已授权没反应|授权了没反应|授权了没用|已授权.*没连|断开连接|未连接|未启用)|等待连接.*(通知|支付)',
     ),
     (
       'stopBilling',
@@ -425,11 +426,11 @@ final _manualIndex = [
       'billing',
       '起始日期|开始记账|到期自动|自动(扣|记账).*(订阅|周期)|(订阅|周期|账单|计划).*自动(扣|入账|记账|记一笔)',
     ),
-    ('paymentReview', '待确认|(自动记账|支付通知|支付成功页).*(核对|重复|处理)'),
+    ('paymentReview', '待确认|(自动记账|支付通知|支付成功页|$_reviewApps).*(核对|重复|处理)'),
     (paymentCaptureEnabled ? 'paymentMissed' : 'screenshot', _paymentMiss),
     (
       'automatic',
-      '转账.*(识别|没反应|自动记|没记|没入账)|支付通知|支付成功页|通知记账|自动记账|自动入账|通知使用权|微信.*(通知|自动)|支付宝.*(通知|自动)',
+      '转账.*(识别|没反应|自动记|没记|没入账)|支付通知|支付成功页|通知记账|自动记账|自动入账|通知使用权|(微信|支付宝|$_reviewApps).*(通知|自动|识别)|购物应用',
     ),
     ('missingReminder', '收不到提醒|刷新提醒|省电限制|提醒.*(不响|没收到|失效|不准)|没有提醒|不提醒|没.*通知'),
     ('reminder', '账单提醒|到期提醒|提醒时间|扣款提醒|还款提醒|提醒|系统通知'),

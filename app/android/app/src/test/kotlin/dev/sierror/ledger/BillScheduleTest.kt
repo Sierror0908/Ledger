@@ -15,6 +15,9 @@ import java.util.TimeZone
  */
 fun main() {
     checkPaymentParser()
+    checkPaymentWindow()
+    checkPaymentChannels()
+    checkPaymentResultScenarios()
     val utc = TimeZone.getTimeZone("UTC")
     fun millis(text: String) = Instant.parse(text).toEpochMilli()
     fun ordinal(text: String) = LocalDate.parse(text).toEpochDay().toInt()

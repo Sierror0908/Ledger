@@ -49,7 +49,9 @@ extension _PaymentStatus on _OverviewState {
       _CaptureState.disconnected => en ? 'Connecting' : '等待连接',
       _CaptureState.live =>
         _hasPaymentAccount && _paymentAutomatic
-            ? (en ? 'Automatic' : '自动入账')
+            ? _hasReviewSource
+                  ? (en ? 'Partly automatic' : '部分自动入账')
+                  : (en ? 'Automatic' : '自动入账')
             : (en ? 'Review first' : '先核对'),
     };
   }
@@ -105,8 +107,8 @@ extension _PaymentStatus on _OverviewState {
             : '尚未入账。对方收款后，请核对已完成的账单。',
       'notification' || 'result' || 'transfer' =>
         en
-            ? 'Check pending payments and recent entries. Transfers always need review.'
-            : '请查看「待确认支付」和最近流水。转出需要手动核对。',
+            ? 'Check pending payments and recent entries. Review transfers, UnionPay and shopping payments individually. Keep just one entry per payment.'
+            : '请查看「待确认支付」和最近流水。转出、云闪付和购物应用需逐笔核对，同一笔付款只记一次。',
       _ =>
         en
             ? 'No receipt in the past hour. Some checkouts return to the store without a readable result. Ledger does not read chats.'

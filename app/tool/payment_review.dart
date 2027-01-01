@@ -45,7 +45,101 @@ void main() {
       await fixture.start(t, configured: review, size: size);
     }
 
+    Future<Finder> reveal(
+      WidgetTester t,
+      String key, {
+      double scrollBy = 280,
+    }) async {
+      final row = id(key);
+      if (row.evaluate().isEmpty) {
+        final list = find
+            .descendant(
+              of: find.byType(ListView).last,
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await t.scrollUntilVisible(
+          row,
+          scrollBy,
+          scrollable: list,
+          maxScrolls: 10,
+        );
+        await t.pumpAndSettle();
+      }
+      if (row.hitTestable().evaluate().isEmpty) {
+        await Scrollable.ensureVisible(t.element(row), alignment: .5);
+        await t.pumpAndSettle();
+      }
+      expect(row.hitTestable(), findsOneWidget);
+      return row;
+    }
+
     for (final en in [false, true]) {
+      testWidgets(
+        '$label · shopping apps and cross-channel review · ${en ? "en" : "zh"}',
+        (t) async {
+          final fixture = PaymentFixture()
+            ..screen = true
+            ..notifications = true;
+          if (en) fixture.ledger.preferences['language'] = 'en';
+          await boot(t, fixture, review: true);
+          Future<void> shot(String name) =>
+              inspectReview(t, '$label/${en ? "en" : "zh"}-$name');
+          Future<void> hit(String key, {double scrollBy = 280}) async =>
+              tapPayment(t, await reveal(t, key, scrollBy: scrollBy));
+          await tapPayment(t, id('dock-search'));
+          await t.enterText(id('global-query'), '云闪付');
+          await t.pumpAndSettle();
+          await tapPayment(t, id('action-自动记账'));
+          await hit('notice-union');
+          await hit('payment-account-union');
+          await tapPayment(t, find.text('饭卡').last);
+          await shot('34-云闪付账户');
+          await hit('payment-shops');
+          await hit('notice-jd');
+          await hit('notice-waimai');
+          await Scrollable.ensureVisible(
+            t.element(id('notice-waimai')),
+            alignment: .45,
+          );
+          await t.pumpAndSettle();
+          await shot('35-选择购物应用');
+          await hit('payment-shops', scrollBy: -280);
+          await hit('notice-shop');
+          await shot('36-购物已暂停');
+          await hit('notice-shop');
+          await hit('payment-auto');
+          await shot('37-自动入账范围');
+          await tapPayment(t, find.text(en ? 'Enable' : '开启').last);
+          await shot('38-混合来源');
+          final wallet = 'a' * 32, shop = 'b' * 32;
+          fixture.queue.addAll(
+            [
+              fixture.row('a', order: '1' * 32),
+              fixture.row(
+                'b',
+                source: 'shop',
+                app: 'jd',
+                name: '冬日书店',
+                order: '2' * 32,
+              ),
+              fixture.row('c', source: 'union', name: '花园茶室', fen: 1790),
+            ].map((r) => {...r, 'grant': fixture.settings['grant']}),
+          );
+          await tapPayment(t, find.byIcon(Icons.refresh_rounded).last);
+          await hit('payment-inbox', scrollBy: -280);
+          expect(fixture.ledger.book.records, isEmpty);
+          await shot('39-多来源同额');
+          await hit('confirm-$wallet');
+          await shot('40-可能已记过');
+          await hit('confirm-$shop');
+          await shot('41-比对流水');
+          await tapPayment(t, find.text(en ? 'Match' : '同一笔'));
+          await shot('42-云闪付核对');
+          expect(fixture.ledger.book.balance('c'), 7920);
+          expect(fixture.queue.single['source'], 'union');
+        },
+      );
       testWidgets(
         '$label · payment details and diagnostics · ${en ? "en" : "zh"}',
         (t) async {
@@ -102,33 +196,8 @@ void main() {
     ) async {
       final fixture = PaymentFixture();
       await boot(t, fixture);
-      Future<Finder> reveal(String key, {double? scrollBy}) async {
-        final row = id(key);
-        if (scrollBy != null && row.evaluate().isEmpty) {
-          final list = find
-              .descendant(
-                of: find.byType(ListView).last,
-                matching: find.byType(Scrollable),
-              )
-              .first;
-          await t.scrollUntilVisible(
-            row,
-            scrollBy,
-            scrollable: list,
-            maxScrolls: 8,
-          );
-          await t.pumpAndSettle();
-        }
-        if (row.hitTestable().evaluate().isEmpty) {
-          await Scrollable.ensureVisible(t.element(row), alignment: .5);
-          await t.pumpAndSettle();
-        }
-        expect(row.hitTestable(), findsOneWidget);
-        return row;
-      }
-
-      Future<void> hit(String key, {double? scrollBy}) async =>
-          tapPayment(t, await reveal(key, scrollBy: scrollBy));
+      Future<void> hit(String key, {double scrollBy = 280}) async =>
+          tapPayment(t, await reveal(t, key, scrollBy: scrollBy));
 
       Future<void> shot(String name) => inspectReview(t, '$label/$name');
       // Start where a new personal ledger would, without knowing the name
@@ -186,7 +255,7 @@ void main() {
       expect(fixture.settings['ali'], isTrue);
       expect(fixture.ledger.book.options['payment.auto'], isFalse);
       // A second account row can push this switch below the fold.
-      await reveal('payment-auto', scrollBy: 280);
+      await reveal(t, 'payment-auto');
       await shot('12-两个来源');
       await t.state<NavigatorState>(find.byType(Navigator).last).maybePop();
       await t.pumpAndSettle();

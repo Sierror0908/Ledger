@@ -11,7 +11,7 @@ class ReceiptMatch {
   }
 
   static final _suffix = RegExp(r'[\(（][^\)）]*[\)）]$');
-  static final _channel = RegExp(r'^(?:微信支付|支付宝|财付通)[-－—·*：:]+');
+  static final _channel = RegExp(r'^(?:微信支付|支付宝|财付通|云闪付)[-－—·*：:]+');
   static final _space = RegExp(r'\s+');
   static String merchant(String title) => title
       .replaceAll(_space, '')
@@ -27,6 +27,7 @@ class ReceiptMatch {
       row.title == row.subtype ||
       row.title == row.kind.label ||
       row.title == '微信支付' ||
+      row.title == '云闪付' ||
       row.title == '支付宝';
   static Iterable<int> _days(int day) => [day, day - 1, day + 1];
 
@@ -111,7 +112,10 @@ class ReceiptMatch {
       // of a different merchant, even if the default account disagrees.
       if (!same) {
         final weak = gap <= 3 && payment?._weakDelivery(book, item) == true;
+        final cross =
+            gap <= _near && payment?._crossDelivery(book, item) == true;
         if (!weak &&
+            !cross &&
             (!external ||
                 gap > 2 ||
                 different && !_unnamed(item) && !_unnamed(row))) {

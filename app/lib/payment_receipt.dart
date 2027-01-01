@@ -9,6 +9,7 @@ class PaymentReceipt {
     this.fen,
     this.strict,
     this.grant, {
+    this.app = '',
     this.once,
     this.screen = false,
     this.outgoing = false,
@@ -19,6 +20,16 @@ class PaymentReceipt {
     this.scan,
     this.staged,
   });
+  static const automaticSources = {'wx', 'ali'};
+  static const shoppingApps = {
+    'jd': '京东',
+    'meituan': '美团',
+    'waimai': '美团外卖',
+    'pdd': '拼多多',
+    'taobao': '淘宝',
+    'eleme': '淘宝闪购',
+  };
+  final String app;
   // Never deserialize these session-only fields from a live receipt.
   final ReceiptScan? scan;
   final Entry? staged;
@@ -76,6 +87,8 @@ class PaymentReceipt {
   String get platform => switch (source) {
     'wx' => '微信支付',
     'ali' => '支付宝',
+    'union' => '云闪付',
+    'shop' => shoppingApps[app] ?? '购物应用',
     _ => '截图',
   };
   final String? once;
@@ -87,6 +100,7 @@ class PaymentReceipt {
     fen,
     strict,
     grant,
+    app: app,
     once: id,
     screen: screen,
     outgoing: outgoing,
@@ -109,6 +123,7 @@ class PaymentReceipt {
     fen,
     false,
     grant,
+    app: app,
     once: once,
     screen: screen,
     outgoing: outgoing,
@@ -127,6 +142,7 @@ class PaymentReceipt {
       ? switch (source) {
           'wx' => '微信转账',
           'ali' => '支付宝转账',
+          'union' => '云闪付转账',
           _ => '转账',
         }
       : platform;
@@ -139,6 +155,7 @@ class PaymentReceipt {
     if (row is! Json) return null;
     final id = row['id'],
         source = row['source'],
+        app = row['app'] ?? '',
         ms = row['time'],
         name = row['name'],
         fen = row['fen'],
@@ -149,7 +166,11 @@ class PaymentReceipt {
     if (id is! String ||
         !_digest.hasMatch(id) ||
         source is! String ||
-        !const {'wx', 'ali'}.contains(source) ||
+        !const {'wx', 'ali', 'union', 'shop'}.contains(source) ||
+        app is! String ||
+        (source == 'shop'
+            ? !shoppingApps.containsKey(app) || outgoing == true
+            : app.isNotEmpty) ||
         screen is! bool ||
         outgoing is! bool ||
         order is! String ||
@@ -171,8 +192,9 @@ class PaymentReceipt {
       DateTime.fromMillisecondsSinceEpoch(ms),
       outgoing ? '' : name.trim(),
       fen,
-      !outgoing && row['strict'] == true,
+      automaticSources.contains(source) && !outgoing && row['strict'] == true,
       grant,
+      app: app,
       screen: screen,
       outgoing: outgoing,
       orderId: order,
@@ -223,7 +245,7 @@ class PaymentReceipt {
   String account(LedgerBook book) =>
       staged?.account ??
       once ??
-      (refund || imageDraft || source.isEmpty
+      (refund || imageDraft || source.isEmpty || source == 'shop'
           ? ''
           : book.options[accountKey] as String? ?? '');
   static bool usable(Account? a) =>
@@ -236,6 +258,46 @@ class PaymentReceipt {
   }
 
   bool _nearTime(int ms) => (time.millisecondsSinceEpoch - ms).abs() <= 120000;
+
+  // A store order and the wallet that paid it have unrelated order numbers.
+  // Hold close, equal payments for review without merging either receipt.
+  String get _channel => source == 'shop' ? 'shop.$app' : source;
+  bool _differentChannel(String other) =>
+      _channel != other &&
+      (source == 'union' ||
+          source == 'shop' ||
+          other == 'union' ||
+          other.startsWith('shop.'));
+  bool overlapsChannel(PaymentReceipt other) =>
+      !refund &&
+      !other.refund &&
+      !outgoing &&
+      !other.outgoing &&
+      id != other.id &&
+      _differentChannel(other._channel) &&
+      fen == other.fen &&
+      time.difference(other.time).abs() <=
+          const Duration(minutes: ReceiptMatch._near);
+
+  bool _crossDelivery(LedgerBook b, Entry e) {
+    final prior = _postedOrder(b, e);
+    return prior != null && _differentChannel(prior.split(':').first);
+  }
+
+  // A late wallet receipt can arrive after the store was dismissed or the
+  // user corrected its amount. An observation is never proof of a replay.
+  bool heldByChannel(LedgerBook b) {
+    if (!automaticSources.contains(source)) return false;
+    final recent = b.options['payment.recentSources'] as List? ?? const [];
+    return recent.any(
+      (r) =>
+          r is Map &&
+          (r['fen'] == fen || r['observed'] == fen) &&
+          r['time'] is int &&
+          (time.millisecondsSinceEpoch - (r['time'] as int)).abs() <=
+              ReceiptMatch._near * 60000,
+    );
+  }
 
   bool nearOutgoing(PaymentReceipt other) =>
       other.outgoing &&
@@ -261,8 +323,10 @@ class PaymentReceipt {
   bool _weakDelivery(LedgerBook b, Entry e) {
     final earlier = _postedOrder(b, e);
     return earlier != null &&
-        (earlier.startsWith('$source:') || earlier == ':' || source.isEmpty) &&
-        (orderId.isEmpty || earlier == '$source:' || earlier == ':');
+        (earlier.startsWith('$_channel:') ||
+            earlier == ':' ||
+            source.isEmpty) &&
+        (orderId.isEmpty || earlier == '$_channel:' || earlier == ':');
   }
 
   bool held(LedgerBook b) {
@@ -290,6 +354,7 @@ class PaymentReceipt {
     if (refund) return '选择原消费，按实际到账账户冲减支出';
     if (outgoing) return '转出待核对，尚未入账';
     if (held(b)) return '可能是同一笔转出，请核对';
+    if (heldByChannel(b)) return '其他来源也有同额付款，请核对';
     if (pendingBill(b) != null) return '可能是本期扣款';
     if (detail) {
       if (day > 0) return '请核对支付日期';
@@ -306,6 +371,7 @@ class PaymentReceipt {
   }
 
   bool canPost(LedgerBook b) =>
+      automaticSources.contains(source) &&
       !outgoing &&
       !refund &&
       !detail &&
@@ -324,7 +390,7 @@ class PaymentReceipt {
   // The queue identifies deliveries. Only the platform order digest can
   // identify one payment across notifications and result screens.
   // Local options are bounded and excluded from shared book exports.
-  String get _order => '$source:$orderId';
+  String get _order => '$_channel:$orderId';
   List _knownAmounts(LedgerBook b) => orderId.isEmpty
       ? const []
       : (b.options['payment.orders'] as Map?)?[_order] as List? ?? const [];
@@ -342,8 +408,8 @@ class PaymentReceipt {
     if (orderId.isEmpty) return false;
     final earlier = _postedOrder(b, e);
     return earlier != null &&
-        earlier.startsWith('$source:') &&
-        earlier != '$source:' &&
+        earlier.startsWith('$_channel:') &&
+        earlier != '$_channel:' &&
         earlier != _order;
   }
 
@@ -363,6 +429,21 @@ class PaymentReceipt {
     b.options['payment.seen'] = ids.length > _limit
         ? ids.sublist(ids.length - _limit)
         : ids;
+    if ((source == 'shop' || source == 'union') &&
+        !outgoing &&
+        !refund &&
+        !detail) {
+      final recent = b.options['payment.recentSources'] as List? ?? const [];
+      b.options['payment.recentSources'] = [
+        {
+          'time': time.millisecondsSinceEpoch,
+          'fen': fen,
+          if (observedFen != null && observedFen != fen)
+            'observed': observedFen,
+        },
+        ...recent.take(11),
+      ];
+    }
     if (outgoing) {
       final recent = b.options['payment.recentTransfers'] as List? ?? const [];
       b.options['payment.recentTransfers'] = [

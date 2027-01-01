@@ -379,6 +379,7 @@ extension _PaymentTools on _OverviewState {
     '选择原消费，按实际到账账户冲减支出' =>
       'Select the original purchase and the account credited.',
     '可能是本期扣款' => 'This may be a scheduled charge.',
+    '其他来源也有同额付款，请核对' => 'Check for the same payment in another app.',
     '未绑定付款账户' => 'No linked payment account.',
     '请核对支付日期' => 'Check the payment date.',
     '请确认支出分类' => 'Review the expense category.',

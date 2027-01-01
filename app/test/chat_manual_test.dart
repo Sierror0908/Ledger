@@ -246,6 +246,9 @@ void main() {
       ('替换账本', SettingPage.data, '完整 JSON'),
       ('语音与图片', SettingPage.cleanup, '语音整理'),
       if (paymentCaptureEnabled) ('支付自动记账', SettingPage.payments, '人民币消费'),
+      if (paymentCaptureEnabled) ('云闪付自动记账', SettingPage.payments, '逐笔核对'),
+      if (paymentCaptureEnabled) ('购物应用怎么识别', SettingPage.payments, '选择应用'),
+      if (paymentCaptureEnabled) ('美团外卖付款重复', SettingPage.payments, '已记过'),
       if (paymentCaptureEnabled) ('微信转账没反应', SettingPage.payments, '待对方收款不入账'),
       ('周期账单没有自动扣', SettingPage.recurring, '不会发起扣款'),
     ]) {
