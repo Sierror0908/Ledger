@@ -818,13 +818,7 @@ extension _LoanDesk on _OverviewState {
                 key: const Key('debt-amount'),
                 behavior: HitTestBehavior.opaque,
                 onTap: editAmount,
-                child: Column(
-                  children: [
-                    Amount(amount, size: 42, unit: code, color: Colors.white),
-                    const SizedBox(height: 5),
-                    Text('点按修改金额', style: type(14, color: Colors.white70)),
-                  ],
-                ),
+                child: _EditableBillAmount(amount, code),
               ),
               const SizedBox(height: 26),
               _BillBlock(

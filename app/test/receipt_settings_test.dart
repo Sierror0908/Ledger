@@ -231,7 +231,7 @@ void main() {
       await _open(t, '语音整理');
       _active('speech-basic');
       expect(find.textContaining('转写全文'), findsOneWidget);
-      expect(find.textContaining('录音和账本不上传'), findsOneWidget);
+      expect(find.textContaining('仅发送转写全文（含金额）'), findsOneWidget);
       expect(by('speech-pack'), findsOneWidget);
       expect(by('receipt-basic'), findsNothing);
       await pop(t);
@@ -482,7 +482,7 @@ void main() {
       _active('receipt-basic');
       await hit(t, by('receipt-online'));
       expect(find.textContaining('api.deepseek.com'), findsWidgets);
-      expect(find.textContaining('原图、全文、金额和账本不上传'), findsNWidgets(2));
+      expect(find.textContaining('原图、全文、金额和账本不上传'), findsOneWidget);
       await hit(t, find.text('取消'));
       expect(online.canCleanReceipt, isFalse);
       expect(online.canCleanSpeech, isTrue);

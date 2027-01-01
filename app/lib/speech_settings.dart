@@ -39,13 +39,24 @@ enum _CleanupTool {
       ? 'Suggest categories for purchases'
       : '根据商品建议分类';
 
-  String disclosure(bool en) => voice
+  String sharedData(bool en) => voice
       ? en
-            ? 'Sends the full transcript, including any amounts. Audio and ledger stay on this device.'
-            : '发送转写全文，含金额。\n录音和账本不上传。'
+            ? 'Only the full transcript, including amounts'
+            : '仅发送转写全文（含金额）'
       : en
-      ? 'Sends up to 3 merchant or product names per image. Images, full text, amounts and ledger stay on this device.'
-      : '每张最多发送 3 个商家或商品候选词。\n原图、全文、金额和账本不上传。';
+      ? 'Only up to 3 merchant or product names per image'
+      : '每张图最多发送 3 个商家或商品候选词';
+
+  String disclosure(bool en) {
+    final localOnly = voice
+        ? en
+              ? 'Audio and ledger stay on this device.'
+              : '录音和账本不上传'
+        : en
+        ? 'Images, full text, amounts and ledger stay on this device.'
+        : '原图、全文、金额和账本不上传';
+    return '${sharedData(en)}\n$localOnly';
+  }
 }
 
 extension _SpeechOptions on _OverviewState {
@@ -311,7 +322,12 @@ extension _CleanupPreferences on _OverviewState {
         final onlineTitle = item.voice
             ? '在线整理'
             : (en ? 'Online · Assistant API' : '在线整理 · 跟随助手');
-        final detail = '${item.disclosure(en)}\n$route';
+        // An already connected voice provider can be selected immediately.
+        // Keep its full disclosure here. Image sharing always asks separately.
+        final scope = item.voice && ready
+            ? item.disclosure(en)
+            : item.sharedData(en);
+        final detail = '$scope\n$route';
         final onlineKey = Key('${item.name}-online');
         return [
           if (item.voice) _SpeechPackRow(this),
