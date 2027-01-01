@@ -247,7 +247,6 @@ void main() {
       expect(f.ledger.book.balance('c'), 7200);
       await _settings(t);
       await tapPayment(t, id('payment-details'));
-      await tapPayment(t, id('detail-wx'));
       expect(f.ledger.book.records, hasLength(1));
       expect(f.ledger.book.balance('c'), 7200);
       expect(id('payment-inbox'), findsNothing);
@@ -287,7 +286,6 @@ void main() {
       await f.start(t);
       await _settings(t);
       await tapPayment(t, id('payment-details'));
-      await tapPayment(t, id('detail-wx'));
       expect(find.text('晴天书店'), findsOneWidget);
       expect(f.ledger.book.records, isEmpty);
       await tapPayment(t, find.text('确认记入'));
@@ -306,7 +304,6 @@ void main() {
       await f.start(t, configured: true);
       await _settings(t);
       await tapPayment(t, id('payment-details'));
-      await tapPayment(t, id('detail-wx'));
       expect(f.ledger.book.records, isEmpty);
       await tapPayment(t, find.text('确认记入'));
       final original = f.ledger.book.records.values.single;

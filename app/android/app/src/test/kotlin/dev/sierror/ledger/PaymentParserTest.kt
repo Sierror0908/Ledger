@@ -171,6 +171,12 @@ private fun checkCheckoutReceipts() {
     for (bad in listOf("余额","原价","已优惠","已立减","补贴","零钱","手续费","折扣")) {
         check(PaymentResults.parse(wx, listOf("支付成功",bad,"¥12.00","完成")) == null)
     }
+    for (bad in listOf("¥12,34","¥12，34","￥1234,567","¥12,3456.00","¥1,200.00,33")) {
+        check(PaymentResults.parse(wx, listOf("支付成功",bad,"收款方：京东商城","完成")) == null)
+    }
+    for (bad in listOf("收钱成功","个人收款","已收到","收钱到账","已收金额","向你付款")) {
+        check(PaymentResults.parse(wx, listOf("支付成功","¥1.23","收款方：京东商城",bad,"完成")) == null)
+    }
     val transfer = listOf("已转账","转账金额","32.00元","完成")
     val sent = PaymentResult(ParsedPayment("wx","",3200L,false,true))
     check(PaymentResults.event(wx, transfer,true) == sent)

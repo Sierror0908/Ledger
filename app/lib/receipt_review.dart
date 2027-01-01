@@ -32,6 +32,32 @@ class _ScanRow {
   Entry entry;
   bool corrected = false, selected = false, similar = false, touched = false;
 
+  static Entry seed(LedgerBook ledger, IntakeDraft? input) {
+    final income = input?.income == true;
+    final options = _receiptCategories(ledger, income);
+    final suggested = input?.category;
+    final cat =
+        (suggested != null &&
+                suggested.income == income &&
+                PostingEdits(ledger).visible(suggested)
+            ? suggested
+            : null) ??
+        options.where((c) => c.id == (income ? 'cash' : 'misc')).firstOrNull ??
+        options.firstOrNull;
+    final account = input?.account ?? '';
+    return Entry(
+      input?.day ?? 0,
+      input?.clock ?? clockTime(),
+      input?.title ?? '',
+      input?.amount ?? 0,
+      cat?.icon ?? Kind.market,
+      categoryId: cat?.id ?? '',
+      subtype: cat?.name ?? '',
+      flow: income ? Flow.income : Flow.expense,
+      account: PaymentReceipt.usable(ledger.card(account)) ? account : '',
+    );
+  }
+
   bool get needsReview =>
       !corrected &&
       (scan == null ||
@@ -121,31 +147,7 @@ class _ReceiptReviewState extends State<_ReceiptReview> {
     }
   }
 
-  Entry seed(IntakeDraft? input) {
-    final income = input?.income == true;
-    final options = _receiptCategories(ledger, income);
-    final suggested = input?.category;
-    final cat =
-        (suggested != null &&
-                suggested.income == income &&
-                PostingEdits(ledger).visible(suggested)
-            ? suggested
-            : null) ??
-        options.where((c) => c.id == (income ? 'cash' : 'misc')).firstOrNull ??
-        options.firstOrNull;
-    final account = input?.account ?? '';
-    return Entry(
-      input?.day ?? 0,
-      input?.clock ?? clockTime(),
-      input?.title ?? '',
-      input?.amount ?? 0,
-      cat?.icon ?? Kind.market,
-      categoryId: cat?.id ?? '',
-      subtype: cat?.name ?? '',
-      flow: income ? Flow.income : Flow.expense,
-      account: PaymentReceipt.usable(ledger.card(account)) ? account : '',
-    );
-  }
+  Entry seed(IntakeDraft? input) => _ScanRow.seed(ledger, input);
 
   Future<void> configure() async {
     if (!ready || busy || reading) return;
@@ -259,7 +261,7 @@ class _ReceiptReviewState extends State<_ReceiptReview> {
       for (final (i, text) in results.indexed) {
         if (!ready) return;
         final number = images + i + 1;
-        final scans = ReceiptScan.blocks(ledger, text).toList();
+        final scans = ReceiptScan.blocks(ledger, text, partial: true).toList();
         if (scans.isEmpty) {
           incoming.add(_ScanRow(number, null, seed(null)));
         } else {

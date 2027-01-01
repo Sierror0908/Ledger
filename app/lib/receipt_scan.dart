@@ -8,11 +8,12 @@ class ReceiptScan {
     required this.hasDate,
     required this.inferredYear,
     required this.uncertainFlow,
+    required this.transfer,
     this.warning,
   });
 
   final IntakeDraft draft;
-  final bool hasDate, inferredYear, uncertainFlow;
+  final bool hasDate, inferredYear, uncertainFlow, transfer;
   bool get hasTime => draft.clock != null;
   final String? warning;
 
@@ -36,6 +37,7 @@ class ReceiptScan {
       hasDate: hasDate,
       inferredYear: inferredYear,
       uncertainFlow: uncertainFlow,
+      transfer: transfer,
       warning: warning,
     );
   }
@@ -48,12 +50,13 @@ class ReceiptScan {
   // to a draft or store it alongside the resulting entry.
   static Iterable<({String text, ReceiptScan scan})> blocks(
     LedgerBook book,
-    String text,
-  ) sync* {
+    String text, {
+    bool partial = false,
+  }) sync* {
     if (text.trim().isEmpty || text.length > 65536) return;
     final reader = _PaymentImage(book);
     for (final block in reader.split(text)) {
-      final scan = reader.read(block);
+      final scan = reader.read(block, partial: partial);
       if (scan != null) yield (text: block.join('\n'), scan: scan);
     }
   }
@@ -72,13 +75,17 @@ class _PaymentImage {
   );
   static final _settled = RegExp('实际支付|实际付款|实付(?:金额)?|实收金额|实际到账');
   static final _payment = RegExp('支付成功|付款成功|已付款|已支付|扣款成功|消费成功');
+  static final _paidTo = RegExp(
+    r'[你您](?:已)?向([^:¥\n]{2,40}?)(?:付款|支付)[:\s]*¥?\d',
+  );
   static final _credit = RegExp('收款成功|已收款|收款金额|实收金额|实际到账|到账金额|已到账');
   static final _status = RegExp('(?:支付|付款|收款|交易|扣款|消费)(?:成功|失败)');
   static final _context = RegExp('账单详情|微信支付凭证|支付方式|交易时间|支付时间|付款时间|付款方式|交易成功');
   static final _unsafe = RegExp(
-    '退款|退回|退还|撤销|失败|待支付|待付款|支付中|付款中|未支付|未付款|已取消|交易关闭|已关闭|已退|还款',
+    '退款|退回|退还|撤销|失败|待支付|待付款|支付中|付款中|未支付|未付款|未完成|未成功|已取消|交易关闭|已关闭|已退|还款',
   );
-  static final _transfer = RegExp('转账|转帐|转入|转出|提现|充值到账');
+  static final _transfer = RegExp('转账|转帐|转入|转出|转给|提现|充值|汇款');
+  static final _inbound = RegExp('收到转账|转入|转给我|已存入零钱|充值到账');
   static final _currency = RegExp(
     r'美元|日元|港[币元]|韩[币元]|台币|英镑|欧元|澳元|加元|泰铢|[\x24€£₩]|'
     r'USD|HKD|JPY|EUR|GBP|CAD|AUD|KRW|TWD|THB|SGD|MYR|BTC|USDT',
@@ -244,9 +251,15 @@ class _PaymentImage {
     }
   }
 
-  _ScanDate _when(List<String> lines) {
-    final timeIndex = lines.indexWhere(_datedField.hasMatch);
-    final dateIndex = lines.indexWhere(_stamp.hasMatch);
+  _ScanDate _when(List<String> lines, {required bool partial}) {
+    final timeIndex = lines.indexWhere(
+      (s) => _datedField.hasMatch(s) || partial && s.contains('转账时间'),
+    );
+    final dateIndex = lines.indexWhere(
+      (s) =>
+          _stamp.hasMatch(s) &&
+          !(partial && RegExp('创建时间|下单时间|订单时间').hasMatch(s)),
+    );
     final index = timeIndex >= 0 ? timeIndex : dateIndex;
     if (index < 0) {
       return (day: null, inferred: false, clock: null, invalid: false);
@@ -393,6 +406,8 @@ class _PaymentImage {
 
     final field = RegExp(r'^(?:商户名称|商家名称|商户全称|收款方(?!全称)|商家|商户(?!主体))[:\s]*');
     for (final (i, s) in lines.indexed) {
+      final paidTo = _paidTo.firstMatch(s);
+      if (paidTo != null) return clean(paidTo[1]!);
       if (!field.hasMatch(s)) continue;
       final name = s.replaceFirst(field, '');
       final merchant = clean(
@@ -442,9 +457,14 @@ class _PaymentImage {
     return matches.length == 1 ? matches.single.id : '';
   }
 
-  ReceiptScan? read(List<String> lines) {
+  ReceiptScan? read(List<String> lines, {required bool partial}) {
     final text = lines.join('\n');
     if (_unsafe.hasMatch(text)) return null;
+    if (partial &&
+        RegExp('待对方|等待对方|待收款|待确认|未收款|未到账|尚未到账|撤回|冲正|原路返还|立即支付|确认付款|立即付款|密码|验证码')
+            .hasMatch(text.replaceAll(RegExp(r'\s+'), ''))) {
+      return null;
+    }
     var verifySettlement = false;
     if (_currency.hasMatch(text)) {
       if (!RegExp('人民币|CNY').hasMatch(text)) return null;
@@ -465,23 +485,33 @@ class _PaymentImage {
         verifySettlement = true;
       }
     }
-    final paid = _payment.hasMatch(text);
+    final paid = _payment.hasMatch(text) || _paidTo.hasMatch(text);
     final credit = _credit.hasMatch(text);
     final transfer = _transfer.hasMatch(text);
     final label = _label.hasMatch(text);
-    final date = _when(lines);
+    final date = _when(lines, partial: partial);
     final journal = ledger || _signPrice.hasMatch(text) && date.day != null;
-    if (!paid && !credit && !label && !_context.hasMatch(text) && !journal) {
+    if (!partial &&
+        !paid &&
+        !credit &&
+        !label &&
+        !_context.hasMatch(text) &&
+        !journal) {
       return null;
     }
     final amounts = _amounts(lines).toList();
-    if (amounts.isEmpty && !(label || paid || credit)) return null;
+    if (amounts.isEmpty && !(label || paid || credit || partial && transfer)) {
+      return null;
+    }
     final best = amounts.fold(0, (int r, m) => math.max(r, m.rank));
     final exact = amounts.where((m) => m.rank == best);
     final values = exact.map((m) => m.value).toSet();
     final sign = exact.firstOrNull?.sign;
     final outgoing = paid || label && !credit;
-    final positive = sign == '+' || sign != '-' && credit;
+    final positive =
+        sign == '+' ||
+        sign != '-' && credit ||
+        partial && _inbound.hasMatch(text);
     final mixed = exact.map((m) => m.sign).toSet().length > 1;
     final uncertain =
         transfer ||
@@ -506,6 +536,7 @@ class _PaymentImage {
       hasDate: date.day != null,
       inferredYear: date.inferred,
       uncertainFlow: uncertain,
+      transfer: transfer,
       warning: verifySettlement
           ? '核对人民币实付'
           : transfer

@@ -4,14 +4,13 @@ import 'package:crypto/crypto.dart' show sha256;
 
 import 'book.dart';
 
-/// Port of PR #4's BillTrigger and RuleEngine detail rules. The caller
-/// supplies one explicitly selected screenshot, never a live history window.
-/// Keep a single signed amount and an actual settlement time. No OCR guesses
-/// about decimal points, directions, missing years or unlabelled order IDs.
+/// User-selected screenshots only. Keep the original settled-detail rules
+/// for refunds and order matching. Other images go through the same local
+/// parser and manual review as the ordinary screenshot editor.
 abstract final class PaymentDetail {
   static final _blocked = RegExp(
     '筛选交易|查找交易|收支统计|账单列表|按住说话|聊天记录|公众号|服务号|https?://|'
-    '密码|验证码|确认付款|立即付款|立即支付|待支付|待付款|处理中|支付中|申请中|'
+    '密码|验证码|确认付款|立即付款|立即支付|待支付|待付款|处理中|支付中|申请中|未完成|未成功|'
     '交易关闭|已关闭|取消|撤销|失败|退款中|未支付|未付款|尚未到账|待对方|'
     '待收款|等待对方|待确认|未收款|退回|撤回|收款成功|收款码|二维码收款|'
     '已存入零钱|收到转账|转入|红包|还款|代付|转给我|充值|提现|手续费|'
@@ -29,6 +28,89 @@ abstract final class PaymentDetail {
   );
   static String _digest(String value) =>
       sha256.convert(utf8.encode(value)).toString().substring(0, 32);
+
+  static final _wx = RegExp(
+    '微信支付|微信转账|微信账单|财付通|零钱通|(?:付款|支付)方式[:：]?零钱|交易单号[:：]?4200',
+  );
+  static final _ali = RegExp('支付宝|花呗|余额宝|蚂蚁金服');
+  static final _transfer = RegExp('转账|转帐|转入|转出|转给|提现|充值|汇款');
+  static final _refund = RegExp('退款|退回|退还|已退|退钱|撤销|冲正|原路返还');
+  static final _unsettled = RegExp(
+    '验证码|密码|按住说话|聊天记录|确认付款|立即付款|立即支付|待支付|待付款|支付中|付款中|处理中|'
+    '未支付|未付款|未完成|未成功|已取消|取消支付|失败|已关闭|交易关闭|待对方|等待对方|待收款|待确认|未收款|未到账|尚未到账|撤回|还款',
+  );
+  static final _orderNumber = RegExp(
+    r'(?:^|\n)(?:微信支付订单号|支付宝交易号|交易单号)[:：]?\s*(\d{16,36})(?=\s|$)',
+  );
+
+  static String _platform(String compact) {
+    final wx = _wx.hasMatch(compact), ali = _ali.hasMatch(compact);
+    if (wx == ali) return '';
+    return wx ? 'wx' : 'ali';
+  }
+
+  static List<PaymentReceipt> supplement(
+    LedgerBook book,
+    String text, {
+    required String Function() nonce,
+  }) {
+    final compact = text.replaceAll(RegExp(r'\s+'), '');
+    final source = _platform(compact);
+    final exact = parse(source, text, id: nonce());
+    if (exact != null) return [exact];
+
+    final rows = <PaymentReceipt>[];
+    for (final hit in ReceiptScan.blocks(book, text, partial: true)) {
+      final block = hit.text.replaceAll(RegExp(r'\s+'), '');
+      if (_refund.hasMatch(block) || _unsettled.hasMatch(block)) continue;
+      final channel = source.isEmpty ? _platform(block) : source;
+      final transfer = hit.scan.transfer;
+      final scan = transfer ? hit.scan.withTitle(book, '') : hit.scan;
+      final draft = scan.draft;
+      final order = _orderNumber.allMatches(hit.text).toList();
+      final day = dateAt(draft.day);
+      final time = draft.clock == null
+          ? day
+          : day.add(Duration(minutes: ReceiptMatch.minute(draft.clock!)));
+      rows.add(
+        PaymentReceipt(
+          nonce(),
+          channel,
+          time,
+          draft.title,
+          draft.amount,
+          false,
+          '',
+          detail: true,
+          outgoing: transfer && !draft.income,
+          orderId: channel.isNotEmpty && order.length == 1
+              ? _digest('$channel|${order.single[1]}')
+              : '',
+          scan: scan,
+        ),
+      );
+    }
+    if (rows.isEmpty &&
+        !_refund.hasMatch(compact) &&
+        !_unsettled.hasMatch(compact)) {
+      rows.add(
+        PaymentReceipt(
+          nonce(),
+          source,
+          today,
+          '',
+          0,
+          false,
+          '',
+          detail: true,
+          outgoing:
+              _transfer.hasMatch(compact) &&
+              !RegExp('转入|转给我|已存入零钱|收到转账').hasMatch(compact),
+        ),
+      );
+    }
+    return rows;
+  }
 
   static PaymentReceipt? parse(
     String source,

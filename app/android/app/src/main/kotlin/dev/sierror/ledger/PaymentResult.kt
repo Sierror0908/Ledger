@@ -185,7 +185,9 @@ internal object PaymentResults {
         }
     }
 
-    private val grouped = Regex("""[，。]|,(?!\d{3}(?:\D|$))""")
+    // Never split a comma between digits. The money grammar validates
+    // grouping and rejects a malformed price instead of keeping its prefix.
+    private val grouped = Regex("""(?<!\d)[，,]|[，,](?!\d)|。""")
     private val priceSuffix = Regex("""^\.\d+$""")
     private val successAmount = Regex("""^(支付成功|付款成功|支付完成|付款完成)[：:]?([￥¥]\d[\d,.]*元?|\d[\d,.]*元)$""")
     fun fields(nodes: List<String>, remittance: Boolean = false): List<String>? {
@@ -217,7 +219,8 @@ internal object PaymentResults {
                 notFinal.containsMatchIn(it) }) return null
         if (lines.none { it in completed }) return null
         if (!remittance && !transferText(lines) &&
-            (lines.count { it in success } != 1 || lines.any { "已收款" in it || "已收钱" in it ||
+            (lines.count { it in success } != 1 || lines.any {
+                ("收款" in it && !recipient.matches(it)) || "收钱" in it || "已收" in it ||
                 "本人" in it || "自己" in it || "还贷" in it || "还钱" in it || "给你" in it || "向你" in it })) return null
         return lines
     }

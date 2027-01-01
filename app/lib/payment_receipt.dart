@@ -16,7 +16,68 @@ class PaymentReceipt {
     this.detail = false,
     this.refund = false,
     this.purchaseOrder = '',
+    this.scan,
+    this.staged,
   });
+  // Never deserialize these session-only fields from a live receipt.
+  final ReceiptScan? scan;
+  final Entry? staged;
+  bool get imageDraft => detail && (scan != null || staged != null || fen <= 0);
+  // The composer returns an unposted entry. Keep its note and budget choice
+  // intact through duplicate review, and use the reviewed time for matching.
+  PaymentReceipt reviewedImage(Entry entry) {
+    if (!imageDraft ||
+        outgoing ||
+        refund ||
+        !entry.counts ||
+        entry.unit != 'CNY' ||
+        entry.day > 0 ||
+        entry.raw <= 0) {
+      throw const FormatException('请核对人民币收支');
+    }
+    return PaymentReceipt(
+      id,
+      source,
+      dateAt(entry.day).add(Duration(minutes: ReceiptMatch.minute(entry.time))),
+      entry.title,
+      entry.raw,
+      false,
+      '',
+      orderId: orderId,
+      detail: true,
+      scan: scan,
+      staged: entry,
+    );
+  }
+
+  PaymentReceipt confirmedOutgoing(DateTime date, int amount) {
+    if (!imageDraft ||
+        !outgoing ||
+        refund ||
+        dayOffset(date) > 0 ||
+        amount <= 0 ||
+        amount > maxUnits) {
+      throw const FormatException('请核对转出金额和时间');
+    }
+    return PaymentReceipt(
+      id,
+      source,
+      date,
+      '',
+      amount,
+      false,
+      '',
+      orderId: orderId,
+      detail: true,
+      outgoing: true,
+    );
+  }
+
+  String get platform => switch (source) {
+    'wx' => '微信支付',
+    'ali' => '支付宝',
+    _ => '截图',
+  };
   final String? once;
   PaymentReceipt forAccount(String? id) => PaymentReceipt(
     this.id,
@@ -33,31 +94,42 @@ class PaymentReceipt {
     detail: detail,
     refund: refund,
     purchaseOrder: purchaseOrder,
+    scan: scan,
+    staged: staged,
   );
-  PaymentReceipt edited({required String name, required int fen}) =>
-      PaymentReceipt(
-        id,
-        source,
-        time,
-        outgoing ? '' : name.trim(),
-        fen,
-        false,
-        grant,
-        once: once,
-        screen: screen,
-        outgoing: outgoing,
-        orderId: orderId,
-        detail: detail,
-        refund: refund,
-        purchaseOrder: purchaseOrder,
-      );
+  PaymentReceipt edited({
+    required String name,
+    required int fen,
+    DateTime? time,
+  }) => PaymentReceipt(
+    id,
+    source,
+    time ?? this.time,
+    outgoing ? '' : name.trim(),
+    fen,
+    false,
+    grant,
+    once: once,
+    screen: screen,
+    outgoing: outgoing,
+    orderId: orderId,
+    detail: detail,
+    refund: refund,
+    purchaseOrder: purchaseOrder,
+    scan: scan,
+    staged: staged,
+  );
   final String id, source, name, grant, orderId, purchaseOrder;
   final DateTime time;
   final int fen;
   final bool strict, screen, outgoing, detail, refund;
   String get label => outgoing
-      ? (source == 'wx' ? '微信转账' : '支付宝转账')
-      : (source == 'wx' ? '微信支付' : '支付宝');
+      ? switch (source) {
+          'wx' => '微信转账',
+          'ali' => '支付宝转账',
+          _ => '转账',
+        }
+      : platform;
   int get day => dayOffset(time);
   String get clock => '${two(time.hour)}:${two(time.minute)}';
 
@@ -107,15 +179,17 @@ class PaymentReceipt {
     );
   }
 
-  Entry candidate(LedgerBook b) => Entry(
-    day,
-    clock,
-    name.isEmpty ? label : name,
-    fen,
-    Kind.market,
-    account: account(b),
-    flow: refund ? Flow.income : Flow.expense,
-  );
+  Entry candidate(LedgerBook b) =>
+      staged ??
+      Entry(
+        day,
+        clock,
+        name.isEmpty ? label : name,
+        fen,
+        Kind.market,
+        account: account(b),
+        flow: refund || scan?.draft.income == true ? Flow.income : Flow.expense,
+      );
   ReceiptMatch? match(LedgerBook b) =>
       ReceiptMatch.find(b, candidate(b), cautious: true, payment: this);
 
@@ -130,7 +204,11 @@ class PaymentReceipt {
 
   String get accountKey => 'payment.$source.account';
   String account(LedgerBook book) =>
-      once ?? (refund ? '' : book.options[accountKey] as String? ?? '');
+      staged?.account ??
+      once ??
+      (refund || imageDraft || source.isEmpty
+          ? ''
+          : book.options[accountKey] as String? ?? '');
   static bool usable(Account? a) =>
       a != null && !a.archived && a.unit == 'CNY' && !a.type.receivableOrDebt;
   bool validAccount(LedgerBook b) =>
@@ -145,7 +223,7 @@ class PaymentReceipt {
   bool nearOutgoing(PaymentReceipt other) =>
       other.outgoing &&
       id != other.id &&
-      source == other.source &&
+      (source == other.source || source.isEmpty || other.source.isEmpty) &&
       fen == other.fen &&
       (orderId.isEmpty || other.orderId.isEmpty) &&
       _nearTime(other.time.millisecondsSinceEpoch);
@@ -155,17 +233,19 @@ class PaymentReceipt {
   bool overlapsDetail(PaymentReceipt other) =>
       !refund &&
       !other.refund &&
-      source == other.source &&
+      (source == other.source || source.isEmpty || other.source.isEmpty) &&
       (orderId.isNotEmpty && orderId == other.orderId ||
           (orderId.isEmpty || other.orderId.isEmpty) &&
               fen == other.fen &&
-              time.difference(other.time).abs() <= const Duration(minutes: 3));
+              (time.difference(other.time).abs() <=
+                      const Duration(minutes: 3) ||
+                  other.imageDraft && other.scan?.hasTime != true));
 
   bool _weakDelivery(LedgerBook b, Entry e) {
     final earlier = _postedOrder(b, e);
     return earlier != null &&
-        earlier.startsWith('$source:') &&
-        (orderId.isEmpty || earlier == '$source:');
+        (earlier.startsWith('$source:') || earlier == ':' || source.isEmpty) &&
+        (orderId.isEmpty || earlier == '$source:' || earlier == ':');
   }
 
   bool held(LedgerBook b) {
@@ -194,7 +274,11 @@ class PaymentReceipt {
     if (outgoing) return '转出待核对，尚未入账';
     if (held(b)) return '可能是同一笔转出，请核对';
     if (pendingBill(b) != null) return '可能是本期扣款';
-    if (detail) return '请核对账单日期、商家和金额';
+    if (detail) {
+      if (day > 0) return '请核对支付日期';
+      if (!validAccount(b)) return '请重选付款账户';
+      return name.trim().isEmpty ? '请核对商家' : null;
+    }
     if (name.trim().isEmpty || name == label) return '请核对商家';
     if (!strict || fen <= 0 || fen > maxUnits) return '请核对商家和金额';
     if (day > 0 || day < -7) return '请核对支付日期';
@@ -278,7 +362,11 @@ class PaymentReceipt {
     }
     if (orderId.isNotEmpty) {
       // Resolving a conflicting amount must not forget the earlier one.
-      final amounts = {..._knownAmounts(b), fen, ?observedFen}.toList();
+      final amounts = {
+        ..._knownAmounts(b),
+        fen,
+        if (observedFen != null && observedFen > 0) observedFen,
+      }.toList();
       _remember(b, 'payment.orders', _order, amounts);
     }
   }
@@ -306,7 +394,7 @@ class PaymentReceipt {
         !c.income &&
         (c.parent.isEmpty || b.category(c.parent)?.hidden == false);
     final known = merchantCategory(b);
-    if (known != null) return known;
+    if (known != null && usable(known)) return known;
     for (final k in ['misc', 'other', 'market']) {
       final c = b.category(k);
       if (c != null && usable(c)) return c;
@@ -326,6 +414,21 @@ class PaymentReceipt {
     }
     if (b.demo || processed(b) || postedOrder(b) || !validAccount(b)) {
       throw const FormatException('请重新核对账户和记录');
+    }
+    if (imageDraft) {
+      final entry = staged;
+      if (entry == null ||
+          outgoing ||
+          entry.unit != 'CNY' ||
+          entry.raw != fen ||
+          entry.day != day ||
+          entry.time != clock) {
+        throw const FormatException('请先补全截图信息');
+      }
+      final saved = b.postReceipts([entry]).single;
+      _remember(b, 'payment.posted', saved.id, _order);
+      mark(b, observedFen: observedFen);
+      return saved;
     }
     final cat = selected ?? category(b);
     if (cat == null ||
@@ -356,6 +459,7 @@ class PaymentReceipt {
   Entry postTransfer(LedgerBook b, String destination, {int? observedFen}) {
     final from = account(b);
     if (!outgoing ||
+        imageDraft ||
         refund ||
         b.demo ||
         processed(b) ||
@@ -383,6 +487,7 @@ class PaymentReceipt {
       }
       final earlier = _postedOrder(b, e);
       return earlier == null ||
+          earlier == ':' ||
           earlier == '$source:' ||
           earlier == '$source:$purchaseOrder' ||
           purchaseOrder.isEmpty && earlier.startsWith('$source:');

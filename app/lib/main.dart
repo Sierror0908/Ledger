@@ -83,6 +83,7 @@ part 'grid_editor.dart';
 part 'category_tiles.dart';
 part 'phone_agent.dart';
 part 'payments.dart';
+part 'payment_status.dart';
 part 'payment_tools.dart';
 part 'page_layout.dart';
 

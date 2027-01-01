@@ -65,15 +65,16 @@ void main() {
           await shot('21-识别状态');
           await tapPayment(t, id('payment-recent'));
           expect(
-            find.text(en ? 'Why did WeChat not trigger?' : '微信转账为什么没触发？'),
+            find.textContaining(
+              en ? 'The result did not confirm' : '未确认转出方向或金额',
+            ),
             findsOneWidget,
           );
           await shot('22-未触发原因');
           await t.state<NavigatorState>(find.byType(Navigator).last).maybePop();
           await t.pumpAndSettle();
           await tapPayment(t, id('payment-details'));
-          await shot('23-主动补记');
-          await tapPayment(t, id('detail-wx'));
+
           await shot('24-详情核对');
           expect(fixture.ledger.book.records, isEmpty);
           await tapPayment(t, find.text(en ? 'Confirm entry' : '确认记入'));
@@ -137,7 +138,7 @@ void main() {
       expect(id('recurring-settings'), findsNothing);
       await shot('00-个人账本设置');
       await hit('payment-notices');
-      expect(id('payment-status'), findsNothing);
+      expect(t.widget<Text>(id('payment-status')).data, '未开启');
       await shot('01-初次使用');
       await hit('payment-help');
       await shot('01b-识别说明');
@@ -195,7 +196,40 @@ void main() {
       );
       await shot('12b-回到设置');
       await hit('payment-notices');
-      expect(find.textContaining('识别中 · 支付成功页 · 先核对'), findsOneWidget);
+      expect(find.text('支付成功页已连接'), findsOneWidget);
+      expect(fixture.ledger.book.records, isEmpty);
+    });
+    testWidgets('$label · Android access and result-only recovery', (t) async {
+      final fixture = PaymentFixture()..screenEnabled = true;
+      await boot(t, fixture);
+      Future<void> shot(String name) => inspectReview(t, '$label/$name');
+      Future<void> refresh() =>
+          tapPayment(t, find.byIcon(Icons.refresh_rounded).last);
+      await tapPayment(t, id('dock-search'));
+      await t.enterText(id('global-query'), '截图补记');
+      await t.pumpAndSettle();
+      await tapPayment(t, id('action-自动记账'));
+      await tapPayment(t, id('notice-wx'));
+      await shot('27-系统已授权');
+      await tapPayment(t, id('payment-next'));
+      await tapPayment(t, find.text('同意并开启').last);
+      await shot('28-服务未连接');
+      fixture.screen = true;
+      await refresh();
+      await shot('29-暂无回执');
+      fixture.recent = 'unsupportedResult';
+      await refresh();
+      await shot('30-不支持的结果页');
+      await tapPayment(t, id('payment-recent'));
+      await shot('31-回执说明');
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      fixture.recent = 'transfer';
+      fixture.queue.add({...fixture.row('a'), 'outgoing': true});
+      await refresh();
+      await shot('32-待核对入口');
+      await tapPayment(t, id('payment-inbox'));
+      await shot('33-转出核对');
       expect(fixture.ledger.book.records, isEmpty);
     });
     testWidgets('$label · conflicting totals, correct and confirm', (t) async {

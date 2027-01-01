@@ -37,7 +37,7 @@ class PaymentFixture {
   bool legacy = false;
   final calls = <String>[];
   bool notifications = false, screen = false, waiting = false;
-  bool? notificationConnected;
+  bool? notificationConnected, screenEnabled;
   bool failRead = false, failConsume = false;
   Map settings = {};
   Future<void> start(
@@ -70,6 +70,7 @@ class PaymentFixture {
           if (notificationConnected != null)
             'notificationConnected': notificationConnected,
           'screenGranted': screen,
+          if (screenEnabled != null) 'screenEnabled': screenEnabled,
           'waiting': waiting,
           'legacy': legacy,
           'recent': recent,

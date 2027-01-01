@@ -1,137 +1,56 @@
 part of 'main.dart';
 
 extension _PaymentTools on _OverviewState {
-  String _recentPayment(BuildContext ctx) {
-    final en = ctx.english;
-    return switch (payments.recent) {
-      'waiting' => en ? 'Awaiting collection' : '待对方收款',
-      'transfer' => en ? 'Outgoing transfer' : '收到转出回执',
-      'notification' => en ? 'Notification' : '收到支付通知',
-      'result' => en ? 'Payment result' : '收到付款结果',
-      'unverifiedTransfer' => en ? 'Transfer unclear' : '转出未确认',
-      'incomplete' => en ? 'Incomplete result' : '回执不完整',
-      _ => en ? 'No receipt yet' : '暂未收到回执',
-    };
-  }
-
-  Future<void> _paymentDiagnostics(BuildContext ctx) async {
-    final en = ctx.english;
-    final at = payments.recentAt;
-    final time = at == null ? '' : ' · ${two(at.hour)}:${two(at.minute)}';
-    await _showPageHelp(en ? 'Last detection' : '最近识别', [
-      (
-        '${_recentPayment(ctx)}$time',
-        switch (payments.recent) {
-          'unverifiedTransfer' =>
-            en
-                ? 'The transfer result did not show a confirmed outgoing payment and amount. Nothing was posted.'
-                : '转账结果中未能确认转出方向或金额，未入账。',
-          'incomplete' =>
-            en
-                ? 'A completed receipt was missing readable fields. Check your bill and add a screenshot.'
-                : '支付结果缺少可读金额或关键信息。请核对原账单，选择详情截图补记。',
-          'waiting' =>
-            en
-                ? 'Nothing posted. Check the settled bill after collection.'
-                : '尚未入账。对方收款后，请核对已完成的账单。',
-          'notification' || 'result' || 'transfer' =>
-            en
-                ? 'Detection alone does not post a payment. Check pending payments and recent entries.'
-                : '收到回执后，请在待确认支付和最近流水中查看处理结果。',
-          _ =>
-            en
-                ? 'Check the selected apps and capture methods. This status resets when settings change or the service restarts.'
-                : '请检查支付应用和识别方式。更改设置或进程重启会重置此状态。',
-        },
-      ),
-      (
-        en ? 'Why did WeChat not trigger?' : '微信转账为什么没触发？',
-        en
-            ? 'Only explicit payment receipts and supported result pages are read. Chat messages, QR collections, protected pages and transfers awaiting collection do not post.'
-            : '仅识别明确的支付回执和受支持的结果页。聊天消息、二维码收款、受保护页面和待对方收款的转账不会入账。',
-      ),
-      (
-        en ? 'Add a missing payment' : '如何补记？',
-        en
-            ? 'Choose Add from bill details. Select a settled bill screenshot showing the signed amount, status and date. Review before saving.'
-            : '点「账单补记」，选择含收支符号、交易状态和完整日期的已完成账单截图，核对后再记入。',
-      ),
-    ]);
-  }
-
   Future<void> _pickPaymentDetails(BuildContext page) async {
     final p = payments, origin = book;
     final scope = _paymentScope;
+    final epoch = privacyEpoch.value;
     bool active() =>
         mounted &&
         page.mounted &&
         identical(origin, book) &&
         _paymentsAllowed &&
         scope == _paymentScope &&
+        epoch == privacyEpoch.value &&
         !hidden &&
         !diskIssue;
     if (!active() || p.picking || p.busy) return;
     final en = page.english;
-    final source = await serviceSheet<String>(
-      (ctx) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 6, 16, 14),
-            child: Text(
-              en ? 'Add from bill details' : '账单补记',
-              style: type(21, weight: strong, color: ctx.text),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
-            child: Text(
-              en
-                  ? 'Choose up to 12 screenshots from one app. Include the signed amount, status and date. Images are read locally. Unsaved drafts close with review.'
-                  : '选择同一应用的账单详情截图，最多 12 张。请保留收支符号、状态和完整日期。仅在本机识别，退出核对后丢弃未保存的草稿。',
-              style: type(15, height: 1.5, color: ctx.secondary),
-            ),
-          ),
-          for (final (key, title) in [('wx', '微信支付'), ('ali', '支付宝')])
-            _ServiceRow(
-              title,
-              () => Navigator.pop(ctx, key),
-              key: Key('detail-$key'),
-              icon: Icons.photo_library_outlined,
-            ),
-        ],
-      ),
-    );
-    if (source == null || !active() || p.busy) return;
     p.busy = p.picking = true;
     p.update();
     final drafts = <PaymentReceipt>[];
-    var unreadableRefund = false;
-    var skipped = 0;
+    var refund = false, unsettled = false;
     try {
       final images = await device.invokeListMethod<String>('pickReceipts');
       if (!active() || images == null || images.isEmpty) return;
       if (images.length > 12) throw PlatformException(code: 'receipt-limit');
       for (final text in images) {
-        final draft = PaymentDetail.parse(source, text, id: _Payments.nonce());
-        if (draft != null) {
-          drafts.add(draft);
-        } else {
-          if (text.contains('退款')) unreadableRefund = true;
-          skipped++;
-        }
-      }
-      p.rows = [...drafts, ...p.rows];
-    } on Exception catch (e) {
-      if (active()) {
-        notice(
-          e is PlatformException && e.code == 'receipt-limit'
-              ? (en ? 'Choose up to 12 screenshots.' : '一次最多选择 12 张')
-              : (en ? 'Could not read the screenshots.' : '图片读取失败，请重新选择'),
+        if (!active()) return;
+        final rows = PaymentDetail.supplement(
+          book,
+          text,
+          nonce: _Payments.nonce,
         );
+        if (rows.isEmpty) {
+          if (text.contains('退')) {
+            refund = true;
+          } else {
+            unsettled = true;
+          }
+        }
+        drafts.addAll(rows);
+        if (images.length > 1) await WidgetsBinding.instance.endOfFrame;
       }
-      return;
+    } on Exception catch (e) {
+      if (!active()) return;
+      if (e is PlatformException && e.code == 'receipt-limit') {
+        notice(en ? 'Choose up to 12 images.' : '一次最多选择 12 张');
+        return;
+      }
+      // A failed read still offers manual entry, alongside earlier results.
+      drafts.addAll(PaymentDetail.supplement(book, '', nonce: _Payments.nonce));
     } finally {
+      if (active() && drafts.isNotEmpty) p.rows = [...drafts, ...p.rows];
       p.picking = p.busy = false;
       if (mounted) {
         p.update();
@@ -139,44 +58,260 @@ extension _PaymentTools on _OverviewState {
       }
     }
     try {
-      if (!active() || p.readFailed) return;
-      if (unreadableRefund) {
+      if (!active()) return;
+      if (refund) {
         notice(
           en
-              ? 'Check the refund ID and date or record the refund on the original purchase.'
-              : '请保留退款单号和到账日期，或在原消费中登记退款',
+              ? 'Check the refund ID and date, or open the purchase.'
+              : '请核对退款单号和日期，或在原消费中登记',
         );
+      } else if (unsettled) {
+        notice(en ? 'Unconfirmed payments skipped.' : '未确认完成的交易已跳过');
       }
-      if (drafts.isEmpty) {
-        if (unreadableRefund) return;
-        notice(
-          en
-              ? 'No settled bill found. Include the signed amount, status and date.'
-              : '未识别到已完成的账单，请保留收支符号、状态和完整日期',
-        );
-        return;
-      }
+      if (drafts.isEmpty) return;
       if (drafts.every((r) => r.processed(book))) {
-        notice(en ? 'These bills have already been reviewed.' : '这些账单已处理');
+        notice(en ? 'Already reviewed.' : '这些账单已处理');
         return;
       }
-      if (skipped > 0 && !unreadableRefund) {
-        notice(
-          en
-              ? '$skipped screenshots could not be read.'
-              : '$skipped 张未识别，请检查原图',
-        );
-      }
+      // Native read failures have an inline retry in this same inbox.
       await _openPaymentInbox();
     } finally {
-      // Drafts share the inbox presentation and posting rules. They are
-      // session-only and never go to the native queue or online cleanup.
-      if (mounted && identical(origin, book) && p.rows.any((r) => r.detail)) {
-        p.rows.removeWhere((r) => r.detail);
+      // No native queue or cleanup service receives these drafts. Discard
+      // edits too, even if a failed queue refresh couldn't prune them.
+      if (mounted && identical(origin, book) && drafts.isNotEmpty) {
+        final ids = drafts.map((r) => r.id).toSet();
+        p.rows.removeWhere((r) => ids.contains(r.id));
+        p.edits.removeWhere((id, _) => ids.contains(id));
+        p.cards.removeWhere((id, _) => ids.contains(id));
+        p.purchases.removeWhere((id, _) => ids.contains(id));
+        p.choices.removeWhere((id, _) => ids.contains(id));
         p.update();
         await refreshPayments(force: true);
       }
     }
+  }
+
+  Widget _partialPaymentCard(BuildContext ctx, PaymentReceipt row) {
+    final p = payments, origin = book;
+    final value = p.selected(row);
+    final id = row.id, en = ctx.english;
+    final scan = row.scan;
+    final entry = value.staged ?? _ScanRow.seed(book, scan?.draft);
+    final preview = _ScanRow(0, scan, entry)..corrected = value.staged != null;
+    final blocked = value.postedOrder(book) || row.processed(book);
+    final available = !p.busy && !diskIssue;
+    // A statement usually prints only month/day. Show the proposed year in
+    // the row so it can be accepted here or changed in the regular editor.
+    final yearOnly =
+        scan != null &&
+        scan.inferredYear &&
+        scan.hasDate &&
+        scan.hasTime &&
+        entry.raw > 0 &&
+        entry.title.isNotEmpty &&
+        !scan.uncertainFlow &&
+        scan.warning == null;
+    final needsEdit = preview.needsReview && !yearOnly || row.outgoing;
+    final epoch = privacyEpoch.value;
+    bool current() =>
+        mounted &&
+        ctx.mounted &&
+        identical(origin, book) &&
+        _paymentsAllowed &&
+        !hidden &&
+        !diskIssue &&
+        epoch == privacyEpoch.value &&
+        p.rows.any((r) => r.id == id);
+
+    void stage(Entry revised) {
+      if (!current()) return;
+      try {
+        p.edits[id] = row.reviewedImage(revised);
+        p.update();
+      } on FormatException {
+        notice(en ? 'Use a CNY account.' : '请选择人民币账户');
+      }
+    }
+
+    Future<void> correct() async {
+      if (!current() || p.busy) return;
+      if (row.outgoing) {
+        final amount = value.fen > 0
+            ? value.fen
+            : await amountPanel(en ? 'Amount sent' : '转出金额');
+        if (amount == null || amount <= 0 || !current()) return;
+        final date = await chooseDay(
+          entry.day,
+          entry.time,
+          title: en ? 'Transfer time' : '转出时间',
+        );
+        if (date == null || !current()) return;
+        final time = dateAt(date.$1)
+            .add(Duration(minutes: ReceiptMatch.minute(date.$2)));
+        if (date.$1 > 0) {
+          notice(en ? 'Check the date.' : '请核对转出日期');
+          return;
+        }
+        p.edits[id] = value.confirmedOutgoing(time, amount);
+        p.update();
+        return;
+      }
+      if (entry.categoryId.isEmpty) {
+        notice(en ? 'Add a category first.' : '请先添加分类');
+        return;
+      }
+      await edit(
+        suggestion: preview.corrected || scan != null ? entry : null,
+        date: entry.day,
+        source: entry.account,
+        captureTime: entry.time,
+        recognition: preview.corrected ? null : scan?.draft,
+        canCommit: current,
+        onStaged: stage,
+      );
+    }
+
+    final incoming =
+        !preview.corrected && scan?.transfer == true && entry.income;
+    final title = row.outgoing
+        ? (en ? 'Transfer' : '转账')
+        : incoming
+        ? (en ? 'Incoming transfer' : '转入待核对')
+        : entry.title.isNotEmpty
+        ? entry.title
+        : scan == null
+        ? (en ? 'Unreadable image' : '未识别到交易')
+        : en
+        ? 'Add merchant'
+        : '补充商家';
+    final direction = incoming || entry.income && preview.corrected
+        ? '+'
+        : row.outgoing || !preview.corrected && scan?.uncertainFlow == true
+        ? ''
+        : entry.income
+        ? '+'
+        : '−';
+    final date = dateAt(entry.day);
+    final when = [
+      if (preview.corrected || scan?.hasDate == true)
+        if (en)
+          ctx.ticketDate(date)
+        else if (date.year != today.year ||
+            scan?.inferredYear == true && !preview.corrected)
+          stamp(date)
+        else
+          shortDate(date),
+      if (preview.corrected || scan?.hasTime == true) entry.time,
+    ].join(' ');
+    final details = [
+      if (when.isNotEmpty) when,
+      if (!row.outgoing && entry.account.isNotEmpty)
+        book.nameOf(entry.account)
+      else if (row.source.isNotEmpty)
+        ctx.uiLabel(row.platform),
+    ];
+    String? issue() {
+      if (blocked) return en ? 'Order already recorded' : '同一订单已记入';
+      if (row.outgoing) return en ? 'Check settlement first' : '请确认已转出并到账';
+      if (value.possibleDuplicate(book)) {
+        return en ? 'Possible duplicate' : '疑似重复';
+      }
+      if (scan == null || preview.corrected) return null;
+      if (entry.raw <= 0) return en ? 'Check amount' : '核对金额';
+      if (!scan.hasDate || !scan.hasTime) {
+        if (!scan.hasDate && !scan.hasTime) {
+          return en ? 'Missing date and time' : '缺日期和时间';
+        }
+        return !scan.hasDate
+            ? (en ? 'Missing date' : '缺日期')
+            : (en ? 'Missing time' : '缺时间');
+      }
+      if (incoming) return en ? 'Check transfer type' : '请核对是否为收入';
+      if (scan.warning != null) return en ? 'Check details' : scan.warning;
+      if (scan.inferredYear) return en ? 'Check year' : '核对年份';
+      return null;
+    }
+
+    final warning = issue();
+    return KeyedSubtree(
+      key: Key('review-$id'),
+      child: _Section([
+        _PaymentAmountRow(
+          title,
+          entry.raw == 0 ? '—' : '$direction${cash(entry.raw, entry.unit)}',
+          available && !blocked ? correct : null,
+          key: Key('supplement-edit-$id'),
+        ),
+        if (details.isNotEmpty)
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: available && !blocked ? correct : null,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 4,
+                children: [
+                  for (final detail in details)
+                    Text(detail, style: type(15, color: ctx.secondary)),
+                ],
+              ),
+            ),
+          ),
+        if (warning != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text(
+              warning,
+              style: type(
+                16,
+                weight: semibold,
+                color: ctx.dark
+                    ? const Color(0xffffce85)
+                    : const Color(0xff78420b),
+              ),
+            ),
+          ),
+
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+          child: Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 10,
+            runSpacing: 6,
+            children: [
+              _Button(
+                '忽略',
+                available ? () => reviewPayment(row, false) : null,
+                key: Key('ignore-$id'),
+              ),
+              if (!blocked)
+                _Button(
+                  row.outgoing
+                      ? (en ? 'Review outgoing' : '核对转出')
+                      : scan == null && !preview.corrected
+                      ? (en ? 'Enter manually' : '手动补记')
+                      : needsEdit
+                      ? (en ? 'Edit details' : '补全信息')
+                      : (en ? 'Confirm' : '确认记入'),
+                  !available
+                      ? null
+                      : needsEdit
+                      ? correct
+                      : () {
+                          if (value.staged == null) stage(entry);
+                          if (p.edits[id]?.staged != null) {
+                            unawaited(reviewPayment(row, true));
+                          }
+                        },
+                  primary: true,
+                  key: Key('confirm-$id'),
+                ),
+            ],
+          ),
+        ),
+      ]),
+    );
   }
 
   Future<Entry?> _refundPurchase(PaymentReceipt row) {
@@ -236,7 +371,6 @@ extension _PaymentTools on _OverviewState {
     '转出待核对，尚未入账' => 'Review this transfer before posting.',
     '选择原消费，按实际到账账户冲减支出' =>
       'Select the original purchase and the account credited.',
-    '请核对账单日期、商家和金额' => 'Check the date, merchant and amount.',
     '可能是本期扣款' => 'This may be a scheduled charge.',
     '未绑定付款账户' => 'No linked payment account.',
     '请核对支付日期' => 'Check the payment date.',

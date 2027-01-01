@@ -50,6 +50,7 @@ class _ServiceRow extends StatelessWidget {
     this.title,
     this.tap, {
     this.icon,
+    this.leading,
     this.iconKey,
     this.trailing,
     this.detail = '',
@@ -62,7 +63,7 @@ class _ServiceRow extends StatelessWidget {
     super.key,
   });
   final String title, detail, value;
-  final Widget? trailing;
+  final Widget? leading, trailing;
   final IconData? icon;
   final Key? iconKey;
   final VoidCallback? tap, hold;
@@ -143,13 +144,13 @@ class _ServiceRow extends StatelessWidget {
           padding: EdgeInsets.fromLTRB(
             16,
             detail.isEmpty ? 9 : 10,
-            icon == null ? 18 : 16,
+            icon == null && leading == null ? 18 : 16,
             detail.isEmpty ? 9 : 10,
           ),
           child: Row(
             children: [
-              if (icon != null) ...[
-                _SettingsGlyph(icon!, ink, key: iconKey),
+              if (leading != null || icon != null) ...[
+                leading ?? _SettingsGlyph(icon!, ink, key: iconKey),
                 const SizedBox(width: 10),
               ],
               Expanded(child: contents()),
