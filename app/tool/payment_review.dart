@@ -77,6 +77,9 @@ void main() {
           await shot('24-详情核对');
           expect(fixture.ledger.book.records, isEmpty);
           await tapPayment(t, find.text(en ? 'Confirm entry' : '确认记入'));
+          await tapPayment(t, find.text(en ? 'Deposit to' : '收款账户'));
+          await shot('24b-到账账户');
+          await tapPayment(t, find.text('饭卡').last);
           await tapPayment(t, find.text(en ? 'Original purchase' : '原消费'));
           await shot('25-退款原单');
           await tapPayment(

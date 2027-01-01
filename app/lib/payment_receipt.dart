@@ -130,7 +130,7 @@ class PaymentReceipt {
 
   String get accountKey => 'payment.$source.account';
   String account(LedgerBook book) =>
-      once ?? book.options[accountKey] as String? ?? '';
+      once ?? (refund ? '' : book.options[accountKey] as String? ?? '');
   static bool usable(Account? a) =>
       a != null && !a.archived && a.unit == 'CNY' && !a.type.receivableOrDebt;
   bool validAccount(LedgerBook b) =>
@@ -149,6 +149,24 @@ class PaymentReceipt {
       fen == other.fen &&
       (orderId.isEmpty || other.orderId.isEmpty) &&
       _nearTime(other.time.millisecondsSinceEpoch);
+
+  // A late receipt may name a legal entity instead of the storefront and
+  // assume a different default card. A weak collision only blocks automation.
+  bool overlapsDetail(PaymentReceipt other) =>
+      !refund &&
+      !other.refund &&
+      source == other.source &&
+      (orderId.isNotEmpty && orderId == other.orderId ||
+          (orderId.isEmpty || other.orderId.isEmpty) &&
+              fen == other.fen &&
+              time.difference(other.time).abs() <= const Duration(minutes: 3));
+
+  bool _weakDelivery(LedgerBook b, Entry e) {
+    final earlier = _postedOrder(b, e);
+    return earlier != null &&
+        earlier.startsWith('$source:') &&
+        (orderId.isEmpty || earlier == '$source:');
+  }
 
   bool held(LedgerBook b) {
     if ((b.options['payment.review'] as Map?)?[id] == true) return true;
@@ -357,10 +375,19 @@ class PaymentReceipt {
   // order narrows the choice. A name is only a sorting hint for manual review.
   Iterable<Entry> purchases(LedgerBook b) sync* {
     if (!refund) return;
-    bool eligible(Entry e) =>
-        e.day <= day &&
-        b.ordinaryPurchase(e) &&
-        e.raw - b.refunded(e.id) >= fen;
+    bool eligible(Entry e) {
+      if (e.day > day ||
+          !b.ordinaryPurchase(e) ||
+          e.raw - b.refunded(e.id) < fen) {
+        return false;
+      }
+      final earlier = _postedOrder(b, e);
+      return earlier == null ||
+          earlier == '$source:' ||
+          earlier == '$source:$purchaseOrder' ||
+          purchaseOrder.isEmpty && earlier.startsWith('$source:');
+    }
+
     if (purchaseOrder.isNotEmpty) {
       final posted = b.options['payment.posted'] as Map? ?? const {};
       for (final item in posted.entries) {
@@ -387,10 +414,12 @@ class PaymentReceipt {
 
   Entry postRefund(LedgerBook b, Entry purchase, {int? observedFen}) {
     if (!refund ||
+        !_digest.hasMatch(orderId) ||
         outgoing ||
         b.demo ||
         processed(b) ||
         postedOrder(b) ||
+        once == null ||
         !usable(b.card(account(b))) ||
         !purchases(b).contains(purchase)) {
       throw const FormatException('请重新核对原单和到账账户');

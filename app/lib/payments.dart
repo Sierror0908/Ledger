@@ -191,12 +191,7 @@ extension _PaymentActions on _OverviewState {
         if (!row.processed(book) &&
             !state.legacy &&
             !row.detail &&
-            !details.any(
-              (d) =>
-                  d.source == row.source &&
-                  d.orderId.isNotEmpty &&
-                  d.orderId == row.orderId,
-            ) &&
+            !details.any(row.overlapsDetail) &&
             !transferOrders.contains((row.source, row.orderId, row.fen)) &&
             !state.possibleTransfers.contains(row.id) &&
             (row.screen ? state.screenGranted : state.granted) &&
@@ -369,7 +364,7 @@ extension _PaymentActions on _OverviewState {
     try {
       opts['payment.scope'] ??= _Payments.nonce();
       opts['payment.grant'] = _Payments.nonce();
-      if (payments.legacy) {
+      if (payments.legacy || opts['payment.reviewedV2'] != true) {
         for (final method in ['notifications', 'screen', 'pictures', 'auto']) {
           opts['payment.$method'] = false;
         }

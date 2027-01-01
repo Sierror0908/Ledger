@@ -162,6 +162,9 @@ abstract final class PaymentDetail {
     final refundOrder = RegExp(r'^\d{16,36}$').hasMatch(refundNo)
         ? _digest('$source|refund|$refundNo')
         : '';
+    // A purchase can have several partial refunds. A purchase ID or an
+    // image nonce alone cannot distinguish a replay from a new credit.
+    if (refund && refundOrder.isEmpty) return null;
     return PaymentReceipt(
       id,
       source,

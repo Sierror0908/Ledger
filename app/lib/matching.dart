@@ -110,8 +110,13 @@ class ReceiptMatch {
       // A category chosen for an amount-only manual posting isn't evidence
       // of a different merchant, even if the default account disagrees.
       if (!same) {
-        if (!external || gap > 2) continue;
-        if (different && !_unnamed(item) && !_unnamed(row)) continue;
+        final weak = gap <= 3 && payment?._weakDelivery(book, item) == true;
+        if (!weak &&
+            (!external ||
+                gap > 2 ||
+                different && !_unnamed(item) && !_unnamed(row))) {
+          continue;
+        }
       }
       if (different && gap > _near) continue;
       // Prefer a matching merchant and account over the first row in the

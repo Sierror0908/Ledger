@@ -145,10 +145,13 @@ void main() {
     final original = _detail(
       samplePaymentDetail.replaceFirst('18.00', '100.00'),
     )!.post(b);
-    final refund = _detail(
+    final draft = _detail(
       sampleRefundDetail.replaceFirst('4.20', '40.00'),
       key: 'b',
     )!;
+    expect(draft.account(b), isEmpty);
+    expect(() => draft.postRefund(b, original), throwsFormatException);
+    final refund = draft.forAccount('a');
     expect(refund.canPost(b), isFalse);
     expect(refund.category(b), isNull);
     expect(refund.purchases(b), [original]);
@@ -169,7 +172,7 @@ void main() {
           .replaceFirst('4.20', '60.01')
           .replaceFirst('520000248820261224001', '520000248820261224002'),
       key: 'c',
-    )!;
+    )!.forAccount('a');
     expect(() => second.postRefund(b, original), throwsFormatException);
     expect((b.refunded(original.id), b.balance('a')), (4000, 94000));
     second
@@ -179,6 +182,56 @@ void main() {
       (b.refunded(original.id), b.balance('a'), b.budgetStatus().spent),
       (10000, 100000, 0),
     );
+  });
+
+  test('a refund without its own reliable identifier is not a credit and a known different order cannot be picked', () {
+    final b = _book();
+    final original = _detail(samplePaymentDetail)!.post(b);
+    for (final invalid in ['', '52000024O820261224001']) {
+      expect(
+        _detail(
+          sampleRefundDetail.replaceFirst('520000248820261224001', invalid),
+        ),
+        isNull,
+      );
+    }
+    final other = _detail(
+      sampleRefundDetail.replaceFirst(
+        '420000248820261224001',
+        '420000248820261224009',
+      ),
+      key: 'c',
+    )!.forAccount('b');
+    expect(other.purchases(b), isEmpty);
+    expect(() => other.postRefund(b, original), throwsFormatException);
+    final first = _detail(sampleRefundDetail, key: 'e')!.forAccount('b');
+    first.postRefund(b, original);
+    final replay = _detail(sampleRefundDetail, key: 'f')!.forAccount('a');
+    expect(() => replay.postRefund(b, original), throwsFormatException);
+    expect(
+      (b.refunded(original.id), b.balance('a'), b.balance('b')),
+      (420, 98200, 420),
+    );
+  });
+  test('same-source delayed receipt stays manual across changed names and cards without merging either purchase', () {
+    final b = _book();
+    final detail = _detail(samplePaymentDetail)!.forAccount('b');
+    final notice = PaymentReceipt(
+      'b' * 32,
+      'wx',
+      detail.time.add(const Duration(minutes: 2)),
+      '晴天图书有限公司',
+      1800,
+      true,
+      'approved',
+    );
+    expect(notice.canPost(b), isTrue);
+    expect(notice.overlapsDetail(detail), isTrue);
+    detail.post(b);
+    expect(notice.canPost(b), isFalse);
+    expect(notice.processed(b), isFalse);
+    expect(notice.match(b)?.entry.account, 'b');
+    expect((b.balance('a'), b.balance('b')), (100000, -1800));
   });
 
   if (!paymentCaptureEnabled) return;
@@ -257,6 +310,10 @@ void main() {
       expect(f.ledger.book.records, isEmpty);
       await tapPayment(t, find.text('确认记入'));
       final original = f.ledger.book.records.values.single;
+      expect(find.text('请选择到账账户'), findsOneWidget);
+      await tapPayment(t, find.text('收款账户'));
+      await tapPayment(t, find.text('饭卡').last);
+      expect(find.text('请选择到账账户'), findsNothing);
       await tapPayment(t, find.text('原消费'));
       await tapPayment(t, id('refund-purchase-${original.id}'));
       await tapPayment(t, find.text('登记退款'));

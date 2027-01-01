@@ -106,6 +106,7 @@ extension _PaymentTools on _OverviewState {
     p.busy = p.picking = true;
     p.update();
     final drafts = <PaymentReceipt>[];
+    var unreadableRefund = false;
     var skipped = 0;
     try {
       final images = await device.invokeListMethod<String>('pickReceipts');
@@ -116,6 +117,7 @@ extension _PaymentTools on _OverviewState {
         if (draft != null) {
           drafts.add(draft);
         } else {
+          if (text.contains('退款')) unreadableRefund = true;
           skipped++;
         }
       }
@@ -138,7 +140,15 @@ extension _PaymentTools on _OverviewState {
     }
     try {
       if (!active() || p.readFailed) return;
+      if (unreadableRefund) {
+        notice(
+          en
+              ? 'Check the refund ID and date or record the refund on the original purchase.'
+              : '请保留退款单号和到账日期，或在原消费中登记退款',
+        );
+      }
       if (drafts.isEmpty) {
+        if (unreadableRefund) return;
         notice(
           en
               ? 'No settled bill found. Include the signed amount, status and date.'
@@ -150,7 +160,7 @@ extension _PaymentTools on _OverviewState {
         notice(en ? 'These bills have already been reviewed.' : '这些账单已处理');
         return;
       }
-      if (skipped > 0) {
+      if (skipped > 0 && !unreadableRefund) {
         notice(
           en
               ? '$skipped screenshots could not be read.'
