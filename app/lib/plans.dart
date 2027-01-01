@@ -292,7 +292,7 @@ extension _Plans on _OverviewState {
                     mutate(() {
                       book.options['autoFrom'] = stamp(dateAt(result.$1));
                       if (!book.demo) {
-                        book.postDue(start: result.$1, clock: current);
+                        _postRecurring(start: result.$1, clock: current);
                       }
                     });
                     update();

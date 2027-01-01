@@ -156,11 +156,11 @@ final ledgerHelp = Map<String, (String, String)>.unmodifiable({
   'billIcon': ('周期账单', '编辑周期账单，点账单图标，可从缓存、在线搜索或相册选择。'),
   'reminder': (
     SettingPage.reminders.command,
-    '${SettingPage.reminders.path}，打开到期提醒并设时间。已有账单的提醒在各自编辑页调整。',
+    '${SettingPage.reminders.path}，开启「到期提醒」后可设时间、逐笔提醒和自动入账通知。免打扰时段内跳过通知，结束后不补发。已有账单的提前天数在各自编辑页调整。',
   ),
   'missingReminder': (
     SettingPage.reminders.command,
-    '在个人账本打开${SettingPage.reminders.path}，开启「到期提醒」。检查系统通知和后台运行权限，再点「刷新提醒」。仍收不到提醒时，点右上角的 ⓘ 查看排查步骤。',
+    '在个人账本打开${SettingPage.reminders.path}，开启「到期提醒」。确认提醒时间不在免打扰时段内，检查系统通知和后台运行权限，再点「刷新提醒」。仍收不到提醒时，点右上角的 ⓘ 查看排查步骤。',
   ),
 
   // Appearance and device settings
@@ -407,6 +407,7 @@ final _manualIndex = [
       'stopBilling',
       '(取消|关闭|关掉|停止|暂停|退订).{0,10}(自动续费|自动扣款|自动扣费|代扣|订阅|周期账单)|(自动扣款|自动续费|自动扣费|订阅).{0,6}(取消|关闭|停止|暂停|关掉|退订)',
     ),
+    ('reminder', '免打扰|同日合并|逐笔提醒|自动入账通知'),
     (
       'billing',
       '起始日期|开始记账|到期自动|自动(扣|记账).*(订阅|周期)|(订阅|周期|账单|计划).*自动(扣|入账|记账|记一笔)',

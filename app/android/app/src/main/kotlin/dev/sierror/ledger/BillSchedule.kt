@@ -1,12 +1,55 @@
 package dev.sierror.ledger
 
 import java.util.BitSet
+import java.util.zip.InflaterInputStream
 import java.util.Calendar
 import java.util.GregorianCalendar
 import java.util.Locale
 import java.util.TimeZone
 
 internal const val NO_BILL_DAY = Int.MIN_VALUE
+
+/** End is exclusive. Equal endpoints mean all day. The default pair is off. */
+internal data class QuietHours(val start: Int = -1, val end: Int = -1) {
+    fun contains(minute: Int): Boolean {
+        if (start !in 0..1439 || end !in 0..1439) return false
+        return if (start < end) minute in start until end else minute >= start || minute < end
+    }
+
+    fun skip(now: Long, zone: TimeZone, test: Boolean = false): Boolean {
+        if (test || start < 0) return false
+        val clock = Calendar.getInstance(zone).apply { timeInMillis = now }
+        return contains(clock.get(Calendar.HOUR_OF_DAY) * 60 + clock.get(Calendar.MINUTE))
+    }
+}
+
+/**
+ * The default empty set means one daily card. When opted in, select only
+ * today's bit from each compressed plan. An unreadable optional index must
+ * never prevent the ordinary daily reminder.
+ */
+internal fun billRoutes(
+    day: Int, anchor: Int, targets: Set<String>, decode: (String) -> ByteArray
+): List<String> {
+    val bit = day - anchor
+    if (bit !in 0..109572 || targets.isEmpty()) return emptyList()
+    return try {
+        targets.mapNotNull { target ->
+            val (key, lead, packed) = target.split('|', limit = 3)
+            val due = day + lead.toInt()
+            val hit = InflaterInputStream(decode(packed).inputStream()).use {
+                if (it.skip((bit / 8).toLong()) != (bit / 8).toLong()) false
+                else {
+                    val byte = it.read()
+                    byte >= 0 && (byte and (1 shl (bit % 8))) != 0
+                }
+            }
+            if (hit) "bill:$due:$key" else null
+        }.sorted()
+    } catch (_: Exception) {
+        emptyList()
+    }
+}
 
 /** Civil dates only. A small recent set makes a second visit to the same
  * local date harmless, for example when crossing the international date line. */
@@ -23,9 +66,12 @@ internal class BillSchedule(
     private val minute: Int,
     private val anchor: Int,
     bitmap: ByteArray,
-    private val zone: TimeZone = TimeZone.getDefault()
+    private val zone: TimeZone = TimeZone.getDefault(),
+    private val quiet: QuietHours = QuietHours()
 ) {
-    private val days = BitSet.valueOf(bitmap)
+    // A fixed daily time inside quiet hours can never produce a notification.
+    // Do not wake the device or advertise a fictitious next delivery.
+    private val days = if (quiet.contains(minute)) BitSet() else BitSet.valueOf(bitmap)
 
     init {
         require(minute in 0..1439 && anchor in -25567..84005)
@@ -56,11 +102,12 @@ internal class BillSchedule(
         return time.timeInMillis
     }
 
-    fun describe(day: Int): String {
+    fun describe(day: Int, english: Boolean = false): String {
         val clock = String.format(Locale.US, "%02d:%02d", minute / 60, minute % 60)
-        if (day == NO_BILL_DAY) return "暂无待提醒的账单。提醒时间为 $clock。"
+        if (day == NO_BILL_DAY) return if (english) "No reminders scheduled." else "暂无待提醒的账单。"
         val date = civil(day)
         val month = date.get(Calendar.MONTH) + 1
+        if (english) return "Next reminder: $month/${date.get(Calendar.DAY_OF_MONTH)} at $clock."
         return "下次提醒在 $month 月 ${date.get(Calendar.DAY_OF_MONTH)} 日 $clock，轻点查看账单。"
     }
 
@@ -94,7 +141,9 @@ internal class BillSchedule(
             val wasDue = previous.minute == minute && previous.first(today) == today &&
                 (armed != NO_BILL_DAY && armed <= today || missed == today)
             if (today !in recent && wasDue) {
-                if (deliver()) {
+                // Android can batch an unmuted wake into the silent window.
+                // Consume it once so neither resume nor a later grant replays it.
+                if (quiet.skip(now, zone) || deliver()) {
                     recent.add(today)
                     if (missed == today) missed = NO_BILL_DAY
                 } else {

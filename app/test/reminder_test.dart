@@ -296,6 +296,90 @@ void main() {
     },
   );
 
+  test(
+    'individual targets share the aggregate dates and expose no bill data',
+    () {
+      final b = basic();
+      final first = b.add(bill(1, lead: 1, cycle: Repeat.daily));
+      final second = b.add(bill(7, lead: 7, cycle: Repeat.monthly, limit: 8));
+      final grouped = BillReminderDates.collect(b, now: today);
+      final split = BillReminderDates.collect(b, now: today, individual: true);
+      expect(grouped.targets, isEmpty);
+      expect(split.encoded, grouped.encoded);
+      expect(split.targets, hasLength(2));
+      final decoded = <int, List<int>>{};
+      for (final target in split.targets) {
+        final parts = target.split('|');
+        expect(parts, hasLength(3));
+        expect(parts.first, matches(RegExp(r'^[a-f0-9]{32}$')));
+        decoded[int.parse(parts[1])] = zlib.decode(base64Decode(parts.last));
+      }
+      for (final p in [first, second]) {
+        final bytes = decoded[p.reminderLead]!;
+        expect([
+          for (var i = 0; i < bytes.length * 8; i++)
+            if (bytes[i >> 3] & (1 << (i & 7)) != 0) i + p.reminderLead,
+        ], b.occurrences(p, 0, lastDay).map((e) => e.day).toList());
+        expect(bytes.first & 1, 1);
+      }
+      b.confirm(second);
+      final refreshed = BillReminderDates.collect(
+        b,
+        now: today,
+        individual: true,
+      );
+      final changed = refreshed.targets.singleWhere(
+        (s) => s.split('|')[1] == '7',
+      );
+      expect(zlib.decode(base64Decode(changed.split('|').last)).first & 1, 0);
+      expect(refreshed.encoded, grouped.encoded);
+      b.demo = true;
+      expect(
+        BillReminderDates.collect(b, now: today, individual: true).targets,
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'an automatic backup fault does not repost after a real disk restart',
+    () async {
+      final folder = await Directory.systemTemp.createTemp(
+        'ledger-bill-reminder-',
+      );
+      addTearDown(() => folder.delete(recursive: true));
+      final lib = Library(folder, clock: () => sampleDay);
+      await lib.open(now: sampleDay, target: false);
+      lib.preferences.addAll({
+        'backup': true,
+        'bill.enabled': true,
+        'bill.posted': true,
+      });
+      final b = lib.book..accounts.add(Account('a', 'A', 20000));
+      b.options['postDue'] = true;
+      final plan = b.add(bill(-1).copy(auto: true));
+      final blocked = await Directory(
+        '${folder.path}/auto-${stamp(sampleDay)}.next.json',
+      ).create();
+      final batch = <Entry>[];
+      expect(b.postDue(start: -1, clock: sampleDay, onPost: batch.add), 1);
+      expect(await lib.save(), isFalse);
+      expect(lib.failedStage, WriteStage.backup);
+      expect(batch.single.occurrence, plan.occurrenceKey);
+      await blocked.delete();
+      final cold = Library(folder, clock: () => sampleDay);
+      await cold.open(now: sampleDay);
+      expect(cold.preferences['bill.posted'], isTrue);
+      expect(
+        cold.book.postDue(start: -1, clock: sampleDay, onPost: batch.add),
+        0,
+      );
+      expect(cold.book.records.values.single.id, batch.single.id);
+      expect(cold.book.balance('a'), 19201);
+      expect(await cold.save(), isTrue);
+    },
+  );
+
   test('travel projection covers westbound date changes and leap cutoffs', () {
     final date = DateTime(2028, 3, 1);
     setBookDay(date);
@@ -332,6 +416,175 @@ void main() {
       await t.pumpAndSettle();
     }
     await tap(t, Key(id));
+  }
+
+  Future<void> mount(WidgetTester t, _ReminderLibrary lib) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(360, 740);
+    await t.pumpWidget(Ledger(library: lib, key: UniqueKey()));
+    await t.pumpAndSettle();
+  }
+
+  testWidgets(
+    'quiet hours and grouping are opt-in, refresh reads without rescheduling',
+    (t) async {
+      setBookDay(DateTime.now());
+      final lib = _ReminderLibrary();
+      lib.preferences.addAll({'bill.enabled': true, 'bill.minute': 1320});
+      lib.personal.add(bill(1));
+      lib.personal.add(bill(2, lead: 1));
+      final calls = <Map<dynamic, dynamic>>[];
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(device, (call) async {
+        if (call.method != 'reminders') return null;
+        calls.add(call.arguments as Map<dynamic, dynamic>);
+        return {
+          'granted': true,
+          'sent': true,
+          'next': BillReminderDates.ordinal(dateAt(1)),
+        };
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(device, null);
+        t.view.reset();
+      });
+      await mount(t, lib);
+      final synced = calls.where((c) => c['operation'] == 'sync');
+      expect(
+        synced.last.keys,
+        unorderedEquals(['operation', 'enabled', 'minute', 'anchor', 'days']),
+      );
+      await openReminders(t);
+      expect(calls.last['operation'], 'status');
+      expect(find.text('同日合并'), findsOneWidget);
+      await hit(t, 'reminder-group');
+      await hit(t, 'reminder-group-true');
+      expect(synced.last['targets'], hasLength(2));
+      expect(find.text('逐笔提醒'), findsOneWidget);
+      await hit(t, 'reminder-quiet');
+      expect(synced.last['start'], 1320);
+      expect(synced.last['end'], 420);
+      expect(find.text('免打扰期间跳过'), findsOneWidget);
+      await hit(t, 'reminder-start');
+      expect(find.text('免打扰开始'), findsOneWidget);
+      await hit(t, 'date-shortcut-0');
+      await hit(t, 'date-confirm');
+      await hit(t, 'reminder-end');
+      expect(find.text('免打扰结束'), findsOneWidget);
+      await hit(t, 'date-shortcut-0');
+      await hit(t, 'date-confirm');
+      expect(find.text('全天免打扰'), findsOneWidget);
+      expect(find.text('已暂停'), findsOneWidget);
+      expect(synced.last['start'], 0);
+      expect(synced.last['end'], 0);
+      await hit(t, 'reminder-test');
+      expect(calls.where((c) => c['operation'] == 'test'), hasLength(1));
+      await hit(t, 'reminder-master');
+      expect(synced.last['enabled'], isFalse);
+      expect(synced.last.containsKey('targets'), isFalse);
+      expect(find.byKey(const Key('reminder-group')), findsNothing);
+      expect(find.byKey(const Key('reminder-quiet')), findsNothing);
+      expect(find.byKey(const Key('reminder-posted')), findsNothing);
+      expect(lib.personal.records, isEmpty);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'an individual notification revalidates its plan and falls back after deletion',
+    (t) async {
+      setBookDay(DateTime.now());
+      final lib = _ReminderLibrary();
+      lib.preferences.addAll({'bill.enabled': true, 'bill.individual': true});
+      final plan = lib.personal.add(bill(3, lead: 1));
+      final projection = BillReminderDates.collect(
+        lib.personal,
+        now: today,
+        individual: true,
+      );
+      final route =
+          'notice:bill:${BillReminderDates.ordinal(dateAt(3))}:${projection.targets.single.split('|').first}';
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        device,
+        (call) async => call.method == 'consumeRoute' ? route : null,
+      );
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(device, null);
+        t.view.reset();
+      });
+      await mount(t, lib);
+      expect(find.byKey(const Key('bill-edit')), findsOneWidget);
+      expect(lib.personal.records, isEmpty);
+      lib.personal.remove(plan);
+      await mount(t, lib);
+      expect(find.byKey(const Key('bill-edit')), findsNothing);
+      expect(find.byKey(const Key('bill-reminders')), findsOneWidget);
+      expect(lib.personal.records, isEmpty);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  for (final failure in <WriteStage?>[null, ...WriteStage.values]) {
+    testWidgets(
+      'automatic posting reports only its save stage and never retries ($failure)',
+      (t) async {
+        setBookDay(DateTime.now());
+        final lib = _ReminderLibrary()
+          ..failedStage = failure
+          ..saveOk = failure == null;
+        lib.preferences.addAll({
+          'bill.enabled': true,
+          'bill.posted': true,
+          'hidden': true,
+        });
+        lib.personal.options.addAll({
+          'postDue': true,
+          'autoFrom': stamp(dateAt(-1)),
+        });
+        lib.personal.add(bill(-1).copy(auto: true));
+        final results = <Map<dynamic, dynamic>>[];
+        final messenger = t.binding.defaultBinaryMessenger;
+        String? route;
+        messenger.setMockMethodCallHandler(device, (call) async {
+          if (call.method == 'consumeRoute') return route;
+          if (call.method != 'reminders') return null;
+          final args = call.arguments as Map<dynamic, dynamic>;
+          if (args['operation'] == 'posted') results.add(args);
+          return {'granted': true, 'sent': false};
+        });
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(device, null);
+          t.view.reset();
+        });
+        await mount(t, lib);
+        expect(
+          results.single.keys,
+          unorderedEquals(['operation', 'stage', 'route']),
+        );
+        expect(results.single['stage'], failure?.name ?? 'success');
+        final target = results.single['route'] as String;
+        switch (failure) {
+          case WriteStage.book:
+            expect(target, 'plans');
+          case WriteStage.backup:
+            expect(target, 'backup');
+          default:
+            expect(target, matches(RegExp(r'^posted:-?\d+:[a-f0-9]{32}$')));
+        }
+        route = 'notice:$target';
+        await mount(t, lib);
+        if (failure == WriteStage.backup) {
+          expect(find.byKey(const Key('backup-local')), findsOneWidget);
+        } else if (failure == null || failure == WriteStage.settings) {
+          expect(find.text('撤销本期'), findsWidgets);
+        }
+        expect(results, hasLength(1));
+        expect(lib.personal.records, hasLength(1));
+        expect(lib.personal.balance('a'), 19201);
+        await t.pumpWidget(const SizedBox());
+      },
+    );
   }
 
   testWidgets(
@@ -452,7 +705,7 @@ void main() {
       messenger.setMockMethodCallHandler(device, (call) async {
         if (call.method != 'reminders') return null;
         final op = call.arguments['operation'] as String;
-        if (op != 'sync') actions.add(op);
+        if (op != 'sync' && op != 'status') actions.add(op);
         return state;
       });
       addTearDown(() => messenger.setMockMethodCallHandler(device, null));

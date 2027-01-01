@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data' show Uint32List;
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:markdown/markdown.dart' as md;
 
 import 'dart:math' as math;

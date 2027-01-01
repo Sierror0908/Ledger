@@ -27,7 +27,10 @@ enum SettingPage {
   cleanup('语音与图片', '语音和图片 图片与语音 图片和语音 快速整理 在线整理 端侧模型 本地模型 Qwen3'),
   speech('语音整理', '语音识别包 语音包 魔搭 录音 听写 语音记账 转写后整理 本机转写 Speech pack Voice'),
   receipt('图片整理', '图片识别设置 截图整理 照片整理 票据整理 OCR Receipt cleanup Images'),
-  reminders('账单提醒', '通知 权限 系统通知 后台运行 默认提前时间 发送测试通知 到期提醒 Notifications'),
+  reminders(
+    '账单提醒',
+    '通知 权限 系统通知 后台运行 默认提前时间 发送测试通知 到期提醒 免打扰 逐笔提醒 同日合并 自动入账通知 Notifications Quiet hours',
+  ),
   rates(
     '汇率',
     '币种与汇率 汇率 币种 外币 折合 本位币 手动报价 报价来源 数字资产 CoinGecko 密钥 ExchangeRate-API 立即更新报价 手动更新 汇率来源 Rate sources Refresh now Crypto',

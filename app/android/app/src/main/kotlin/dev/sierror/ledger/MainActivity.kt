@@ -135,6 +135,7 @@ class MainActivity : FlutterActivity() {
         "dev.sierror.ledger.REPORT" -> "report"
         "dev.sierror.ledger.BUDGET" -> "budget"
         "dev.sierror.ledger.PLANS" -> "plans"
+        BillAlarms.NOTICE_ACTION -> BillAlarms.route(this, data)
         else -> null
     }
     override fun onNewIntent(intent: Intent) {

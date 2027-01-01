@@ -14,6 +14,16 @@ import 'package:material_ui/material_ui.dart';
 import 'overview_test.dart' show boot;
 
 void main() {
+  test(
+    'bill alerts route to reminder settings independently of payment access',
+    () {
+      for (final label in ['免打扰', '同日合并', '逐笔提醒', '自动入账通知']) {
+        expect(searchLedgerHelp(label), 'reminder');
+        expect(localGuide('怎么开启$label？'), 'reminder');
+      }
+    },
+  );
+
   test('every search command is documented, with navigation only', () {
     // Commands are declared by a private UI extension. Catch renamed targets
     // and new commands without publishing that extension or opening each one.
