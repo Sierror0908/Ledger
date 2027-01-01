@@ -21,7 +21,7 @@ class PaymentListener : NotificationListenerService() {
     }
 
     // Android may keep notification access granted while the listener is
-    // detached. Report transitions only and let the system manage binding.
+    // detached. A rebind request never changes the user's grant.
     private fun connectionChanged(value: Boolean) {
         if (connected == value) return
         connected = value
@@ -36,6 +36,7 @@ class PaymentListener : NotificationListenerService() {
     override fun onListenerDisconnected() {
         connectionChanged(false)
         super.onListenerDisconnected()
+        PaymentBuffer.reconnect(this)
     }
 
     override fun onDestroy() {
@@ -54,18 +55,23 @@ class PaymentListener : NotificationListenerService() {
             // Do not inspect conversation bodies, even with a matching title.
             val message = n.category == Notification.CATEGORY_MESSAGE ||
                 n.extras.containsKey(Notification.EXTRA_MESSAGES) ||
-                (Build.VERSION.SDK_INT >= 26 && n.shortcutId != null)
+                n.extras.containsKey(Notification.EXTRA_CONVERSATION_TITLE) ||
+                n.extras.getString(Notification.EXTRA_TEMPLATE)?.endsWith("MessagingStyle") == true ||
+                (Build.VERSION.SDK_INT >= 26 && (n.shortcutId != null ||
+                    n.extras.containsKey(Notification.EXTRA_HISTORIC_MESSAGES))) ||
+                (Build.VERSION.SDK_INT >= 28 && (n.extras.containsKey(Notification.EXTRA_IS_GROUP_CONVERSATION) ||
+                    n.extras.containsKey(Notification.EXTRA_MESSAGING_PERSON)))
             if (message) return
             val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
             if (!PaymentParser.receiptTitle(pkg, title)) return
-            val body = (n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
-                ?: n.extras.getCharSequence(Notification.EXTRA_TEXT))?.toString() ?: return
+            val body = (n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.takeUnless { it.isBlank() }
+                ?: n.extras.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty()
             if (sbn.postTime <= 0 || sbn.postTime > System.currentTimeMillis()+60_000L) return
             when (val result = PaymentParser.event(pkg, title, body, message)) {
                 is PaymentResult -> PaymentBuffer.offer(this,PaymentParser.id(sbn.key,sbn.postTime,result.row),
                     sbn.postTime,result.row,orderId=result.orderId)
                 WaitingForCollection -> PaymentBuffer.waiting(this)
-                null -> Unit
+                null -> PaymentBuffer.report(this, "unverifiedNotification")
             }
         }
     }
@@ -74,13 +80,14 @@ class PaymentListener : NotificationListenerService() {
 /** Private, bounded receipt queue. No raw notifications, payer IDs or chat content. */
 internal object PaymentBuffer {
     var changed: (() -> Unit)? = null
-    // One process-local outcome only. No amount, merchant, order, package,
-    // rejected notification text or page hierarchy in diagnostics.
-    private var recent = ""
-    private var recentAt = 0L
-    fun report(code: String) {
-        recent = code
-        recentAt = System.currentTimeMillis()
+    // Survive process death with one coarse local status, never a trace.
+    // No amount, merchant, order, package, class name or text.
+    fun report(c: Context, code: String) {
+        val p = prefs(c)
+        val minute = System.currentTimeMillis() / 60_000L * 60_000L
+        if (p.getLong("recentAt",0L) != minute || p.getString("recent","") != code) {
+            p.edit().putString("recent",code).putLong("recentAt",minute).apply()
+        }
         changed?.invoke()
     }
     private var lastToast = 0L
@@ -96,11 +103,11 @@ internal object PaymentBuffer {
     }
     fun waiting(c: Context) {
         val p = prefs(c)
-        val now = System.currentTimeMillis()
-        if (now - p.getLong("waiting",0L) in 0L..15_000L) return
+        val now = System.currentTimeMillis() / 60_000L * 60_000L
+        if (p.getLong("waiting",0L) == now) return
         p.edit().putLong("waiting",now).apply()
         feedback(c,"转账待对方收款，暂未入账","Awaiting collection. Nothing posted.")
-        report("waiting")
+        report(c, "waiting")
     }
     private fun prefs(c: Context) = c.getSharedPreferences("payment-buffer",Context.MODE_PRIVATE)
     private fun selected(c: Context, pkg: String) = when(pkg) {
@@ -120,6 +127,18 @@ internal object PaymentBuffer {
     }
     fun pictures(c: Context) = prefs(c).getBoolean("pictures",false)
     private fun component(c: Context) = ComponentName(c,PaymentListener::class.java)
+    private var lastRequest = -60_000L
+    fun reconnect(c: Context) {
+        if (Build.VERSION.SDK_INT < 24 || PaymentListener.connected ||
+            !(enabled(c, PaymentParser.WX) || enabled(c, PaymentParser.ALI))) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastRequest < 60_000L) return
+        runCatching {
+            if (!granted(c)) return
+            lastRequest = now
+            NotificationListenerService.requestRebind(component(c))
+        }
+    }
     private fun granted(c: Context): Boolean {
         if (Build.VERSION.SDK_INT >= 27)
             return c.getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(component(c))
@@ -139,7 +158,7 @@ internal object PaymentBuffer {
         require(scope.matches(Regex("[0-9a-f]{32}")))
         val edit=p.edit()
         if(p.getString("scope","")!=scope) edit.clear()
-        recent = ""
+        edit.remove("recent").remove("recentAt").remove("waiting")
         edit.putBoolean("reviewedV2", args["reviewedV2"] == true)
         edit.putString("scope",scope).putBoolean("wx",args["wx"]==true)
             .putBoolean("notifications",args["notifications"] == true)
@@ -147,13 +166,13 @@ internal object PaymentBuffer {
             .putBoolean("pictures",args["screen"] == true && args["pictures"] == true)
             .putBoolean("ali",args["ali"]==true).putString("grant",args["grant"] as String).apply()
         PaymentResultService.configurationChanged?.invoke()
+        reconnect(c)
     }
     private fun queue(c: Context) = JSONArray(prefs(c).getString("rows","[]") ?: "[]")
     fun detach(c: Context) {
         // A personal ledger replacement does not transfer collection grants
         // or unreviewed records from the previous ledger.
         prefs(c).edit().clear().apply()
-        recent = ""
         PaymentResultService.configurationChanged?.invoke()
     }
     fun offer(c: Context,id: String, posted: Long, row: ParsedPayment,
@@ -182,20 +201,29 @@ internal object PaymentBuffer {
         editor.apply()
         if (row.outgoing) feedback(c,"已识别转出，请回 Ledger 核对","Transfer detected. Review in Ledger.")
         else feedback(c,"Ledger 已收到付款结果","Ledger received a payment result.")
-        report(if (row.outgoing) "transfer" else if (screen) "result" else "notification")
+        report(c, if (row.outgoing) "transfer" else if (screen) "result" else "notification")
     }
     fun read(c: Context, scope: String): Map<String,Any> {
         val p=prefs(c)
         val same=scope.isNotEmpty() && scope==p.getString("scope","")
-        return mapOf("granted" to granted(c), "configured" to same,
+        val access = granted(c)
+        if (same && access && !PaymentListener.connected) reconnect(c)
+        val recentAt = p.getLong("recentAt",0L)
+        val now = System.currentTimeMillis()
+        val fresh = same && recentAt > 0 && now - recentAt in 0L until 3_600_000L
+        val waiting = same && now - p.getLong("waiting",0L) in 0L until 3_600_000L
+        if (same && recentAt > 0 && !fresh) p.edit().remove("recent").remove("recentAt").apply()
+        if (same && !waiting && p.contains("waiting")) p.edit().remove("waiting").apply()
+        return mapOf("granted" to access, "configured" to same,
             "legacy" to (same && !approved(c)),
-            "recent" to (if (same) recent else ""),
-            "recentAt" to (if (same) recentAt else 0L),
+            "recent" to (if (fresh) p.getString("recent","").orEmpty() else ""),
+            "recentAt" to (if (fresh) recentAt else 0L),
             "notificationConnected" to PaymentListener.connected,
             "screenGranted" to PaymentResultService.connected,
+            "screenEnabled" to PaymentResultService.enabled(c),
             "canReadPictures" to (Build.VERSION.SDK_INT >= 34),
             "grant" to (if (same) p.getString("grant","").orEmpty() else ""),
-            "waiting" to (same && System.currentTimeMillis() - p.getLong("waiting",0L) in 0L..3_600_000L),
+            "waiting" to waiting,
             "full" to (same && p.getBoolean("full",false)),
             "rows" to (if(same) p.getString("rows","[]").orEmpty() else "[]"))
     }

@@ -41,6 +41,10 @@ class MainActivity : FlutterActivity() {
         SpeechPack(applicationContext) { value -> channel.invokeMethod("speechInstallProgress", value) }
     }
     private var sharedReceipt: ReceiptSources? = null
+    private class ReceiptSelection(
+        val sources: ReceiptSources, val reply: MethodChannel.Result, val batch: Boolean
+    )
+    private var selectedReceipt: ReceiptSelection? = null
     private val receiptWorker = Executors.newSingleThreadExecutor()
     private var receiptJob: AtomicBoolean? = null
     private val maxBytes = 64 * 1024 * 1024
@@ -60,6 +64,8 @@ class MainActivity : FlutterActivity() {
     private var hideRecents = false
     private val gate by lazy { AppGate(this) {
         resumeSpeechImport()
+        resumeReceiptImport()
+        if (BuildConfig.PAYMENT_CAPTURE && ::channel.isInitialized) channel.invokeMethod("paymentAvailable", null)
         if (pendingRoute != null && ::channel.isInitialized) channel.invokeMethod("routeAvailable", null)
     } }
     override fun onCreate(state: android.os.Bundle?) {
@@ -71,6 +77,7 @@ class MainActivity : FlutterActivity() {
         foreground = true
         gate.resume()
         resumeSpeechImport()
+        resumeReceiptImport()
     }
 
     private fun installSpeech(mode: Any?, reply: MethodChannel.Result) {
@@ -175,7 +182,7 @@ class MainActivity : FlutterActivity() {
         ledgerLink = LedgerLink(this, MethodChannel(engine.dartExecutor.binaryMessenger, "dev.sierror.ledger/link")) { !gate.locked }
         channel = MethodChannel(engine.dartExecutor.binaryMessenger, "dev.sierror.ledger/device")
         if (BuildConfig.PAYMENT_CAPTURE) {
-            PaymentBuffer.changed = { channel.invokeMethod("paymentAvailable", null) }
+            PaymentBuffer.changed = { if (!gate.locked) channel.invokeMethod("paymentAvailable", null) }
         }
         channel.setMethodCallHandler { call, reply ->
             if (!BuildConfig.PAYMENT_CAPTURE && call.method.startsWith("payment")) {
@@ -233,7 +240,7 @@ class MainActivity : FlutterActivity() {
                     PaymentBuffer.detach(this)
                     reply.success(null)
                 }
-                "paymentRead" -> reply.success(PaymentBuffer.read(this,call.arguments as String))
+                "paymentRead" -> reply.success(if (gate.locked) null else PaymentBuffer.read(this,call.arguments as String))
                 "paymentConfig" -> {
                     PaymentBuffer.configure(this,call.arguments as Map<*,*>)
                     reply.success(null)
@@ -286,11 +293,14 @@ class MainActivity : FlutterActivity() {
                     readReceipts(sources, reply, batch = call.method == "readReceipts")
                 }
                 "cancelReceipts" -> {
+                    val selection = selectedReceipt
+                    selectedReceipt = null
+                    selection?.reply?.success(null)
                     receiptJob?.set(true)
                     reply.success(null)
                 }
                 "pickReceipt", "pickReceipts", "pickEmblem", "pickCardImage" -> {
-                    if (pending != null || speechPicker != null) {
+                    if (pending != null || speechPicker != null || selectedReceipt != null) {
                         reply.error("busy", "正在选择文件", null)
                         return@setMethodCallHandler
                     }
@@ -397,6 +407,15 @@ class MainActivity : FlutterActivity() {
             }
         }
     }
+    // onActivityResult may precede onResume and app authentication. Keep
+    // temporary URI grants in memory only and do not run OCR until released.
+    private fun resumeReceiptImport() {
+        val selection = selectedReceipt ?: return
+        if (!foreground || gate.locked || isDestroyed) return
+        selectedReceipt = null
+        readReceipts(selection.sources, selection.reply, selection.batch)
+    }
+
     private fun readReceipts(sources: ReceiptSources?, reply: MethodChannel.Result, batch: Boolean) {
         if (sources == null) {
             reply.success(null)
@@ -459,7 +478,12 @@ class MainActivity : FlutterActivity() {
         if (requestCode == pickReceipt || requestCode == pickReceipts) {
             val sources = if (resultCode != Activity.RESULT_OK || data == null) null
                 else runCatching { ReceiptSources.picked(data) }.getOrNull()
-            readReceipts(sources, reply, batch = requestCode == pickReceipts)
+            if (sources == null) {
+                reply.success(null)
+                return
+            }
+            selectedReceipt = ReceiptSelection(sources, reply, requestCode == pickReceipts)
+            resumeReceiptImport()
             return
         }
         val uri = data?.data
@@ -544,6 +568,7 @@ class MainActivity : FlutterActivity() {
         pending = null
         exportData = null
         sharedReceipt = null
+        selectedReceipt = null
         receiptJob?.set(true)
         receiptWorker.shutdown()
         fileWorker.shutdown()
