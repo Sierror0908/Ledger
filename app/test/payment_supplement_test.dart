@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ledger/book.dart';
+import 'package:ledger/main.dart' show device;
 import 'package:ledger/payment_detail.dart';
 import 'package:ledger/services.dart' show paymentCaptureEnabled;
+import 'package:material_ui/material_ui.dart' show AppLifecycleState;
 
 import 'payment_harness.dart';
 import 'studio_harness.dart' show id;
@@ -217,6 +220,13 @@ void main() {
     expect((posted.note, posted.excludeBudget), ('便签本', true));
     expect(notice.canPost(b), isFalse);
     expect(notice.match(b)?.entry, posted);
+    final later = read('晴天书店\n¥17.20').single
+        .reviewedImage(entry.copy(time: '19:24'));
+    expect(later.match(b)?.entry, posted);
+    expect(later.processed(b), isFalse);
+    final yesterday = read('晴天书店\n¥17.20').single
+        .reviewedImage(entry.copy(day: -1));
+    expect(yesterday.match(b), isNull);
     expect(() => reviewed.post(b), throwsFormatException);
     expect(
       (b.balance('a'), b.balance('b'), b.budgetStatus().spent),
@@ -225,6 +235,101 @@ void main() {
   });
 
   if (!paymentCaptureEnabled) return;
+
+  testWidgets(
+    'masked merchants may use a known channel after individual confirmation only',
+    (t) async {
+      final f = PaymentFixture()..screen = true;
+      f.images.add(
+        '微信支付\n6月14日 10:14\n微信支付凭证\n付款金额\n¥19.60\n查看账单详情\n6月25日 15:16\n微信支付凭证\n付款金额\n¥6.00\n查看账单详情',
+      );
+      await _open(t, f);
+      expect(find.text('微信支付'), findsNWidgets(2));
+      expect(find.text('确认记入'), findsNWidgets(2));
+      expect(f.ledger.book.records, isEmpty);
+      await tapPayment(t, find.text('确认记入').first);
+      final item = f.ledger.book.records.values.single;
+      expect(
+        (item.title, item.raw, item.time, item.account),
+        ('微信支付', 1960, '10:14', ''),
+      );
+      expect(f.ledger.book.merchants, isEmpty);
+      await tapPayment(t, find.text('忽略'));
+      expect(f.ledger.saved, 1);
+      expect(f.ledger.book.balance('c'), 9000);
+      expect(find.text('已全部处理'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'picker results wait for the native unlock response and never trigger cleanup',
+    (t) async {
+      final f = PaymentFixture();
+      await _open(t, f);
+      final released = Completer<List<String>>();
+      final calls = <String>[];
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(device, (
+        call,
+      ) async {
+        calls.add(call.method);
+        if (call.method == 'pickReceipts') return released.future;
+        if (call.method == 'paymentRead') return {'rows': '[]'};
+        return null;
+      });
+      await t.tap(id('payment-details'));
+      await t.pump();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpAndSettle();
+      expect(find.text('京东商城'), findsNothing);
+      expect(f.ledger.book.records, isEmpty);
+      released.complete([_jd]);
+      await t.pumpAndSettle();
+      expect(find.text('京东商城'), findsOneWidget);
+      expect(f.ledger.book.records, isEmpty);
+      expect(calls.where((s) => s == 'pickReceipts'), hasLength(1));
+      expect(calls, isNot(contains('semanticReceipt')));
+    },
+  );
+
+  testWidgets('a failed queue refresh leaves the screenshot review available', (
+    t,
+  ) async {
+    final f = PaymentFixture()..failRead = true;
+    f.images.add(_jd);
+    await _open(t, f);
+    expect(find.text('京东商城'), findsOneWidget);
+    await tapPayment(t, find.text('补全信息'));
+    await tapPayment(t, id('key-完成'));
+    f.failRead = false;
+    await tapPayment(t, find.text('确认记入'));
+    expect(f.ledger.saved, 1);
+    expect(f.ledger.book.records.values.single.raw, 1090);
+    expect(find.text('已全部处理'), findsOneWidget);
+  });
+
+  testWidgets(
+    'correct one amount, verify the printed month/day, and post two rows without leaving review',
+    (t) async {
+      final f = PaymentFixture();
+      f.images.add('支付宝账单\n云朵食堂 -18.90\n12-24 08:55\n春日文具 -8.50\n12-23 07:50');
+      await _open(t, f);
+      expect(find.text('核对年份'), findsNWidgets(2));
+      await tapPayment(t, find.text('云朵食堂'));
+      await tapPayment(t, id('key-9'));
+      await tapPayment(t, id('key-完成'));
+      expect(f.ledger.book.records, isEmpty);
+      await tapPayment(t, find.text('确认记入').first);
+      expect(f.ledger.saved, 1);
+      await tapPayment(t, find.text('确认记入'));
+      expect(f.ledger.saved, 2);
+      expect(f.ledger.book.records.values.map((r) => (r.raw, r.day, r.time)), [
+        (900, -5, '08:55'),
+        (850, -6, '07:50'),
+      ]);
+      expect(find.text('已全部处理'), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'picker cancellation leaves settings alone and opens no empty editor',

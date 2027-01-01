@@ -96,22 +96,27 @@ extension _PaymentTools on _OverviewState {
     final value = p.selected(row);
     final id = row.id, en = ctx.english;
     final scan = row.scan;
-    final entry = value.staged ?? _ScanRow.seed(book, scan?.draft);
-    final preview = _ScanRow(0, scan, entry)..corrected = value.staged != null;
+    final seed = value.staged ?? _ScanRow.seed(book, scan?.draft);
+    final corrected = value.staged != null;
     final blocked = value.postedOrder(book) || row.processed(book);
     final available = !p.busy && !diskIssue;
     // A statement usually prints only month/day. Show the proposed year in
     // the row so it can be accepted here or changed in the regular editor.
-    final yearOnly =
+    final complete =
         scan != null &&
-        scan.inferredYear &&
         scan.hasDate &&
         scan.hasTime &&
-        entry.raw > 0 &&
-        entry.title.isNotEmpty &&
+        seed.raw > 0 &&
+        !scan.transfer &&
         !scan.uncertainFlow &&
         scan.warning == null;
-    final needsEdit = preview.needsReview && !yearOnly || row.outgoing;
+    // A redacted merchant can use its known channel as a neutral title.
+    // Do not learn a merchant rule or bind the channel's card from this.
+    final entry = complete && seed.title.isEmpty && row.source.isNotEmpty
+        ? seed.copy(title: row.platform)
+        : seed;
+    final needsEdit =
+        row.outgoing || !corrected && (!complete || entry.title.isEmpty);
     final epoch = privacyEpoch.value;
     bool current() =>
         mounted &&
@@ -161,18 +166,17 @@ extension _PaymentTools on _OverviewState {
         return;
       }
       await edit(
-        suggestion: preview.corrected || scan != null ? entry : null,
+        suggestion: corrected || scan != null ? entry : null,
         date: entry.day,
         source: entry.account,
         captureTime: entry.time,
-        recognition: preview.corrected ? null : scan?.draft,
+        recognition: corrected ? null : scan?.draft,
         canCommit: current,
         onStaged: stage,
       );
     }
 
-    final incoming =
-        !preview.corrected && scan?.transfer == true && entry.income;
+    final incoming = !corrected && scan?.transfer == true && entry.income;
     final title = row.outgoing
         ? (en ? 'Transfer' : '转账')
         : incoming
@@ -184,30 +188,29 @@ extension _PaymentTools on _OverviewState {
         : en
         ? 'Add merchant'
         : '补充商家';
-    final direction = incoming || entry.income && preview.corrected
-        ? '+'
-        : row.outgoing || !preview.corrected && scan?.uncertainFlow == true
+    final direction =
+        row.outgoing || !corrected && !incoming && scan?.uncertainFlow == true
         ? ''
         : entry.income
         ? '+'
         : '−';
     final date = dateAt(entry.day);
     final when = [
-      if (preview.corrected || scan?.hasDate == true)
+      if (corrected || scan?.hasDate == true)
         if (en)
           ctx.ticketDate(date)
         else if (date.year != today.year ||
-            scan?.inferredYear == true && !preview.corrected)
+            scan?.inferredYear == true && !corrected)
           stamp(date)
         else
           shortDate(date),
-      if (preview.corrected || scan?.hasTime == true) entry.time,
+      if (corrected || scan?.hasTime == true) entry.time,
     ].join(' ');
     final details = [
       if (when.isNotEmpty) when,
       if (!row.outgoing && entry.account.isNotEmpty)
         book.nameOf(entry.account)
-      else if (row.source.isNotEmpty)
+      else if (row.source.isNotEmpty && title != row.platform)
         ctx.uiLabel(row.platform),
     ];
     String? issue() {
@@ -216,7 +219,7 @@ extension _PaymentTools on _OverviewState {
       if (value.possibleDuplicate(book)) {
         return en ? 'Possible duplicate' : '疑似重复';
       }
-      if (scan == null || preview.corrected) return null;
+      if (scan == null || corrected) return null;
       if (entry.raw <= 0) return en ? 'Check amount' : '核对金额';
       if (!scan.hasDate || !scan.hasTime) {
         if (!scan.hasDate && !scan.hasTime) {
@@ -272,7 +275,6 @@ extension _PaymentTools on _OverviewState {
               ),
             ),
           ),
-
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
           child: Wrap(
@@ -289,7 +291,7 @@ extension _PaymentTools on _OverviewState {
                 _Button(
                   row.outgoing
                       ? (en ? 'Review outgoing' : '核对转出')
-                      : scan == null && !preview.corrected
+                      : scan == null && !corrected
                       ? (en ? 'Enter manually' : '手动补记')
                       : needsEdit
                       ? (en ? 'Edit details' : '补全信息')

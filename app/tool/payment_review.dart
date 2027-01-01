@@ -222,7 +222,7 @@ void main() {
       await shot('30-不支持的结果页');
       await tapPayment(t, id('payment-recent'));
       await shot('31-回执说明');
-      await t.binding.handlePopRoute();
+      await t.state<NavigatorState>(find.byType(Navigator).last).maybePop();
       await t.pumpAndSettle();
       fixture.recent = 'transfer';
       fixture.queue.add({...fixture.row('a'), 'outgoing': true});

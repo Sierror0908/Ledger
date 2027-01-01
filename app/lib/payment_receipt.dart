@@ -190,8 +190,25 @@ class PaymentReceipt {
         account: account(b),
         flow: refund || scan?.draft.income == true ? Flow.income : Flow.expense,
       );
-  ReceiptMatch? match(LedgerBook b) =>
-      ReceiptMatch.find(b, candidate(b), cautious: true, payment: this);
+  ReceiptMatch? match(LedgerBook b) {
+    final row = candidate(b);
+    final found = ReceiptMatch.find(b, row, cautious: true, payment: this);
+    // Reopening a cropped screenshot later seeds a new clock in the editor.
+    // With no printed clock, use a same-day hint, never a replay decision.
+    if (found != null || !imageDraft || scan?.hasTime == true || fen <= 0) {
+      return found;
+    }
+    for (final item in b.postedOn(day)) {
+      if (item.counts &&
+          item.unit == row.unit &&
+          item.raw == row.raw &&
+          ReceiptMatch._direction(item) == ReceiptMatch._direction(row) &&
+          !_distinctOrder(b, item)) {
+        return ReceiptMatch(item, '同日 · 同额');
+      }
+    }
+    return null;
+  }
 
   Entry? pendingBill(LedgerBook book) => outgoing || refund
       ? null

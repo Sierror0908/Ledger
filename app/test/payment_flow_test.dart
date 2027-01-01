@@ -298,6 +298,47 @@ void main() {
     },
   );
   testWidgets(
+    'image fallback is opt-in, survives system access repair and does not grant auto posting',
+    (t) async {
+      final env = PaymentFixture()..screen = true;
+      env.ledger.book.accounts.add(Account('c', '午餐卡', 9000));
+      await env.start(t);
+      await _openPaymentSettings(t);
+      await tapPayment(t, id('payment-notices'));
+      await tapPayment(t, id('notice-wx'));
+      await tapPayment(t, id('payment.screen'));
+      await tapPayment(t, find.text('同意并开启'));
+      expect(env.settings['notifications'], isFalse);
+      final grant = env.settings['grant'];
+      await tapPayment(t, id('payment-pictures'));
+      await tapPayment(t, find.text('取消').last);
+      expect(env.settings['grant'], grant);
+      expect(env.settings['pictures'], isFalse);
+      await tapPayment(t, id('payment-pictures'));
+      await tapPayment(t, find.text('同意并开启'));
+      expect(env.settings['pictures'], isTrue);
+      env.screen = false;
+      await _paymentChanged(t);
+      expect(find.text('支付成功页未授权'), findsOneWidget);
+      expect(find.text('已暂停'), findsOneWidget);
+      await tapPayment(t, id('payment.screen.access'));
+      expect(env.calls.last, 'paymentScreenSettings');
+      env.screen = true;
+      await _paymentChanged(t);
+      expect(find.text('支付成功页已连接'), findsOneWidget);
+      expect(find.text('已暂停'), findsNothing);
+      expect(find.text('绑定付款账户'), findsOneWidget);
+      await tapPayment(t, id('payment-auto'));
+      await tapPayment(t, find.text('午餐卡').last);
+      expect(env.ledger.book.options['payment.wx.account'], 'c');
+      expect(env.ledger.book.options['payment.auto'], isFalse);
+      expect(env.settings['pictures'], isTrue);
+      expect(env.settings['notifications'], isFalse);
+      expect(env.ledger.book.balance('c'), 9000);
+      expect(env.calls, isNot(contains('paymentSettings')));
+    },
+  );
+  testWidgets(
     'a checkout that closed early offers a local screenshot once without recording',
     (t) async {
       final env = PaymentFixture()..screen = true;

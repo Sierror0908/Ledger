@@ -266,10 +266,14 @@ extension _PaymentStatus on _OverviewState {
           ? 'Choose screenshots. Processed on this device.'
           : '选截图，仅本机识别',
       child: _Button(
-        en ? 'Add screenshot' : '截图补记',
+        p.picking
+            ? (en ? 'Reading…' : '识别中…')
+            : (en ? 'Add screenshot' : '截图补记'),
         p.busy || diskIssue ? null : () => _pickPaymentDetails(ctx),
         key: const Key('payment-details'),
-        icon: Icons.add_photo_alternate_outlined,
+        icon: p.picking
+            ? Icons.hourglass_top_rounded
+            : Icons.add_photo_alternate_outlined,
         fg: ctx.link,
       ),
     );

@@ -288,7 +288,15 @@ extension _PaymentActions on _OverviewState {
       // Some Android distributions don't expose a dedicated settings activity.
     }
     if (mounted) {
-      notice(screen ? '请在系统无障碍设置中开启 Ledger · 支付成功页' : '请在系统设置中开启通知使用权');
+      notice(
+        screen
+            ? (context.english
+                  ? 'Manage Ledger in Accessibility settings.'
+                  : '请在系统无障碍设置中管理「Ledger · 支付成功页」')
+            : (context.english
+                  ? 'Manage notification access in system settings.'
+                  : '请在系统设置中管理 Ledger 的通知使用权'),
+      );
     }
   }
 
@@ -660,6 +668,10 @@ extension _PaymentActions on _OverviewState {
     final on = _hasPaymentSource;
     final authorized = _captureLive && !diskIssue;
     final hasCard = _hasPaymentAccount;
+    final onlySource = const [
+      'wx',
+      'ali',
+    ].where((id) => book.options['payment.$id'] == true).singleOrNull;
     final accounts = book.activeAccounts.where(PaymentReceipt.usable).toList();
     Future<void> choose(String source) async {
       final value = await settlementCard(
@@ -829,29 +841,45 @@ extension _PaymentActions on _OverviewState {
                             key: const Key('payment-pictures'),
                             icon: Icons.image_outlined,
                             on: book.options['payment.pictures'] == true,
+                            detail: p.screenGranted
+                                ? ''
+                                : ctx.english
+                                ? 'Paused'
+                                : '已暂停',
                           ),
                       ], title: ctx.english ? 'Capture' : '识别方式'),
                     if (on && (authorized || _paymentAutomatic))
                       _Section([
-                        _ServiceRow(
-                          '自动入账',
-                          p.busy ||
-                                  !(authorized && hasCard || _paymentAutomatic)
-                              ? null
-                              : () => _paymentSetting(
-                                  'payment.auto',
-                                  !_paymentAutomatic,
-                                ),
-                          key: const Key('payment-auto'),
-                          on: _paymentAutomatic,
-                          detail: !hasCard
-                              ? (ctx.english
-                                    ? 'Assign a default account first.'
-                                    : '请先绑定默认付款账户')
-                              : !authorized
-                              ? (ctx.english ? 'Paused' : '已暂停')
-                              : '',
-                        ),
+                        if (!hasCard &&
+                            !_paymentAutomatic &&
+                            onlySource != null)
+                          _ServiceRow(
+                            '自动入账',
+                            p.busy ? null : () => choose(onlySource),
+                            key: const Key('payment-auto'),
+                            value: ctx.english ? 'Link account' : '绑定付款账户',
+                          )
+                        else
+                          _ServiceRow(
+                            '自动入账',
+                            p.busy ||
+                                    !(authorized && hasCard ||
+                                        _paymentAutomatic)
+                                ? null
+                                : () => _paymentSetting(
+                                    'payment.auto',
+                                    !_paymentAutomatic,
+                                  ),
+                            key: const Key('payment-auto'),
+                            on: _paymentAutomatic,
+                            detail: !hasCard
+                                ? (ctx.english
+                                      ? 'Assign a default account first.'
+                                      : '请先绑定默认付款账户')
+                                : !authorized
+                                ? (ctx.english ? 'Paused' : '已暂停')
+                                : '',
+                          ),
                       ]),
                   ],
                 ],

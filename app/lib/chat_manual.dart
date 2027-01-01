@@ -67,11 +67,19 @@ final ledgerHelp = Map<String, (String, String)>.unmodifiable({
   if (paymentCaptureEnabled) ...{
     'automatic': (
       SettingPage.payments.command,
-      '${SettingPage.payments.path}。使用个人账本，选微信支付或支付宝。可分别授权「支付通知」和「支付成功页」，都在本机识别。绑定默认付款账户并开启「自动入账」后，回到个人账本时，明确的人民币消费才会自动记入。转出、信息不全或疑似重复的付款需核对。待对方收款不入账，仅显示在聊天中的转账请手动记。',
+      '在个人账本打开${SettingPage.payments.path}，选微信支付或支付宝，授权「支付成功页」或「支付通知」即可。默认先核对。绑定默认付款账户并开启「自动入账」后，回到账本时才会自动记入明确的人民币消费。',
+    ),
+    'paymentMissed': (
+      SettingPage.payments.command,
+      '付款后直接跳回商家、转账只显示在聊天里，都可能读不到结果。待对方收款不入账。回到个人账本，在${SettingPage.payments.path}查看连接状态，核对待确认支付和最近流水。漏记再用「截图补记」。',
+    ),
+    'paymentSupplement': (
+      SettingPage.payments.command,
+      '回到个人账本，先核对待确认支付和最近流水，避免重复。到${SettingPage.payments.path} → 截图补记，选择图片，在本机识别后补全缺项并确认。无需开启自动识别。',
     ),
     'paymentConnection': (
       SettingPage.payments.command,
-      '「等待连接」表示系统已授权，但 Ledger 还没收到通知服务的连接。到${SettingPage.payments.path} → 通知使用权，检查系统开关，返回后核对「识别中」列出的渠道。漏记的付款可用图片识别补录，先检查待确认和最近流水，避免重复。',
+      '到${SettingPage.payments.path}查看顶部状态。已授权但未启用时，点下方的开启提示。未连接时，点对应的「通知使用权」或「无障碍服务」重新开启。补记前先核对待确认支付和最近流水，避免重复。',
     ),
     'paymentPictures': (
       SettingPage.payments.command,
@@ -342,6 +350,10 @@ final ledgerHelp = Map<String, (String, String)>.unmodifiable({
   ),
 });
 
+const _paymentMiss =
+    '(微信支付|微信付款|支付宝|转账|支付成功页|自动记账)(怎么|为什么|后|了|一直|都|完全|就是){0,3}(没(有)?|未|不)(触发|识别|反应|入账|记账|记上)';
+final _paymentHelpRequest = RegExp(r'^(截图补记|账单补记)$|' + _paymentMiss);
+
 // Match the more specific task before its surrounding page. Both callers
 // resolve a local topic only. No user-supplied text becomes a command.
 final _manualIndex = [
@@ -379,7 +391,8 @@ final _manualIndex = [
     ('hold', '长按.{0,5}(加号|加键|加按钮)|加号.{0,5}长按|长按.*随手记'),
     ('quickAccount', '(随手记|快捷记账).*(付款|支付|账户|绑定)|(账户|支付方式).*(随手记|快捷记账)'),
     ('quick', '随手记|快捷记|快速记|记账模板|常用项目|常用消费|模板记账'),
-    ('paymentPictures', '图片补识别|支付成功页.*(图片|截图)|付款结果.*补识别'),
+    (paymentCaptureEnabled ? 'paymentSupplement' : 'screenshot', '截图补记|账单补记'),
+    ('paymentPictures', '图片补识别|支付成功页.*(自动截图|会截图|读不到金额)|付款结果.*补识别'),
     ('capture', '语音[与和]图片|图片[与和]语音'),
     (
       'receiptCleanup',
@@ -401,7 +414,7 @@ final _manualIndex = [
     ('screenshot', '截图|截屏|识图记账|图片记账|识别图片|图片识别|账单识别|识别账单|ocr'),
     (
       'paymentConnection',
-      '(支付通知|自动记账|通知使用权|微信|支付宝).*(等待连接|已授权没反应|授权了没反应|授权了没用|已授权.*没连|断开连接)|等待连接.*(通知|支付)',
+      '(支付通知|支付成功页|自动记账|通知使用权|无障碍|微信|支付宝).*(等待连接|已授权没反应|授权了没反应|授权了没用|已授权.*没连|断开连接|未连接|未启用)|等待连接.*(通知|支付)',
     ),
     (
       'stopBilling',
@@ -413,6 +426,7 @@ final _manualIndex = [
       '起始日期|开始记账|到期自动|自动(扣|记账).*(订阅|周期)|(订阅|周期|账单|计划).*自动(扣|入账|记账|记一笔)',
     ),
     ('paymentReview', '待确认|(自动记账|支付通知|支付成功页).*(核对|重复|处理)'),
+    (paymentCaptureEnabled ? 'paymentMissed' : 'screenshot', _paymentMiss),
     (
       'automatic',
       '转账.*(识别|没反应|自动记|没记|没入账)|支付通知|支付成功页|通知记账|自动记账|自动入账|通知使用权|微信.*(通知|自动)|支付宝.*(通知|自动)',
@@ -549,7 +563,10 @@ String? searchLedgerHelp(String text) => _findLedgerGuide(text, chat: false);
 String? _findLedgerGuide(String text, {required bool chat}) {
   if (text.isEmpty || text.length > 240) return null;
   final q = text.toLowerCase().replaceAll(_separators, '');
-  if (q.isEmpty || (chat && !_guidance.hasMatch(q))) return null;
+  if (q.isEmpty ||
+      (chat && !_guidance.hasMatch(q) && !_paymentHelpRequest.hasMatch(q))) {
+    return null;
+  }
   if (_ledgerQuery.hasMatch(q) || _write.hasMatch(q)) return null;
   for (final (topic, pattern) in _manualIndex) {
     // Disabled topics must not fall through to broad matches such as “记账”.
