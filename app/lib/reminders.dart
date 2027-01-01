@@ -1,8 +1,9 @@
 part of 'main.dart';
 
 /// A compact union of reminder days, with one bit per civil date. The Android
-/// receiver needs no access to accounts, titles, amounts or identifiers. The
-/// last supported civil date takes fewer than 14 KiB even at the 1900 boundary.
+/// receiver needs no access to accounts, titles or amounts; notice routing
+/// uses only opaque plan occurrence keys. The last supported civil date takes
+/// fewer than 14 KiB even at the 1900 boundary.
 /// Indexing against UTC midnights here avoids losing a day at a DST change.
 /// The receiver always schedules the selected time in the device's local zone.
 class BillReminderDates {

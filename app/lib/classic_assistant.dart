@@ -107,7 +107,7 @@ extension _ClassicChat on _AssistantState {
     final span = result.span;
     if (span == null) {
       if (practice) return result.text;
-      if (result.action == '账单提醒') return '在「设置」→「账单提醒」里调整时间。点这里打开。';
+      if (result.action == '账单提醒') return '在「设置」→「消息通知」里调整时间。点这里打开。';
       if (result.action == '数据与备份') return '在「设置」→「数据与备份」里导入或导出账本。点这里打开。';
       return result.text;
     }

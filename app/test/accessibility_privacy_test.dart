@@ -299,7 +299,7 @@ void main() {
   );
 
   testWidgets(
-    'privacy scrubs widget data immediately and upon remount; reminders carry dates only',
+    'privacy scrubs widget data immediately; reminders carry no titles or amounts',
     (t) async {
       final native = _Native();
       setBookDay(DateTime.now());
@@ -345,8 +345,21 @@ void main() {
       for (final config in native.reminders) {
         expect(
           config.keys,
-          unorderedEquals(['operation', 'enabled', 'minute', 'anchor', 'days']),
+          unorderedEquals([
+            'operation',
+            'enabled',
+            'minute',
+            'anchor',
+            'days',
+            'early',
+            'creditKeys',
+            'targets',
+          ]),
         );
+        final payload = jsonEncode(config);
+        expect(payload, isNot(contains('测试账单')));
+        expect(payload, isNot(contains('敏感备注')));
+        expect(payload, isNot(contains('不会写入')));
         expect(
           config['anchor'],
           BillReminderDates.ordinal(BillReminderDates.projectionStart(today)),
