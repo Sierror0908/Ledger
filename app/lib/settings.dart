@@ -56,7 +56,7 @@ extension _ClassicSettings on _OverviewState {
             key: const Key('receipt-settings'),
           ),
           _ServiceRow(
-            '账单提醒',
+            '消息通知',
             open(reminderPage),
             icon: LucideIcons.bell,
             value: reminderLabel,
@@ -278,20 +278,6 @@ extension _ClassicSettings on _OverviewState {
           icon: Icons.search_rounded,
           key: const Key('search-hold-action'),
           value: favorite.isEmpty ? '未设置' : _pressLabel(favorite),
-        ),
-        _ServiceRow(
-          '支付通知记账',
-          open(paymentPage),
-          icon: LucideIcons.bell_ring,
-          key: const Key('payment-notices'),
-          value: payments.rows.isNotEmpty
-              ? '${ctx.uiLabel('待确认')} ${payments.rows.length}'
-              : book.options['payment.auto'] == true
-              ? '自动'
-              : book.options['payment.wx'] == true ||
-                    book.options['payment.ali'] == true
-              ? '待确认'
-              : '关闭',
         ),
       ], title: '快捷记账'),
       _Section.preferences([

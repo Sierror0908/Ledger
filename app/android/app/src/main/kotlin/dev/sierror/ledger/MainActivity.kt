@@ -133,8 +133,10 @@ class MainActivity : FlutterActivity() {
         "dev.sierror.ledger.HOME" -> "home"
         "dev.sierror.ledger.ADD" -> "add"
         "dev.sierror.ledger.REPORT" -> "report"
+        "dev.sierror.ledger.PLANS" -> data?.getStringExtra("billKey")?.let { "bill:$it" } ?: "plans"
+        NoticeCenter.POSTED -> if (data?.getStringExtra("noticeToken") == NoticeCenter.token(this))
+            data.getStringExtra("noticeRoute") ?: "ledger" else "ledger"
         "dev.sierror.ledger.BUDGET" -> "budget"
-        "dev.sierror.ledger.PLANS" -> "plans"
         else -> null
     }
     override fun onNewIntent(intent: Intent) {
@@ -176,6 +178,7 @@ class MainActivity : FlutterActivity() {
         PaymentBuffer.changed = { channel.invokeMethod("paymentAvailable",null) }
         channel.setMethodCallHandler { call, reply ->
             when (call.method) {
+                "postedNotice" -> { BillAlarms.posted(this, call.arguments as Map<*, *>); reply.success(null) }
                 "updateDownload" -> updater.start(call.arguments, reply, install = false)
                 "updateInstall" -> updater.start(call.arguments, reply, install = true)
                 "updateCancel" -> { updater.cancel(); reply.success(null) }
