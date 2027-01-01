@@ -176,7 +176,7 @@ void main() {
     await boot(t, classic: true);
     await show(t, '自动记账');
     expect(key('payment-beta'), findsNothing);
-    expect(find.textContaining('示例账本不接收'), findsOneWidget);
+    expect(find.text('切换后可设置支付识别'), findsOneWidget);
     expect(calls.where((k) => k.startsWith('payment')), isEmpty);
   }, skip: !paymentCaptureEnabled);
   testWidgets(

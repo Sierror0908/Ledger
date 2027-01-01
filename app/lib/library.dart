@@ -176,33 +176,31 @@ extension _Archive on _OverviewState {
                         ),
                       ),
                       const SizedBox(height: 16),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
+                      OverflowBar(
+                        alignment: MainAxisAlignment.end,
+                        overflowAlignment: OverflowBarAlignment.end,
+                        spacing: 10,
                         children: [
-                          Flexible(
-                            child: TextButton(
-                              onPressed: () => Navigator.pop(ctx, false),
-                              child: fitText(
-                                cancel,
-                                type(
-                                  15,
-                                  weight: semibold,
-                                  color: ctx.secondary,
-                                ),
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx, false),
+                            child: Text(
+                              cancel,
+                              style: type(
+                                15,
+                                weight: semibold,
+                                color: ctx.secondary,
                               ),
                             ),
                           ),
-                          const SizedBox(width: 10),
-                          Flexible(
-                            child: TextButton(
-                              onPressed: () => Navigator.pop(ctx, true),
-                              child: fitText(
-                                action,
-                                type(
-                                  15,
-                                  weight: strong,
-                                  color: caution ? ctx.accent : ctx.positive,
-                                ),
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx, true),
+                            child: Text(
+                              action,
+                              textAlign: TextAlign.end,
+                              style: type(
+                                15,
+                                weight: strong,
+                                color: caution ? ctx.accent : ctx.positive,
                               ),
                             ),
                           ),
@@ -690,6 +688,7 @@ extension _Archive on _OverviewState {
                         '同一笔',
                         () => Navigator.pop(ctx, false),
                         fill: true,
+                        primary: true,
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -698,7 +697,6 @@ extension _Archive on _OverviewState {
                         '两笔都留',
                         () => Navigator.pop(ctx, true),
                         fill: true,
-                        primary: true,
                       ),
                     ),
                   ],

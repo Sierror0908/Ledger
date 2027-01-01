@@ -115,13 +115,13 @@ fun checkPaymentParser() {
 }
 
 private fun checkPaymentWindowTiming() {
-    // A merchant app returns after 150ms. At 24ms the result tree is
+    // A merchant app returns after 150ms. At entry the result tree is
     // incomplete, the content change at 67ms brings the retry forward.
-    val first = 24L + checkNotNull(ResultTiming.delay(0,0L,true))
+    val first = checkNotNull(ResultTiming.delay(0,0L,true))
     val quietRetry = first + checkNotNull(ResultTiming.delay(1,0L,false))
     val change = 67L
     val fastRetry = change + checkNotNull(ResultTiming.delay(1,change-first,true))
-    check(first == 24L && fastRetry == 72L && fastRetry < quietRetry && quietRetry < 150L)
+    check(first == 0L && fastRetry == 67L && fastRetry < quietRetry && quietRetry < 150L)
     val wx = PaymentParser.WX
     val short = listOf("支付成功","京东商城","¥","19.80","完成")
     fun read(at: Long) = when {

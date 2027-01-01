@@ -7,7 +7,7 @@ internal data class PaymentResult(val row: ParsedPayment, val orderId: String = 
 // A status only. In particular, no amount or contact can enter the inbox.
 internal object WaitingForCollection : PaymentEvent
 
-/** The system already coalesces accessibility events (24ms in both XMLs).
+/** Coalesce tree reads here, not window transitions in the system queue.
  * Visit the result immediately, then retry a partially populated tree twice.
  * A change may bring a retry forward but cannot start an endless timer. */
 internal object ResultTiming {

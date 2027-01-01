@@ -4,5 +4,5 @@
     android:packageNames="com.tencent.mm,com.eg.android.AlipayGphone,com.unionpay,com.sankuai.meituan,com.sankuai.meituan.takeoutnew,com.jingdong.app.mall,com.xunmeng.pinduoduo,com.taobao.taobao,me.ele"
     android:accessibilityFlags="flagIncludeNotImportantViews"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:notificationTimeout="24"
+    android:notificationTimeout="0"
     android:canRetrieveWindowContent="true"/>

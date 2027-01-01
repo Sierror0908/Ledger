@@ -94,6 +94,78 @@ void main() {
     }
   });
 
+  test('correcting payment time, amount and account keeps both clocks after restart', () async {
+    final dir = await Directory.systemTemp.createTemp('ledger-observed-');
+    addTearDown(() => dir.delete(recursive: true));
+    final first = Library(dir, clock: () => sampleDay);
+    await first.open(target: false);
+    final b = first.personal = LedgerBook.blank()
+      ..accounts.addAll([Account('a', '零钱', 9000), Account('b', '银行卡', 9000)])
+      ..options.addAll({
+        'payment.grant': '1' * 32,
+        'payment.ali': true,
+        'payment.ali.account': 'a',
+        'payment.notifications': true,
+        'payment.auto': true,
+      });
+    final env = PaymentFixture();
+    final at = sampleDay.add(const Duration(hours: 10));
+    for (final (key, source, fen) in [
+      ('a', 'shop', 1000),
+      ('b', 'union', 2000),
+      ('c', 'ali', 3000),
+    ]) {
+      final raw = PaymentReceipt.read({
+        ...env.row(
+          key,
+          source: source,
+          app: source == 'shop' ? 'jd' : '',
+          fen: fen,
+        ),
+        'outgoing': source == 'ali',
+      })!;
+      final revised = raw
+          .edited(name: raw.name, fen: fen, time: at)
+          .edited(name: raw.name, fen: fen == 1000 ? fen : fen - 10)
+          .forAccount('b');
+      if (raw.outgoing) {
+        revised.postTransfer(b, 'a', observedFen: raw.fen);
+      } else {
+        revised.post(b, observedFen: raw.fen);
+      }
+    }
+    expect(b.records, hasLength(3));
+    expect(b.records.values.every((e) => e.time == '10:00'), isTrue);
+    expect(await first.save(), isTrue);
+    final after = Library(dir, clock: () => sampleDay);
+    await after.open(target: false);
+    final saved = after.book;
+    for (final fen in [1000, 2000, 3000]) {
+      for (final hour in [10, 11, 12]) {
+        final later = PaymentReceipt.read({
+          ...env.row('e', source: 'ali', fen: fen, page: false),
+          'time': sampleDay.add(Duration(hours: hour)).millisecondsSinceEpoch,
+        })!;
+        expect(later.processed(saved), isFalse);
+        expect(later.canPost(saved), hour == 12, reason: '$fen at $hour');
+        if (hour != 12) {
+          expect(
+            later.reviewReason(saved),
+            contains(
+              fen == 3000
+                  ? '转出'
+                  : fen == 1000 && hour == 10
+                  ? '可能已记过'
+                  : '同额付款',
+            ),
+          );
+        }
+      }
+    }
+    expect(saved.records, hasLength(3));
+    expect(saved.balance('a'), 11990);
+    expect(saved.balance('b'), 3020);
+  });
   test(
     'local reopen preserves selections and late review without exporting them',
     () async {

@@ -10,6 +10,7 @@ class PaymentReceipt {
     this.strict,
     this.grant, {
     this.app = '',
+    this.observedTime,
     this.once,
     this.screen = false,
     this.outgoing = false,
@@ -30,6 +31,9 @@ class PaymentReceipt {
     'eleme': '淘宝闪购',
   };
   final String app;
+  // Only the ledger entry uses the corrected time. The other channel may
+  // still report the original timestamp, including after a second edit.
+  final DateTime? observedTime;
   // Never deserialize these session-only fields from a live receipt.
   final ReceiptScan? scan;
   final Entry? staged;
@@ -81,6 +85,7 @@ class PaymentReceipt {
       orderId: orderId,
       detail: true,
       outgoing: true,
+      observedTime: observedTime ?? time,
     );
   }
 
@@ -101,6 +106,7 @@ class PaymentReceipt {
     strict,
     grant,
     app: app,
+    observedTime: observedTime,
     once: id,
     screen: screen,
     outgoing: outgoing,
@@ -124,6 +130,7 @@ class PaymentReceipt {
     false,
     grant,
     app: app,
+    observedTime: observedTime ?? this.time,
     once: once,
     screen: screen,
     outgoing: outgoing,
@@ -259,6 +266,13 @@ class PaymentReceipt {
 
   bool _nearTime(int ms) => (time.millisecondsSinceEpoch - ms).abs() <= 120000;
 
+  bool _nearObservation(Map row, int minutes) {
+    bool near(Object? ms) =>
+        ms is int &&
+        (time.millisecondsSinceEpoch - ms).abs() <= minutes * 60000;
+    return near(row['time']) || near(row['observedTime']);
+  }
+
   // A store order and the wallet that paid it have unrelated order numbers.
   // Hold close, equal payments for review without merging either receipt.
   String get _channel => source == 'shop' ? 'shop.$app' : source;
@@ -293,9 +307,7 @@ class PaymentReceipt {
       (r) =>
           r is Map &&
           (r['fen'] == fen || r['observed'] == fen) &&
-          r['time'] is int &&
-          (time.millisecondsSinceEpoch - (r['time'] as int)).abs() <=
-              ReceiptMatch._near * 60000,
+          _nearObservation(r, ReceiptMatch._near),
     );
   }
 
@@ -340,8 +352,7 @@ class PaymentReceipt {
           r['source'] == source &&
           (r['fen'] == fen || r['observed'] == fen) &&
           (orderId.isEmpty || r['hasOrder'] == false) &&
-          r['time'] is int &&
-          _nearTime(r['time'] as int),
+          _nearObservation(r, 2),
     );
   }
 
@@ -429,31 +440,22 @@ class PaymentReceipt {
     b.options['payment.seen'] = ids.length > _limit
         ? ids.sublist(ids.length - _limit)
         : ids;
-    if ((source == 'shop' || source == 'union') &&
-        !outgoing &&
-        !refund &&
-        !detail) {
-      final recent = b.options['payment.recentSources'] as List? ?? const [];
-      b.options['payment.recentSources'] = [
+    if (outgoing ||
+        (source == 'shop' || source == 'union') && !refund && !detail) {
+      final key = outgoing
+          ? 'payment.recentTransfers'
+          : 'payment.recentSources';
+      final recent = b.options[key] as List? ?? const [];
+      b.options[key] = [
         {
+          if (outgoing) 'source': source,
           'time': time.millisecondsSinceEpoch,
+          if (observedTime != null && observedTime != time)
+            'observedTime': observedTime!.millisecondsSinceEpoch,
           'fen': fen,
           if (observedFen != null && observedFen != fen)
             'observed': observedFen,
-        },
-        ...recent.take(11),
-      ];
-    }
-    if (outgoing) {
-      final recent = b.options['payment.recentTransfers'] as List? ?? const [];
-      b.options['payment.recentTransfers'] = [
-        {
-          'source': source,
-          'time': time.millisecondsSinceEpoch,
-          'fen': fen,
-          if (observedFen != null && observedFen != fen)
-            'observed': observedFen,
-          'hasOrder': orderId.isNotEmpty,
+          if (outgoing) 'hasOrder': orderId.isNotEmpty,
         },
         ...recent.take(11),
       ];
