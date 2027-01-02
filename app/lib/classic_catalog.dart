@@ -797,7 +797,9 @@ extension _ClassicCategorySettings on _OverviewState {
             refresh(() {});
           }
 
-          final scale = MediaQuery.textScalerOf(ctx).scale(14) / 14;
+          final scaler = MediaQuery.textScalerOf(ctx);
+          final nameHeight = (scaler.scale(14) * 1.18).ceilToDouble();
+          final countHeight = (scaler.scale(11.5) * 1.18).ceilToDouble();
           return Material(
             color: ctx.sheet,
             child: SafeArea(
@@ -820,8 +822,19 @@ extension _ClassicCategorySettings on _OverviewState {
                     child: _ArrangeGrid<Category>(
                       key: ValueKey('catalog-$income'),
                       items: categories,
-                      columns: _categoryColumns,
-                      height: 64 + 32 * scale,
+                      footer: !income && categories.any((c) => !c.hidden)
+                          ? _Section.preferences([
+                              settingRow(SettingPage.merchants, () {
+                                if (ctx.mounted) refresh(() {});
+                              }),
+                            ], space: 0)
+                          : null,
+                      columns:
+                          MediaQuery.sizeOf(ctx).width < 340 ||
+                              scaler.scale(14) > 14 * 1.35
+                          ? 3
+                          : _categoryColumns,
+                      height: 65 + nameHeight + countHeight,
                       reorder: reorder,
                       cell: (ctx, i) {
                         final c = categories[i], n = counts[c.id] ?? 0;
@@ -849,25 +862,23 @@ extension _ClassicCategorySettings on _OverviewState {
                                           selected: false,
                                         ),
                                     const SizedBox(height: 6),
-                                    Flexible(
-                                      child: FittedBox(
-                                        fit: BoxFit.scaleDown,
-                                        child: Text(
-                                          _receiptLabel(c),
-                                          style: type(
-                                            14,
-                                            weight: strong,
-                                            color: ctx.text,
-                                          ),
+                                    SizedBox(
+                                      height: nameHeight,
+                                      child: fitText(
+                                        _receiptLabel(c),
+                                        type(
+                                          14,
+                                          weight: strong,
+                                          color: ctx.text,
                                         ),
                                       ),
                                     ),
                                     const SizedBox(height: 2),
-                                    Flexible(
-                                      child: _OrderCaption(
-                                        c.hidden ? '已隐藏' : '$n 笔',
-                                        11,
-                                        sortable: categories.length > 1,
+                                    SizedBox(
+                                      height: countHeight,
+                                      child: fitText(
+                                        c.hidden ? ctx.uiLabel('已隐藏') : '$n 笔',
+                                        type(11.5, color: ctx.secondary),
                                       ),
                                     ),
                                   ],
@@ -968,7 +979,7 @@ extension _ClassicCategorySettings on _OverviewState {
           Widget caption(String label) => Padding(
             padding: const EdgeInsets.fromLTRB(4, 20, 0, 9),
             child: Text(
-              label,
+              ctx.uiLabel(label),
               style: type(13, color: ctx.secondary, weight: strong),
             ),
           );
@@ -981,11 +992,13 @@ extension _ClassicCategorySettings on _OverviewState {
                 const _ReceiptGrip(dismissible: true),
                 Center(
                   child: Text(
-                    old != null
-                        ? '编辑分类'
-                        : parentId.isEmpty
-                        ? '添加分类'
-                        : '添加下级分类',
+                    ctx.uiLabel(
+                      old != null
+                          ? '编辑分类'
+                          : parentId.isEmpty
+                          ? '添加分类'
+                          : '添加下级分类',
+                    ),
                     style: type(18, color: ctx.text, weight: strong),
                   ),
                 ),
@@ -1006,7 +1019,7 @@ extension _ClassicCategorySettings on _OverviewState {
                 SizedBox(
                   height: 20,
                   child: fitText(
-                    name.isEmpty ? '新分类' : name,
+                    name.isEmpty ? ctx.uiLabel('新分类') : name,
                     type(15, color: ctx.text, weight: strong),
                   ),
                 ),
@@ -1019,7 +1032,7 @@ extension _ClassicCategorySettings on _OverviewState {
                   initialValue: name,
                   maxLength: 20,
                   style: type(16, color: ctx.text),
-                  decoration: _receiptFieldDecoration(ctx, '分类名称'),
+                  decoration: _receiptFieldDecoration(ctx, ctx.uiLabel('分类名称')),
                   onChanged: (v) => refresh(() {
                     name = v;
                     error = null;
@@ -1135,9 +1148,11 @@ extension _ClassicCategorySettings on _OverviewState {
                   ),
                 ),
                 if (old != null && parentId.isEmpty) ...[
-                  if (!old.income)
+                  // The picker only lists visible categories. A hidden one
+                  // would silently select a different category.
+                  if (!old.income && !old.hidden)
                     _Option(
-                      '常用商家',
+                      ctx.uiLabel('常用商家'),
                       () async {
                         await merchantShortcuts(category: old.id);
                         if (ctx.mounted) refresh(() {});
@@ -1174,45 +1189,45 @@ extension _ClassicCategorySettings on _OverviewState {
                           child: _Option(
                             c.name,
                             () => child(c),
-                            leading: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (children.length > 1) ...[
-                                  const _OrderGrip(),
-                                  const SizedBox(width: 8),
-                                ],
+                            leading:
                                 _categoryArt(c, 32) ??
-                                    _ReceiptEmblem(
-                                      _receiptLook(c),
-                                      frame: false,
-                                      size: 32,
-                                    ),
-                              ],
-                            ),
-                            value: c.hidden ? '已隐藏' : '',
+                                _ReceiptEmblem(
+                                  _receiptLook(c),
+                                  frame: false,
+                                  size: 32,
+                                ),
+                            value: c.hidden ? ctx.uiLabel('已隐藏') : '',
                           ),
                         );
                       },
                     ),
                   _Option(
-                    '添加下级分类',
+                    ctx.uiLabel('添加下级分类'),
                     () => child(null),
                     icon: Icons.add_rounded,
                     key: const Key('add-child'),
                   ),
                 ],
                 _Option(
-                  '录入时显示',
+                  ctx.uiLabel('录入时显示'),
                   () => refresh(() => visible = !visible),
                   flag: visible,
                 ),
                 if (error != null)
                   Padding(
                     padding: const EdgeInsets.all(8),
-                    child: Text(error!, style: type(13, color: ctx.accent)),
+                    child: Text(
+                      ctx.uiLabel(error!),
+                      style: type(13, color: ctx.accent),
+                    ),
                   ),
                 const SizedBox(height: 8),
-                _ReceiptAction('保存', submit, key: const Key('save-category')),
+                _ReceiptAction(
+                  ctx.uiLabel('保存'),
+                  submit,
+                  key: const Key('save-category'),
+                ),
+                if (old != null) _deleteCategoryButton(ctx, old),
               ],
             ),
           );

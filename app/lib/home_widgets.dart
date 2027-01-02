@@ -115,7 +115,6 @@ Json desktopDigest(
 class _DesktopSync {
   Record? sent;
   int generation = 0;
-  int hostReads = 0;
 }
 
 extension _HomeWidgets on _OverviewState {
@@ -155,16 +154,6 @@ extension _HomeWidgets on _OverviewState {
       );
       if (!mounted || call != _widgetSync.generation) return;
       _widgetSync.sent = state;
-      // Widgets added through the launcher may predate this session. Check
-      // once on the first foreground sync. Gallery refreshes verify new pins.
-      if (!afterSave &&
-          snapshot == null &&
-          _widgetSync.hostReads == 0 &&
-          !book.demo &&
-          !_configured(_Setup.widgets) &&
-          prefs[_Setup.widgets.skip] != true) {
-        await _readWidgetHost();
-      }
     } on MissingPluginException {
       return;
     } on PlatformException {
@@ -174,26 +163,14 @@ extension _HomeWidgets on _OverviewState {
   }
 
   Future<Json?> _readWidgetHost() async {
-    final source = book;
-    final read = ++_widgetSync.hostReads;
-    final Json? state;
     try {
-      state = await device
+      return await device
           .invokeMapMethod<String, dynamic>('widgetState')
           .timeout(const Duration(seconds: 2));
     } catch (_) {
       // The manual path works without a host capability API.
       return null;
     }
-    if (mounted &&
-        read == _widgetSync.hostReads &&
-        identical(book, source) &&
-        !source.demo &&
-        !_configured(_Setup.widgets) &&
-        _widgetKinds.any((kind) => _widgetCount(state, kind) > 0)) {
-      setPreference(_Setup.widgets.confirmed, true);
-    }
-    return state;
   }
 
   Future<void> widgetPage() async {

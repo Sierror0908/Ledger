@@ -1,0 +1,4 @@
+<resources>
+    <string name="ledger_payment_result">Ledger · 支付成功页</string>
+    <string name="ledger_payment_result_detail">仅检查你选择的支付和购物应用的付款结果。开启图片补识别后，可截取支持的付款结果窗口。本机处理，不保存原图，不操作屏幕。</string>
+</resources>

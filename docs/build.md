@@ -19,9 +19,17 @@ python -B tools/test_ledger_phone.py
 
 本地构建使用测试签名和应用 ID `dev.sierror.ledger`。签名发行版使用 `dev.sierror.ledger.stable`。标准构建产物为 `app/build/app/outputs/flutter-apk/app-release.apk`。
 
+## 开发版
+
+本机试用可以在仓库根目录运行 `pwsh -NoProfile -File app/mobile.ps1 preview -Architecture android-arm64`。它使用正常记账入口、测试签名和独立的 `dev.sierror.ledger.probe` 包名，与正式版分开存储。性能脚本 `probe` 与它共用包名，安装前核对设备、签名和版本，不要卸载已有应用来解决签名或降级冲突。体验包只供本机验收。
+
+GitHub 预发布使用形如 `v1.1.3-dev.1` 的标签，安装包名为 `Ledger-1.1.3-dev.1.apk`。保持发布签名和应用 ID 不变，每次分发都要增加 Android 构建号。正式版排在同一版本的所有开发版之后。更换更新渠道不会修改账本或自动授权联网。自定义仓库仅检查发布信息，安装包在浏览器中获取。
+
+常规构建不注册支付通知和无障碍服务。仅在独立的实验环境给 Flutter 构建、测试和支付截图工具传入 `--dart-define=LEDGER_PAYMENT_CAPTURE=true`，使用虚构回执验证。
+
 ## 旧账兼容
 
-在仓库根目录运行 `python -B tools/check_legacy_books.py`。需要 Python 3.12、Dart SDK、本地标签 v1.0.0、v1.0.1、v1.1.0、v1.1.1 和 1.0.2 的基准提交 `9281016`。脚本使用各版示例账本的原始导出代码，再由当前版本导入、保存、冷启动并重新导出，比较余额、账户标识、流水方向、金额、周期及所有导出字段。仅在信任本地历史代码时运行。
+在仓库根目录运行 `python -B tools/check_legacy_books.py`。需要 Python 3.12、Dart SDK、本地标签 v1.0.0、v1.0.1、v1.1.0、v1.1.1、v1.1.2 和 1.0.2 的基准提交 `9281016`。脚本使用各版示例账本的原始导出代码，再由当前版本导入、保存、冷启动并重新导出，比较余额、账户标识、流水方向、金额、周期及所有导出字段，同时核对文件选择器收到的 JSON 字节。仅在信任本地历史代码时运行。
 
 ## 页面检查
 
@@ -37,6 +45,17 @@ flutter test --no-pub --concurrency=1 --dart-define=LEDGER_REVIEW_ALL=true --dar
 - `LEDGER_REVIEW_ALL=true` 运行 8 种屏幕与字号组合，覆盖 320 dp 窄屏、200% 字号和 600 dp 宽屏。
 - `LEDGER_REVIEW_HIDDEN=true` 隐藏金额，`LEDGER_REVIEW_ENGLISH=true` 切换英文。可用 `--plain-name "全部设置"` 限定入口。
 - 截图保存在 `app/build/layout-review/`。仅供检查布局和阅读顺序。系统权限、真实键盘及动效需另做设备验证。
+
+在 `app` 目录检查主要页面和助手。助手使用模拟响应，截图用 Pillow 整理。
+
+```sh
+flutter test --no-pub --concurrency=2 --dart-define=LEDGER_REVIEW_FONT=/path/to/font.ttf --dart-define=LEDGER_REVIEW_REDMI=true --dart-define=LEDGER_REVIEW_DIR=build/review/app --dart-define=LEDGER_ASSISTANT_REVIEW_DIR=build/review/chat --dart-define=LEDGER_REVIEW_TARGETS=true tool/layout_review.dart tool/assistant_review_test.dart
+python -B ../tools/review_sheets.py build/review
+```
+
+支付核对单独验证。运行 `flutter test --no-pub --dart-define=LEDGER_PAYMENT_CAPTURE=true --dart-define=LEDGER_REVIEW_FONT=/path/to/font.ttf --dart-define=LEDGER_REVIEW_DIR=build/review/payment tool/payment_review.dart` 后重新生成拼图。测试只使用内存账本和模拟授权。
+
+打开 `build/review/sheets/index.html`，按组看拼图，点缩略图查原图。同名 JSON 记录手势控件的边界和中心、右、左、下、上五点命中情况。被弹窗挡住的底页和堆叠卡片也会被记录，需结合原图判断。优先检查正常字号的留白、文案、操作顺序与返回路径，再看窄屏和大字号。命中检查不会实际触发每个按钮。
 
 ## 截图识别
 
@@ -57,9 +76,7 @@ pwsh -NoProfile -File app/mobile.ps1 schedule -Offline -SpeechPack (Resolve-Path
 
 下载地址、包大小和归档摘要见 [SpeechSources.kt](../app/android/app/src/main/kotlin/dev/sierror/ledger/SpeechSources.kt)。如需升级模型，同时更新 [SpeechArchive.kt](../app/android/app/src/main/kotlin/dev/sierror/ledger/SpeechArchive.kt) 的固定文件清单、归档布局、识别配置及测试。保留此前发布的语音包。
 
-### 可选端侧模型
-
-Android 运行库使用 Google Maven 的 LiteRT-LM 0.20.1。文本模型不参与 APK 构建。从「设置」进入「语音整理」或「图片整理」，选择「端侧模型」可直接下载或从文件导入。两处共用同一份模型，各自决定是否使用。导入仅接受[指定的 Qwen3 0.6B INT4 非思考版](https://huggingface.co/litert-community/Qwen3-0.6B-int4/resolve/677c3daa175e7950962460ef052355a7f92e3049/qwen3_0.6b_nothink_q4_block32_ekv1280.litertlm)，347,251,840 字节，SHA-256 为 `2df6821ec12702dafd33915e7a1a1adc7c4b053f3672fd9555dfaf3a114c4139`。两种路径共用大小和摘要校验。变更模型时同时核对来源、许可、摘要、旧缓存命名、设备兼容、冷启动耗时和纠错样例。
+从旧版升级时，检查语音转写和图片文字识别仍可独立使用。旧版整理模型的清理入口仅在应用私有目录中留有副本、未完成的下载或缓存时显示。升级本身不会删除文件。手动清理后确认原始导入文件、语音识别包和账本仍在，重启应用后清理入口消失。
 
 ## 自行签名
 
@@ -67,7 +84,7 @@ Android 运行库使用 Google Maven 的 LiteRT-LM 0.20.1。文本模型不参�
 
 ```powershell
 pwsh -NoProfile -File app/mobile.ps1 publish -Architecture android-arm64
-python -B tools/prepare_source.py app/build/Ledger-1.1.2-android-arm64-signed.apk Ledger-1.1.2-source.zip
+python -B tools/prepare_source.py app/build/Ledger-1.1.3-android-arm64-signed.apk Ledger-1.1.3-source.zip
 ```
 
 `publish` 仅在本地签名。源码包从当前 Git 提交生成，构建前先提交并核对工作树。[GitHub Actions](../.github/workflows/ci.yml) 在推送、拉取请求和手动运行时验证测试与 ARM64 构建，不持有正式密钥，也不会自动发布。联网测试和需要本地图片样本的测试默认跳过。

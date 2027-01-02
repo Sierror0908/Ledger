@@ -3,6 +3,14 @@ part of 'storage.dart';
 // Read-only adapter for the public, plaintext v4 export. Source identifiers,
 // preferences, network endpoints and artwork references never enter Ledger.
 class ImportPreview {
+  // Statement previews run in their own isolate. Reuse the complete v4
+  // validator, including historical quotes, without applying the backup.
+  static LedgerBook cungenStatement(String text) {
+    final result = _inspectExport(text);
+    if (!result.migrated) throw const FormatException();
+    return result.book;
+  }
+
   const ImportPreview(
     this.book, {
     this.counts,
@@ -626,7 +634,8 @@ class _Migration {
         flags.contains('claims') != extra.containsKey('claims')) {
       _cannot('这份备份需要不支持的扩展功能，未使用最新汇率替代历史报价。');
     }
-    _field(extra, 'book', max: 160);
+    // Some plaintext v4 exports omit this opaque, unused source identifier.
+    if (extra.containsKey('book')) _field(extra, 'book', max: 160);
     current = _ExportRates(_object(source['fx']));
     book.base = current.base;
     for (final code in current.prices.keys) {

@@ -26,7 +26,7 @@ extension _SetupChecklist on _OverviewState {
             children: [
               Flexible(
                 child: Text(
-                  context.uiLabel('待设置项'),
+                  context.uiLabel(SettingPage.setup.title),
                   style: type(15, weight: semibold),
                 ),
               ),
@@ -47,20 +47,16 @@ extension _SetupChecklist on _OverviewState {
   }
 
   Future<void> setupPage() async {
-    // An existing key can also have been saved with online replies disabled.
-    // Check only its presence, never fetch a secret or start a request.
-    if (!_configured(_Setup.api) && prefs.containsKey('provider')) {
-      final root = online.root;
-      final exists = await savedKey(root);
-      if (!mounted) return;
-      if (exists && root == online.root) {
-        setPreference(_Setup.api.confirmed, true);
-      }
-    }
-    // A single page can complete several tasks, e.g. network and rates.
-    // Keep all of them available to revisit until the checklist is closed.
+    // Keep reviewed choices in place until the checklist is closed.
     final session = _pending.toSet();
-    await preferenceScreen('待设置项', (ctx, refresh) {
+    await preferenceScreen(SettingPage.setup.title, (ctx, refresh) {
+      if (book.demo) {
+        return [
+          _Section.preferences([
+            _ServiceRow('使用个人账本', switchBook, icon: LucideIcons.book_open),
+          ]),
+        ];
+      }
       final paused = _pauseLabel;
       final pending = _pending.toSet();
       final groups = <_SetupGroup, List<_Setup>>{};
@@ -83,7 +79,6 @@ extension _SetupChecklist on _OverviewState {
         final checked = !pending.contains(task);
         final icon = checked ? Icons.check_rounded : task.icon;
         final iconKey = checked ? Key('setup-checked-${task.name}') : null;
-        final control = task.control;
         void complete() {
           if (!mounted || !ctx.mounted) return;
           session.add(task);
@@ -94,18 +89,16 @@ extension _SetupChecklist on _OverviewState {
         return Semantics(
           key: Key('setup-${task.name}'),
           hint: checked ? (ctx.english ? 'Reviewed' : '已查看') : null,
-          child: control != null
-              ? _lookRow(control, complete, icon: icon, iconKey: iconKey)
-              : _ServiceRow(
-                  task.label,
-                  () async {
-                    await _openSetup(task);
-                    complete();
-                  },
-                  icon: icon,
-                  iconKey: iconKey,
-                  value: _value(ctx, task),
-                ),
+          child: _ServiceRow(
+            task.label,
+            () async {
+              await _openSetup(task);
+              complete();
+            },
+            icon: icon,
+            iconKey: iconKey,
+            value: _value(ctx, task),
+          ),
         );
       }
 
@@ -126,9 +119,13 @@ extension _SetupChecklist on _OverviewState {
                   children: [
                     Icon(LucideIcons.circle_check, color: ctx.link, size: 20),
                     const SizedBox(width: 8),
-                    Text(
-                      ctx.uiLabel('清单已完成'),
-                      style: type(16, color: ctx.text, weight: semibold),
+                    Flexible(
+                      child: Text(
+                        ctx.uiLabel('暂无待设置项'),
+                        textAlign: TextAlign.center,
+                        softWrap: true,
+                        style: type(16, color: ctx.text, weight: semibold),
+                      ),
                     ),
                   ],
                 )
@@ -180,7 +177,7 @@ extension _SetupChecklist on _OverviewState {
             group: section.key,
             tasks: section.value,
             remaining: section.value.where(pending.contains).length,
-            initiallyOpen: groups.keys.first == section.key,
+            initiallyOpen: true,
             ignore: () {
               tick();
               final tasks = section.value.where(pending.contains).toList();
@@ -272,10 +269,12 @@ class _SetupPanelState extends State<_SetupPanel> {
         alignmentPolicy: height > scroll.viewportDimension
             ? ScrollPositionAlignmentPolicy.explicit
             : ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-        duration: widget.reduce
-            ? Duration.zero
-            : const Duration(milliseconds: 200),
-        curve: Curves.easeOutCubic,
+        duration: _ControlMotion.of(
+          context,
+          _ControlMotion.fold,
+          reduce: widget.reduce,
+        ),
+        curve: _ControlMotion.curve,
       );
     });
   }
@@ -364,8 +363,12 @@ class _SetupPanelState extends State<_SetupPanel> {
                     const SizedBox(width: 4),
                     AnimatedRotation(
                       turns: open ? .25 : 0,
-                      duration: Duration(milliseconds: reduce ? 0 : 220),
-                      curve: Curves.easeOutCubic,
+                      duration: _ControlMotion.of(
+                        ctx,
+                        _ControlMotion.fold,
+                        reduce: reduce,
+                      ),
+                      curve: _ControlMotion.foldCurve,
                       child: Icon(
                         Icons.chevron_right_rounded,
                         color: ctx.secondary,

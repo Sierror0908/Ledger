@@ -92,7 +92,7 @@ void main() {
     },
   );
   testWidgets(
-    'G add is bound to the displayed ticket and returns there after one save',
+    'G home adds one expense today while keeping yesterday in view',
     (t) async {
       await bootStudio(t);
       final o = ownerOf(t);
@@ -103,7 +103,10 @@ void main() {
       final prior = b.postedTotal(
         b.postedOn(-1).where((e) => e.flow == Flow.expense),
       );
-      final current = b.postedOn(0).length;
+      final todayCount = b.postedOn(0).length;
+      final todayTotal = b.postedTotal(
+        b.postedOn(0).where((e) => e.flow == Flow.expense),
+      );
       await go(t, 2);
       await press(t, '12.30');
       await tap(t, '完成');
@@ -111,9 +114,13 @@ void main() {
       expect(o.day, -1);
       expect(
         b.postedTotal(b.postedOn(-1).where((e) => e.flow == Flow.expense)),
-        prior + 1230,
+        prior,
       );
-      expect(b.postedOn(0).length, current);
+      expect(b.postedOn(0).length, todayCount + 1);
+      expect(
+        b.postedTotal(b.postedOn(0).where((e) => e.flow == Flow.expense)),
+        todayTotal + 1230,
+      );
       expect(t.takeException(), isNull);
     },
   );

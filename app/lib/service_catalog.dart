@@ -306,151 +306,8 @@ final _presets = <String, _ServiceOffer>{
   for (final s in _catalogOffers.entries) s.key: s.value.first,
 };
 
-const _gamesByRegion = <(String, List<String>, List<String>)>[
-  (
-    '国服',
-    [
-      '原神',
-      '崩坏：星穹铁道',
-      '鸣潮',
-      '绝区零',
-      '明日方舟',
-      '恋与深空',
-      '异环',
-      '明日方舟：终末地',
-      '火影忍者',
-      '第五人格',
-      '阴阳师',
-      '光·遇',
-      '无限暖暖',
-      '闪耀暖暖',
-      '如鸢',
-      '胜利女神：新的希望',
-      '未定事件簿',
-      '世界之外',
-      '光与夜之恋',
-      '恋与制作人',
-      '时空中的绘旅人',
-      '崩坏3',
-      '战双帕弥什',
-      '碧蓝航线',
-      '蔚蓝档案',
-      '重返未来：1999',
-      '少女前线2：追放',
-      '尘白禁区',
-      '无期迷途',
-      '蓝色星原：旅谣',
-      '白银之城',
-      '卡厄思梦境',
-      '二重螺旋',
-      '星塔旅人',
-      '物华弥新',
-      '幻塔',
-      '深空之眼',
-      '交错战线',
-      '千年之旅',
-      '嘟嘟脸恶作剧',
-      '乱涂彩世界',
-      '女神异闻录：夜幕魅影',
-      '铃兰之剑：为这和平的世界',
-      '炽焰天穹',
-      '卡拉彼丘',
-      '偶像梦幻祭2',
-      '初音未来：缤纷舞台',
-      '梦想协奏曲！少女乐团派对！',
-      '闪耀！优俊少女',
-      '命运：冠位指定',
-      '公主连结：Re:Dive',
-      '坎公骑冠剑',
-      '梦幻模拟战',
-      '第七史诗',
-      '航海王：壮志雄心',
-      '航海王热血航线',
-      '奇迹暖暖',
-      '以闪亮之名',
-      '崩坏学园2',
-      '白荆回廊',
-      '来自星尘',
-    ],
-    [
-      '王者荣耀',
-      '和平精英',
-      '英雄联盟手游',
-      '金铲铲之战',
-      '三角洲行动',
-      '无畏契约：源能行动',
-      '穿越火线：枪战王者',
-      '使命召唤手游',
-      '暗区突围',
-      'QQ飞车手游',
-      '元梦之星',
-      '天涯明月刀',
-      '地下城与勇士：起源',
-      '欢乐斗地主',
-      '皇室战争',
-      '部落冲突',
-      '荒野乱斗',
-      '蛋仔派对',
-      '我的世界',
-      '永劫无间手游',
-      '逆水寒',
-      '梦幻西游',
-      '大话西游',
-      '率土之滨',
-      '明日之后',
-      '炉石传说',
-      '迷你世界',
-      '球球大作战',
-      '开心消消乐',
-      '三国杀',
-      '三国志·战略版',
-      '万国觉醒',
-      '植物大战僵尸2',
-      '香肠派对',
-      '忍者必须死3',
-    ],
-  ),
-  (
-    '日服',
-    [
-      'Fate/Grand Order',
-      '赛马娘 Pretty Derby',
-      '世界计划：彩色舞台',
-      '邦邦',
-      '学园偶像大师',
-      '碧蓝幻想',
-      '怪物弹珠',
-      '智龙迷城',
-      '迪士尼：扭曲仙境',
-      '小圆',
-      '咒术回战：幻影游行',
-      '刀剑乱舞 ONLINE',
-      '影之诗：超凡世界',
-      '龙珠Z：爆裂激战',
-      '航海王',
-    ],
-    [],
-  ),
-  ('韩服', ['棕色尘埃2', '第七史诗（国际服）', '边狱公司'], []),
-  (
-    '国际服',
-    ['代号鸢', '蔚蓝档案（国际服）', '胜利女神：NIKKE', '宝可梦卡牌 Pocket', '雀魂'],
-    [
-      'PUBG MOBILE',
-      'Roblox',
-      '我的世界（国际版）',
-      'Pokémon GO',
-      'Free Fire',
-      '使命召唤手游（国际服）',
-      '荒野乱斗（国际服）',
-      '部落冲突（国际服）',
-      '皇室战争（国际服）',
-    ],
-  ),
-];
-final _gameList = <String>[
-  for (final (_, anime, popular) in _gamesByRegion) ...[...anime, ...popular],
-];
+const _gamesByRegion = gamesByRegion;
+final _gameList = allGames;
 
 class _GamePrices {
   const _GamePrices(this.publisher, this.code, this.groups);
@@ -2440,6 +2297,27 @@ extension _ServiceRoutes on _OverviewState {
   }
 }
 
+// Localized headings are for browsing and searching only. The catalog keys
+// and the subtype written to a bill always use the original group name.
+const _catalogHeadings = {
+  'AI 工具': 'AI tools',
+  '开发': 'Development',
+  '视频': 'Video',
+  '音乐': 'Music',
+  '游戏': 'Games',
+  '云与存储': 'Cloud storage',
+  '服务器与代理': 'Servers & proxies',
+  '通讯': 'Mobile',
+  '社交': 'Social',
+  '效率': 'Productivity',
+  '学习': 'Learning',
+  '其他': 'Other',
+  '国服': 'China',
+  '日服': 'Japan',
+  '韩服': 'Korea',
+  '国际服': 'Global',
+};
+
 class _ServiceBrowser extends StatefulWidget {
   const _ServiceBrowser(
     this.owner, {
@@ -2458,6 +2336,8 @@ class _ServiceBrowserState extends State<_ServiceBrowser> {
   final search = TextEditingController();
   final focus = FocusNode();
   final scroll = ScrollController();
+  // Each filter remembers its own open groups while this route is alive.
+  final expanded = <(int, String)>{};
   int filter = 0;
   bool visiting = false;
   String get query => search.text.trim();
@@ -2482,20 +2362,29 @@ class _ServiceBrowserState extends State<_ServiceBrowser> {
         .map(_catalogText)
         .where((s) => s.isNotEmpty)
         .toList(growable: false);
-    bool matches(String name) =>
-        query.isEmpty ||
-        (tokens.isNotEmpty &&
-            tokens.every((word) => index[name]!.contains(word)));
+    List<String> matches(String title, List<String> names) {
+      if (query.isEmpty) return names;
+      if (tokens.isEmpty) return const [];
+      final heading = context.english
+          ? _catalogText(_catalogHeadings[title] ?? '')
+          : '';
+      return names
+          .where(
+            (name) => tokens.every(
+              (word) => index[name]!.contains(word) || heading.contains(word),
+            ),
+          )
+          .toList();
+    }
+
     final groups = game
         ? [
             for (final (title, anime, hot) in _gamesByRegion)
               (title, [if (filter != 2) ...anime, if (filter != 1) ...hot]),
           ]
         : _serviceGroups;
-    return [
-      for (final (title, names) in groups)
-        (title, names.where(matches).toList()),
-    ]..removeWhere((g) => g.$2.isEmpty);
+    return [for (final (title, names) in groups) (title, matches(title, names))]
+      ..removeWhere((g) => g.$2.isEmpty);
   }
 
   Future<void> select(Future<bool> Function() next) async {
@@ -2580,7 +2469,7 @@ class _ServiceBrowserState extends State<_ServiceBrowser> {
               ? null
               : IconButton(
                   key: const Key('service-clear'),
-                  tooltip: '清空搜索',
+                  tooltip: ctx.english ? 'Clear search' : '清空搜索',
                   icon: Icon(
                     Icons.cancel_outlined,
                     color: ctx.secondary,
@@ -2597,7 +2486,9 @@ class _ServiceBrowserState extends State<_ServiceBrowser> {
             horizontal: 14,
             vertical: 14,
           ),
-          hintText: game ? '搜索游戏' : '搜索服务',
+          hintText: ctx.english
+              ? (game ? 'Search games' : 'Search services')
+              : (game ? '搜索游戏' : '搜索服务'),
           hintStyle: type(16, color: ctx.secondary),
           hintMaxLines: 1,
         ),
@@ -2662,11 +2553,10 @@ class _ServiceBrowserState extends State<_ServiceBrowser> {
 
   Widget intro() {
     final ctx = context;
+    final en = ctx.english;
     final header = widget.monthly
-        ? '游戏月卡'
-        : game
-        ? '游戏充值'
-        : '添加周期账单';
+        ? (en ? 'Game passes' : '游戏月卡')
+        : ctx.uiLabel(game ? '游戏充值' : '添加周期账单');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2676,7 +2566,7 @@ class _ServiceBrowserState extends State<_ServiceBrowser> {
             alignment: Alignment.centerLeft,
             child: ActionIcon(
               Icons.arrow_back_rounded,
-              '返回',
+              ctx.uiLabel('返回'),
               () => Navigator.pop(ctx),
               raised: true,
               size: 21,
@@ -2699,7 +2589,10 @@ class _ServiceBrowserState extends State<_ServiceBrowser> {
         if (widget.monthly)
           Padding(
             padding: const EdgeInsets.only(left: 8, top: 7),
-            child: Text('每 30 天记一笔', style: type(14, color: ctx.secondary)),
+            child: Text(
+              en ? 'Every 30 days' : '每 30 天记一笔',
+              style: type(14, color: ctx.secondary),
+            ),
           ),
         const SizedBox(height: 17),
         searchField(),
@@ -2728,15 +2621,15 @@ class _ServiceBrowserState extends State<_ServiceBrowser> {
             child: Row(
               children: [
                 shortcut(
-                  '周期收入',
-                  '工资、收租',
+                  en ? 'Income' : '周期收入',
+                  en ? 'Salary, rent' : '工资、收租',
                   mark(ctx.positive, Icons.trending_up_rounded),
                   () => custom(true),
                 ),
                 const SizedBox(width: 8),
                 shortcut(
-                  '游戏月卡',
-                  '原神、星铁',
+                  en ? 'Game pass' : '游戏月卡',
+                  en ? 'Genshin, HSR' : '原神、星铁',
                   mark(const Color(0xffb255c3), Icons.sports_esports_outlined),
                   () => select(
                     () => host._serviceGrid(game: true, monthly: true),
@@ -2744,8 +2637,8 @@ class _ServiceBrowserState extends State<_ServiceBrowser> {
                 ),
                 const SizedBox(width: 8),
                 shortcut(
-                  '自己填一个',
-                  '房租、保险',
+                  en ? 'Custom bill' : '自己填一个',
+                  en ? 'Rent, insurance' : '房租、保险',
                   mark(ctx.text, Icons.add_rounded, neutral: true),
                   () => custom(false),
                 ),
@@ -2758,15 +2651,16 @@ class _ServiceBrowserState extends State<_ServiceBrowser> {
   }
 
   Widget fallback({bool income = false, bool payment = false}) {
+    final en = context.english;
     final title = payment
-        ? '信用卡还款'
+        ? (en ? 'Credit card payment' : '信用卡还款')
         : income
-        ? '添加周期收入'
+        ? (en ? 'Add recurring income' : '添加周期收入')
         : game
         ? widget.monthly
-              ? '手动添加月卡'
-              : '手动记一笔'
-        : '添加周期支出';
+              ? (en ? 'Add a game pass' : '手动添加月卡')
+              : (en ? 'Add manually' : '手动记一笔')
+        : (en ? 'Add recurring expense' : '添加周期支出');
     return Semantics(
       button: true,
       child: GestureDetector(
@@ -2884,10 +2778,116 @@ class _ServiceBrowserState extends State<_ServiceBrowser> {
     );
   }
 
+  Widget heading(String title, int count, int columns) {
+    final foldable = query.isEmpty && count > columns;
+    final group = (filter, title);
+    final open = expanded.contains(group);
+    final name = context.english ? _catalogHeadings[title] ?? title : title;
+    void toggle() {
+      focus.unfocus();
+      host.tick();
+      setState(() {
+        if (open) {
+          expanded.remove(group);
+        } else {
+          expanded.add(group);
+        }
+      });
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(left: 22, right: 18),
+      child: _FoldHeading(
+        title: name,
+        toggleKey: Key('catalog-toggle-$title'),
+        open: open,
+        duration: _foldDuration(context, host.reduce),
+        toggle: foldable ? toggle : null,
+        heading: Row(
+          children: [
+            Flexible(
+              child: Text(
+                name,
+                style: type(15, color: context.secondary, weight: strong),
+              ),
+            ),
+            const SizedBox(width: 7),
+            Text(
+              '$count',
+              key: Key('catalog-count-$title'),
+              style: type(12.5, color: context.secondary),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget grid(String title, List<String> names, int columns) {
+    final rows = (names.length + columns - 1) ~/ columns;
+    final height = game ? 108.0 : 103.0;
+    final open = query.isNotEmpty || expanded.contains((filter, title));
+    // A long game group may be several screens high. Animate only what can
+    // be seen below the tapped heading, then expose the rest for scrolling.
+    final reveal = math.min(
+      rows - 1,
+      MediaQuery.sizeOf(context).height / height,
+    );
+    // Keep the shelf lazy. The first row never moves and only the final
+    // revealed row is clipped. Icons keep their size as the section opens.
+    final built = <int, Widget>{};
+    Widget row(int index) => built.putIfAbsent(
+      index,
+      () => SizedBox(
+        height: height,
+        child: _foldRow(columns, 8, (column) {
+          final i = index * columns + column;
+          return i < names.length
+              ? tile(names[i], title)
+              : const SizedBox.shrink();
+        }),
+      ),
+    );
+    return SliverPadding(
+      key: ValueKey(title),
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      sliver: _FoldReveal(
+        key: ValueKey((filter, query.isEmpty)),
+        open: open,
+        duration: _foldDuration(context, host.reduce),
+        builder: (progress) {
+          final visible = progress == 1
+              ? rows.toDouble()
+              : 1 + reveal * progress;
+          return SliverList.builder(
+            itemCount: visible.ceil(),
+            itemBuilder: (_, index) {
+              final child = row(index);
+              if (index == 0) return child;
+              if (index + 1 <= visible) {
+                return open ? child : IgnorePointer(child: child);
+              }
+              return ClipRect(
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  heightFactor: visible - index,
+                  child: IgnorePointer(child: child),
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final data = results;
     final safe = MediaQuery.paddingOf(context);
+    final width = MediaQuery.sizeOf(context).width - safe.horizontal;
+    final largeText = MediaQuery.textScalerOf(context).scale(13) > 16;
+    final columns = width < (largeText ? 380 : 350) ? 3 : 4;
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: context.dark
           ? SystemUiOverlayStyle.light
@@ -2915,43 +2915,9 @@ class _ServiceBrowserState extends State<_ServiceBrowser> {
                   ),
                   for (final (title, names) in data) ...[
                     SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(22, 22, 22, 14),
-                        child: Row(
-                          children: [
-                            Text(
-                              title,
-                              style: type(
-                                15,
-                                color: context.secondary,
-                                weight: strong,
-                              ),
-                            ),
-                            if (game) ...[
-                              const SizedBox(width: 7),
-                              Text(
-                                '${names.length}',
-                                key: Key('catalog-count-$title'),
-                                style: type(12.5, color: context.secondary),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
+                      child: heading(title, names.length, columns),
                     ),
-                    SliverPadding(
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                      sliver: SliverGrid.builder(
-                        key: ValueKey(title),
-                        itemCount: names.length,
-                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 4,
-                          mainAxisExtent: game ? 108 : 103,
-                          crossAxisSpacing: 4,
-                        ),
-                        itemBuilder: (_, i) => tile(names[i], title),
-                      ),
-                    ),
+                    grid(title, names, columns),
                   ],
                   if (data.isEmpty)
                     SliverToBoxAdapter(
@@ -3012,7 +2978,13 @@ class _CatalogChip extends StatelessWidget {
             borderRadius: BorderRadius.circular(26),
           ),
           child: Text(
-            text,
+            context.english
+                ? switch (text) {
+                    '二次元' => 'Anime',
+                    '热门' => 'Popular',
+                    _ => context.uiLabel(text),
+                  }
+                : text,
             style: type(
               14,
               weight: semibold,

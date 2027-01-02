@@ -47,6 +47,12 @@ Future<void> _settings(WidgetTester t) async {
   await _press(t, find.byIcon(Icons.settings_outlined));
 }
 
+Future<void> _scrollExpensesToBottom(WidgetTester t) async {
+  await t.drag(_key('catalog-false'), const Offset(0, -500));
+  await t.pumpAndSettle();
+  expect(_key('category-game').hitTestable(), findsOneWidget);
+}
+
 Future<void> _accounts(WidgetTester t) async {
   await _press(t, _key('dock-search'));
   await t.enterText(_key('global-query'), '账户管理');
@@ -57,6 +63,91 @@ Future<void> _accounts(WidgetTester t) async {
 void main() {
   setUp(() => setBookDay(sampleDay));
   testWidgets(
+    'the merchant shortcut scrolls with expenses and is absent on income',
+    (t) async {
+      final b = await _start(t);
+      final before = jsonEncode(encodeBook(b));
+      await _settings(t);
+      await _press(t, _key('book-settings'));
+      final grid = _key('catalog-false');
+      final footer = _key('merchant-settings');
+      expect(_key('category-food').hitTestable(), findsOneWidget);
+      expect(footer.hitTestable(), findsNothing);
+      await _scrollExpensesToBottom(t);
+      expect(find.descendant(of: grid, matching: footer), findsOneWidget);
+      expect(footer.hitTestable(), findsOneWidget);
+      final rect = t.getRect(footer);
+      expect(rect.height, greaterThanOrEqualTo(48));
+      expect(rect.top, greaterThan(t.getBottomLeft(_key('category-game')).dy));
+      await _press(t, footer);
+      expect(_key('merchant-category-food'), findsOneWidget);
+      expect(footer, findsNothing);
+      await back(t);
+      expect(t.getRect(footer), rect);
+      await _press(t, find.text('收入'));
+      expect(_key('category-pay').hitTestable(), findsOneWidget);
+      expect(footer, findsNothing);
+      await _press(t, find.text('支出'));
+      t.view.physicalSize = const Size(390, 844);
+      t.platformDispatcher.textScaleFactorTestValue = 1;
+      await t.pumpAndSettle();
+      final first = t.getRect(_key('category-food'));
+      final fourth = t.getRect(_key('category-market'));
+      expect(fourth.top, first.top);
+      expect(
+        t.getTopLeft(_key('category-daily')).dy,
+        greaterThan(first.bottom),
+      );
+      expect(footer.hitTestable(), findsOneWidget);
+      expect(t.getRect(footer).left, first.left);
+      expect(t.getRect(footer).right, closeTo(fourth.right, .01));
+      await back(t);
+      expect(_key('book-settings').hitTestable(), findsOneWidget);
+      expect(jsonEncode(encodeBook(b)), before);
+    },
+  );
+
+  testWidgets(
+    'a hidden expense category never opens another category’s merchants',
+    (t) async {
+      final b = await _start(t);
+      b.categories.firstWhere((c) => c.id == 'game').hidden = true;
+      b.touch();
+      await _settings(t);
+      await _press(t, _key('book-settings'));
+      await _scrollExpensesToBottom(t);
+      expect(_key('merchant-settings'), findsOneWidget);
+      await _press(t, _key('category-game'));
+      expect(_key('save-category'), findsOneWidget);
+      expect(find.text('常用商家').hitTestable(), findsNothing);
+      await back(t);
+      expect(_key('merchant-settings').hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'hidden expense categories cannot loop back through the merchant picker',
+    (t) async {
+      final b = await _start(t);
+      for (final c in b.categories.where((c) => !c.income)) {
+        c.hidden = true;
+      }
+      b.touch();
+      await _settings(t);
+      await _press(t, _key('book-settings'));
+      await _scrollExpensesToBottom(t);
+      expect(_key('merchant-settings'), findsNothing);
+      await _press(t, _key('category-game'));
+      expect(_key('save-category'), findsOneWidget);
+      expect(find.text('常用商家'), findsNothing);
+      await back(t);
+      expect(_key('catalog-false'), findsOneWidget);
+      await back(t);
+      expect(_key('book-settings').hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'merchant rule and artwork sheets preserve a draft but Back discards it',
     (t) async {
       final b = await _start(t);
@@ -66,9 +157,19 @@ void main() {
       b.touch();
       await _settings(t);
       await _press(t, _key('book-settings'));
+      await _scrollExpensesToBottom(t);
       await _press(t, _key('merchant-settings'));
       await _press(t, _key('merchant-category-train'));
       final shop = _key('merchant-item-加油站');
+      // At large text sizes the third row is built only when scrolled into view.
+      await t.scrollUntilVisible(
+        shop,
+        180,
+        scrollable: find.ancestor(
+          of: _key('merchant-category-train'),
+          matching: find.byType(Scrollable),
+        ),
+      );
       await _press(t, shop);
       final before = jsonEncode(encodeBook(b));
       final field = _key('merchant-name');
@@ -213,7 +314,7 @@ void main() {
     (t) async {
       final b = await _start(t);
       await _settings(t);
-      await _press(t, _key('book-settings'));
+      await _press(t, _key('budget-settings'));
       final budgets = (b.budget, b.weekBudget, b.weekStart, b.statementDay);
       await _press(t, _key('weekly-budget'));
       await _press(t, _key('amount-9'));
@@ -250,7 +351,6 @@ void main() {
       final dynamic host = t.state(find.byType(Overview));
       final prefs = host.prefs as Map;
       await _settings(t);
-      await _press(t, _key('appearance'));
       await _press(t, _key('layout'));
       final left = find.text('左边小卡');
       final pair = (prefs['indicator.0'], prefs['indicator.1']);
@@ -263,8 +363,7 @@ void main() {
       expect((prefs['indicator.0'], prefs['indicator.1']), ('net', 'week'));
       await back(t);
       expect(_key('layout').hitTestable(), findsOneWidget);
-      await back(t);
-      expect(_key('appearance').hitTestable(), findsOneWidget);
+      expect(_key('appearance'), findsOneWidget);
     },
   );
 }

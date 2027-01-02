@@ -901,7 +901,11 @@ extension _ObligationUi on _OverviewState {
           _Section([
             _Option('从', null, value: book.nameOf(e.account)),
             _Option('到', null, value: book.nameOf(e.to)),
-            _Option('发生时间', null, value: '${stamp(dateAt(e.day))} ${e.time}'),
+            _Option(
+              e.dateOnly ? '日期' : '发生时间',
+              null,
+              value: e.dated(stamp(dateAt(e.day))),
+            ),
             if (fee != null)
               _Option('利息和费用', null, value: visibleCash(fee.raw, fee.unit)),
             if (e.note.isNotEmpty) _Option('备注', null, value: e.note),

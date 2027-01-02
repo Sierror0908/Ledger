@@ -132,7 +132,7 @@ void main() {
       final first = j.book;
       await hit(t, by('tab-4'));
       await hit(t, find.byIcon(Icons.settings_outlined));
-      await hit(t, by('appearance'));
+      await hit(t, by('app-lock'));
       await hit(t, by('amount-private'));
       expect(by('switch-style'), findsNothing);
       expect(owner().studio, isFalse);
@@ -442,7 +442,7 @@ void main() {
       final j = await _Journey.start(t);
       await hit(t, by('dock-search'));
       await hit(t, find.text('全部设置'));
-      await hit(t, by('book-settings'));
+      await hit(t, by('budget-settings'));
       await hit(t, by('monthly-budget'));
       await _setAmount(t, '300');
       await hit(t, by('weekly-budget'));

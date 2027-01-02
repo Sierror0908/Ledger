@@ -77,6 +77,8 @@ void main() {
       );
       final host = ownerOf(t);
       await openAction(t, '全部设置');
+      await t.ensureVisible(id('appearance'));
+      await t.pumpAndSettle();
       await tap(t, const Key('appearance'));
       await tap(t, const Key('control-style'));
       final choices = ['简约', '液态玻璃', '青野', '霜露', '金穗'];

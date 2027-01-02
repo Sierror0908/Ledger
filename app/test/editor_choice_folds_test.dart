@@ -10,6 +10,45 @@ void main() {
   setUp(() => setBookDay(sampleDay));
 
   testWidgets(
+    'quick category, subcategory and merchant rows share column edges',
+    (t) async {
+      await boot(t, classic: true);
+      final dynamic owner = t.state(find.byType(Overview));
+      final LedgerBook b = owner.book;
+      final item = b.templates.firstWhere((e) => e.entry.raw == 1590);
+      await hit(t, by('drawer-grip'));
+      await hit(t, find.text('随手记'));
+      await hit(t, by('quick-edit-${item.entry.id}'));
+      expect(item.active, isTrue);
+
+      void sameColumn(String a, String b) {
+        final first = t.getRect(by(a)), next = t.getRect(by(b));
+        expect(first.bottom, lessThan(next.top));
+        expect(first.left, closeTo(next.left, .01));
+        expect(first.right, closeTo(next.right, .01));
+      }
+
+      final toggle = by('quick-cat-toggle');
+      final start = t.getRect(by('quick-cat-food'));
+      expect(t.getSize(toggle).height, greaterThanOrEqualTo(48));
+      expect(t.getBottomLeft(toggle).dy, lessThanOrEqualTo(start.top));
+      await hit(t, toggle);
+      expect(t.getRect(by('quick-cat-food')), start);
+      sameColumn('quick-cat-food', 'quick-cat-daily');
+      sameColumn('quick-cat-coffee', 'quick-cat-home');
+      sameColumn('quick-cat-market', 'quick-cat-game');
+      await hit(t, by('quick-cat-food'));
+      await hit(t, toggle);
+      await hit(t, by('quick-sub-toggle'));
+      sameColumn('quick-sub-quick_food_0', 'quick-sub-quick_food_3');
+      sameColumn('quick-sub-quick_food_2', 'quick-sub-quick_food_5');
+      await hit(t, by('quick-shop-toggle'));
+      sameColumn('quick-clear-shop', 'quick-shop-麦当劳');
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'a quick template keeps a deep category, child and unbound option visible',
     (t) async {
       await boot(
@@ -36,7 +75,9 @@ void main() {
       await hit(t, by('quick-sub-quick_food_5'));
       await hit(t, by('quick-sub-toggle'));
       expect(by('quick-sub-quick_food_5'), findsOneWidget);
-      expect(by('quick-sub-quick_food_0'), findsNothing);
+      // The header now leaves room for a first choice alongside the deep one.
+      expect(by('quick-sub-quick_food_0'), findsOneWidget);
+      expect(by('quick-sub-quick_food_1'), findsNothing);
       await hit(t, by('quick-shop-toggle'));
       expect(by('quick-more-shop'), findsOneWidget);
       await hit(t, by('quick-clear-shop'));

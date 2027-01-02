@@ -107,8 +107,17 @@ extension _ClassicChat on _AssistantState {
     final span = result.span;
     if (span == null) {
       if (practice) return result.text;
-      if (result.action == '账单提醒') return '在「设置」→「账单提醒」里调整时间。点这里打开。';
-      if (result.action == '数据与备份') return '在「设置」→「数据与备份」里导入或导出账本。点这里打开。';
+      if (result.action == SettingPage.reminders.command) {
+        return ledgerHelp['reminder']!.$2;
+      }
+      if (result.action == SettingPage.data.command) {
+        return '${SettingPage.data.path}，可导入数据、导出数据或从备份恢复。';
+      }
+      for (final page in SettingPage.available) {
+        if (result.action == page.command && page.title != page.command) {
+          return '可以直接打开「${page.title}」。';
+        }
+      }
       return result.text;
     }
     final natural = span == Period.month.at(span.start);
@@ -138,7 +147,7 @@ extension _ClassicChat on _AssistantState {
     bool waiting = false,
   }) {
     final ink = user ? context.surface : context.text;
-    final activity = entry?['action'] as String? ?? '';
+    final activity = _visibleCommand(entry?['action']);
     final count = entry?['count'] as int? ?? 0;
     final tap = entry == null
         ? null
@@ -165,7 +174,9 @@ extension _ClassicChat on _AssistantState {
           child: Container(
             key: greeting ? const Key('chat-intro') : null,
             constraints: BoxConstraints(
-              maxWidth: MediaQuery.sizeOf(context).width - 72,
+              maxWidth:
+                  MediaQuery.sizeOf(context).width -
+                  (entry?['chart'] != null && !user ? 32 : 72),
             ),
             padding: const EdgeInsets.fromLTRB(15, 11, 15, 12),
             decoration: BoxDecoration(
@@ -726,7 +737,10 @@ extension _ClassicChat on _AssistantState {
                     : classicConversation(),
               ),
               if (!hidden) ...[
-                if (!compact) classicPromptBar(ctx),
+                if (!compact) ...[
+                  const SizedBox(height: 10),
+                  classicPromptBar(ctx),
+                ],
                 classicMessageField(ctx, room),
               ],
             ],
@@ -1122,7 +1136,22 @@ extension _ClassicAssistantSetup on _OverviewState {
               key: const Key('assistant-key'),
             ),
             _ServiceRow(
-              '在线回答',
+              '模型',
+              () => run(() => _pickModel(stored)),
+              icon: Icons.memory_outlined,
+              value:
+                  model?.title ?? (online.model.isEmpty ? '选择' : online.model),
+              key: const Key('assistant-model'),
+            ),
+            if (online.effort != null)
+              _ServiceRow(
+                '思考强度',
+                () => run(pickEffort),
+                icon: Icons.lightbulb_outline_rounded,
+                value: effortNames[online.effort]!,
+              ),
+            _ServiceRow(
+              '默认在线回答',
               () => run(() async {
                 if (active) {
                   setPreference('respondOnline', false);
@@ -1144,21 +1173,6 @@ extension _ClassicAssistantSetup on _OverviewState {
               on: active,
               key: const Key('assistant-online'),
             ),
-            _ServiceRow(
-              '模型',
-              () => run(() => _pickModel(stored)),
-              icon: Icons.memory_outlined,
-              value:
-                  model?.title ?? (online.model.isEmpty ? '选择' : online.model),
-              key: const Key('assistant-model'),
-            ),
-            if (online.effort != null)
-              _ServiceRow(
-                '思考强度',
-                () => run(pickEffort),
-                icon: Icons.lightbulb_outline_rounded,
-                value: effortNames[online.effort]!,
-              ),
           ], space: 18),
           _Section([
             _ServiceRow(
@@ -1196,8 +1210,8 @@ extension _ClassicAssistantSetup on _OverviewState {
       help: const [
         ('本机回答', '在本机查询收支、预算和周期账单，离线可用。'),
         ('保留对话', '本机和在线各保留最近 100 轮，关闭后清空。'),
-        ('在线回答', '先发送问题。需要账本数据时，可先核对日期、字段和明细数量，再决定是否发送。'),
-        ('账本权限', '允许读取不会授权改账。新增、修改、删除都需要逐笔确认。'),
+        ('默认在线回答', '普通聊天发送当前问题。查账前可核对日期、字段和明细数量，已授权范围内不重复询问。'),
+        ('账本权限', '默认只读。选「修改需批准」后，可逐笔核对并确认普通收支的新增、修改或删除。'),
         ('思考强度', '支持的模型可在输入框内切换。强度越高，通常等待越久，也可能增加费用。'),
       ],
     );
@@ -1354,8 +1368,7 @@ class _CredentialSheetState extends State<_CredentialSheet>
         throw const ServiceFailure('移除失败');
       }
       if (!mounted) return;
-      if (canonical(online.speechDestination.root) == endpoint &&
-          !owner.localSemantics) {
+      if (canonical(online.speechDestination.root) == endpoint) {
         owner.setPreference('speechCleanup', '');
       }
       if (canonical(online.root) == endpoint) {
@@ -1496,7 +1509,6 @@ class _CredentialSheetState extends State<_CredentialSheet>
         }
         prefs['model.$profile'] = id;
         prefs['respondOnline'] = test && online.enabled(Online.chat);
-        prefs[_Setup.api.confirmed] = true;
       }
       final ok = await owner.persist(settingsOnly: true);
       if (!mounted) return;
@@ -1737,8 +1749,11 @@ class _CredentialSheetState extends State<_CredentialSheet>
             busy: loading && !fetching,
             key: const Key('test-service'),
           ),
+          const SizedBox(height: 8),
           Wrap(
             alignment: WrapAlignment.spaceEvenly,
+            spacing: 8,
+            runSpacing: 8,
             children: [
               TextButton(
                 key: const Key('save-service-offline'),

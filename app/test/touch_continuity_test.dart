@@ -58,6 +58,26 @@ void main() {
     expect(t.getCenter(key('dock-lens')).dx, closeTo(target.dx, .1));
   });
 
+  testWidgets('a normal push reverses without jumping when interrupted', (
+    t,
+  ) async {
+    await boot(t, classic: true);
+    await t.tap(key('dock-search'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 75));
+    final input = key('global-query');
+    final nav = Navigator.of(t.element(input));
+    final before = t.getCenter(input);
+    nav.pop();
+    await t.pump();
+    expect(t.getCenter(input).dx, closeTo(before.dx, .5));
+    await t.pump(const Duration(milliseconds: 28));
+    final after = t.getCenter(input);
+    expect(after.dx - before.dx, inInclusiveRange(0.0, 38.0));
+    await t.pumpAndSettle();
+    expect(input, findsNothing);
+  });
+
   testWidgets('both predictive edges can cancel and commit without jumping', (
     t,
   ) async {

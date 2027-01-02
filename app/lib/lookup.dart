@@ -1,15 +1,57 @@
 part of 'main.dart';
 
 // Keep old search terms and actions from saved conversations working.
-String _commandTitle(String title) => switch (title.toLowerCase()) {
-  '语音包' || '离线语音' || '语音识别' || 'voice pack' || 'speech pack' => '语音识别包',
-  '待扣账单' || '代扣账单' || '周期与计划' || 'recurring bills' => '周期账单',
-  '洞察与建议' || '洞察和建议' || '洞察' || 'insights' || 'suggestions' => '建议',
-  _ => title,
-};
+String _commandTitle(String title) =>
+    previousSettingNames[title]?.command ??
+    switch (title.toLowerCase()) {
+      '电脑助手' || '连接电脑' => SettingPage.computer.command,
+      '分类管理' => SettingPage.book.command,
+      '快捷操作' || '操作反馈' || '长按加号' => SettingPage.gestures.command,
+      '导入数据' ||
+      '导入账单' ||
+      '导入流水' ||
+      '追加账单' ||
+      '选择流水文件' ||
+      '复制整理提示词' ||
+      '从备份恢复' => SettingPage.data.command,
+      '切换账本' || '查看示例账本' || '使用个人账本' => SettingPage.sample.command,
+      '隐私' => SettingPage.lock.command,
+      '币种与汇率' || '汇率' => SettingPage.rates.command,
+      '语音和图片' || '图片和语音' || '图片与语音' => SettingPage.cleanup.command,
+      'ai 助手' => SettingPage.assistant.command,
+      '语音包' || '离线语音' || '语音识别' || 'voice pack' || 'speech pack' => '语音识别包',
+      '待扣账单' || '代扣账单' || '周期与计划' || 'recurring bills' => '周期账单',
+      '洞察与建议' || '洞察和建议' || '洞察' || 'insights' || 'suggestions' => '建议',
+      '支付通知记账' ||
+      '支付通知' ||
+      '支付成功页' ||
+      '待确认支付' ||
+      'payment capture' ||
+      'payment alerts' => SettingPage.payments.command,
+      '布局' ||
+      '概览布局' ||
+      '界面布置' ||
+      '首页布局' ||
+      '报告布局' ||
+      '编辑布局' => SettingPage.layout.command,
+      _ => title,
+    };
+
+// Keep saved shortcuts and chat history intact while their destination is
+// unavailable. In particular, don't present a button that falls back to Settings.
+String _visibleCommand(Object? title) {
+  if (title is! String) return '';
+  if (!paymentCaptureEnabled &&
+      _commandTitle(title) == SettingPage.payments.command) {
+    return '';
+  }
+  return title;
+}
 
 typedef _Destination = ({
+  // Saved shortcuts keep their stable command name when the screen is renamed.
   String title,
+  String label,
   IconData icon,
   VoidCallback open,
   String keys,
@@ -42,7 +84,7 @@ extension _Find on _OverviewState {
       IconData icon,
       VoidCallback action, [
       String keys = '',
-    ]) => (title: title, icon: icon, open: action, keys: keys);
+    ]) => (title: title, label: title, icon: icon, open: action, keys: keys);
     return {
       '记一笔': [
         item(
@@ -90,12 +132,7 @@ extension _Find on _OverviewState {
         ),
       ],
       '看账': [
-        item(
-          '周期账单',
-          Icons.calendar_month_rounded,
-          plansPage,
-          '服务 按月 计划 待扣 代扣 订阅',
-        ),
+        _settingsCommand(SettingPage.recurring),
         item('欠款', Icons.receipt_long_outlined, debtPage, '借入 还款 分期'),
         item(
           '别人欠我',
@@ -129,7 +166,9 @@ extension _Find on _OverviewState {
           '图片识别',
           Icons.image_search_rounded,
           scanReceipt,
-          '截图 照片 账单识别 支付凭证 支付通知 付款 OCR',
+          paymentCaptureEnabled
+              ? '截图 照片 账单识别 支付凭证 支付通知 付款 OCR'
+              : '截图 照片 账单识别 支付凭证 付款 OCR',
         ),
         item('每月预算', Icons.track_changes_rounded, budget, '额度 限额'),
         item(
@@ -144,97 +183,33 @@ extension _Find on _OverviewState {
           () => budgetPage(weekly: true),
           '周一 周日 周起点',
         ),
-        item('分类', Icons.grid_view_rounded, manageCategories, '子类 类别'),
+        _settingsCommand(SettingPage.book),
         item('账户管理', Icons.credit_card_rounded, accountsPage, '其他 币种'),
-        item('数据与备份', Icons.inventory_2_outlined, backupPage, '恢复 导出 导入 文件'),
         item(
           '金额隐私',
           hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined,
           () => change(() => hidden = !hidden),
           '隐藏 显示金额',
         ),
-        item(
-          '汇率与币价',
-          Icons.currency_exchange_rounded,
-          ratesPage,
-          '币种 外币 折合 报价',
-        ),
-        item('账单提醒', Icons.notifications_none_rounded, reminderPage, '提醒 通知'),
         item('桌面组件', Icons.widgets_outlined, widgetPage, '小组件 今日 月'),
         item('长按直达', Icons.touch_app_rounded, chooseFavorite, '搜索 快捷'),
-        item(
-          '支付通知记账',
-          Icons.notifications_active_outlined,
-          paymentPage,
-          '微信 支付宝 自动记账 待确认',
-        ),
-        item(
-          '常用商家',
-          Icons.storefront_outlined,
-          () => merchantShortcuts(),
-          '商户 快捷 排序 添加 删除',
-        ),
+        _settingsCommand(SettingPage.merchants),
         item(
           '语音识别包',
           Icons.graphic_eq_rounded,
           speechPackSettings,
           '语音包 离线语音 离线识别 语音记账 语音转文字 转写 听写 语音模型 识别模型 语音下载 导入语音包 魔搭 ModelScope X-ASR GitHub 备用下载 ZIP Speech pack Voice pack Speech recognition',
         ),
-        item(
-          '语音整理',
-          Icons.mic_none_rounded,
-          openSpeechSettings,
-          '语音记账 转写后整理 端侧模型 在线整理 Qwen3',
-        ),
-        item(
-          '图片整理',
-          Icons.image_outlined,
-          receiptSettings,
-          '图片识别设置 截图整理 照片整理 票据整理 快速整理 端侧模型 在线整理 OCR Receipt cleanup',
-        ),
-        item('待设置项', Icons.checklist_rounded, setupPage, '清单 预算 周期 提醒'),
-        item('电脑助手', Icons.computer_rounded, phoneAgent, '局域网 MCP Agent 整理账单'),
-        item('联网', Icons.language_rounded, onlinePage, '网络 隐私'),
-        if (classic)
-          item(
-            '应用锁',
-            Icons.lock_outline_rounded,
-            gateSettings,
-            '隐私 指纹 保护 生物识别',
-          ),
-        if (classic)
-          item(
-            '语言',
-            Icons.translate_rounded,
-            chooseLanguage,
-            'English 中文 language',
-          ),
-        item(
-          '助手设置',
-          Icons.smart_toy_outlined,
-          assistantSettings,
-          'AI 密钥 服务商 DeepSeek Gemini 模型',
-        ),
-        item(
-          '外观',
-          Icons.palette_outlined,
-          appearancePage,
-          '深色 浅色 隐藏 触感 振动 保护膜 日历水池 控件样式 底栏 简约 液态玻璃 青野 霜露 金穗',
-        ),
-        item(
-          '界面布置',
-          Icons.dashboard_customize_outlined,
-          layoutPage,
-          '概览布局 快捷 手势 小卡 预算吊牌 今日价签',
-        ),
+        for (final page in SettingPage.available)
+          if (page != SettingPage.recurring &&
+              page != SettingPage.book &&
+              page != SettingPage.merchants &&
+              (classic ||
+                  page != SettingPage.lock &&
+                      page != SettingPage.language &&
+                      page != SettingPage.gestures))
+            _settingsCommand(page),
         item('建议', LucideIcons.lightbulb, manageInsights, '管理建议 建议类型 显示建议 洞察'),
-        item('记账设置', Icons.book_outlined, bookSettings, '分类 计划 预算'),
-        item(
-          '版本与来源',
-          Icons.info_outline_rounded,
-          aboutPage,
-          '关于 升级 更新 下载新版 国内镜像 蓝奏云 提取码 GitHub Release',
-        ),
         item(
           '全部设置',
           classic ? Icons.settings_outlined : Icons.tune_rounded,
@@ -243,6 +218,18 @@ extension _Find on _OverviewState {
         ),
       ],
     };
+  }
+
+  _Destination _settingsCommand(SettingPage page) {
+    final (icon, _, _) = _setting(page);
+    return (
+      title: page.command,
+      // The existing “随手记” command records an entry. This one edits templates.
+      label: page == SettingPage.templates ? page.command : page.title,
+      icon: icon,
+      open: () => visitSetting(page),
+      keys: '${page.title} ${page.keywords}',
+    );
   }
 
   void runCommand(String title) {
@@ -440,7 +427,7 @@ class _SearchViewState extends State<_SearchView> {
           '分类',
           '账单提醒',
           '外观',
-          '界面布置',
+          SettingPage.layout.command,
           '长按直达',
           '全部设置',
         ])
@@ -457,7 +444,7 @@ class _SearchViewState extends State<_SearchView> {
       '转账' || '外观' || '全部设置' => const Color(0xff596783),
       '游戏充值' => const Color(0xffbe3ee1),
       '加账单' || '周期账单' || '欠款' || '欠款借出' || '账单提醒' => const Color(0xffc14818),
-      '别人欠我' || '分类' || '界面布置' => const Color(0xff008f98),
+      '别人欠我' || '分类' || '页面布局' => const Color(0xff008f98),
       '问助手' => const Color(0xffe16a47),
       _ => const Color(0xff0568ed),
     };
@@ -526,10 +513,10 @@ class _SearchViewState extends State<_SearchView> {
                                 '欠款借出' => '记一笔欠款或借出',
                                 '分类' => '分类管理',
                                 '长按直达' => '长按搜索直达',
-                                _ => destination.title,
+                                _ => destination.label,
                               }),
                               child: fitText(
-                                ctx.uiLabel(destination.title),
+                                ctx.uiLabel(destination.label),
                                 ctx.classic
                                     ? type(12.5)
                                     : type(13.5, weight: semibold),
@@ -570,7 +557,7 @@ class _SearchViewState extends State<_SearchView> {
           (d) =>
               term.isEmpty ||
               d.title == _commandTitle(term) ||
-              '${d.title} ${d.keys} ${context.uiLabel(d.title)}'
+              '${d.title} ${d.keys} ${context.uiLabel(d.title)} ${context.uiLabel(d.label)}'
                   .toLowerCase()
                   .contains(term),
         )

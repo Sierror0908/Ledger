@@ -2,7 +2,8 @@
 
 Ledger 使用 [AGPL-3.0-only](LICENSE)。以下项目保留各自的许可和版权声明。
 
-- Flutter、Dart、material_ui、crypto 及其他依赖的版本见 [pubspec.lock](app/pubspec.lock)。在应用「设置 → 关于」点版本号查看开源许可。随发行提供的源码压缩包另含构建时生成的 `FLUTTER-NOTICES.txt`。
+- Flutter、Dart、material_ui、crypto 及其他依赖的版本见 [pubspec.lock](app/pubspec.lock)。在应用「设置 → 关于 → 开源许可」可查看。随发行提供的源码压缩包另含构建时生成的 `FLUTTER-NOTICES.txt`。
+- Excel 文件由本机生成，使用 [archive](https://pub.dev/packages/archive)（MIT）打包工作簿。
 - 相册图片方向使用 AndroidX ExifInterface 1.4.1 读取，遵循 [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)。
 - [Lucide](https://lucide.dev/license)、Feather 与 flutter_lucide 的许可见 [Lucide-LICENSE.txt](app/assets/Lucide-LICENSE.txt)。界面还使用 Flutter 提供的 Material Icons 和设备系统字体。
 - 汇率由 [ExchangeRate-API](https://www.exchangerate-api.com/) 提供，数字资产报价来自 [CoinGecko](https://www.coingecko.com/)。
@@ -21,8 +22,3 @@ Ledger 使用 [AGPL-3.0-only](LICENSE)。以下项目保留各自的许可和版
 - [X-ASR-zh-en](https://huggingface.co/GilgameshWind/X-ASR-zh-en) 来自 GilgameshWind 的 [X-ASR](https://github.com/Gilgamesh-J/X-ASR) 项目。Ledger 使用 k2-fsa 发布的 [480 ms 中英流式 INT8 模型](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models)，权重未修改。1.1.1 起作为独立可选 ZIP 分发，内含来源说明与 Apache-2.0 许可。
 - Android 推理使用 [sherpa-onnx 2.0.4](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4)。模型和接口使用 [Apache License 2.0](app/android/app/src/main/assets/Apache-2.0.txt)。运行库包含 Microsoft [ONNX Runtime](https://github.com/microsoft/onnxruntime)。
 - ONNX Runtime 的 MIT 许可见 [ONNXRuntime-LICENSE.txt](app/android/app/src/main/assets/ONNXRuntime-LICENSE.txt)。
-
-## 可选的语音和图片整理
-
-- 客户端使用 [Google AI Edge LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM) 的 Android 运行库 0.20.1，采用 [Apache License 2.0](app/android/app/src/main/assets/Apache-2.0.txt)。
-- [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) 的 [LiteRT Community INT4 版本](https://huggingface.co/litert-community/Qwen3-0.6B-int4/tree/677c3daa175e7950962460ef052355a7f92e3049) 按需获取。采用 Apache License 2.0，未随 APK、源码或账本备份分发。

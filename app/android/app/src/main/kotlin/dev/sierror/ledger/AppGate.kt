@@ -33,7 +33,11 @@ import io.flutter.plugin.common.MethodChannel
 import kotlin.math.roundToInt
 
 /** Device-local policy. Never exported with a book or inherited from a restore. */
-internal class AppGate(private val activity: Activity, private val released: () -> Unit) {
+internal class AppGate(
+    private val activity: Activity,
+    private val released: () -> Unit,
+    private val denied: () -> Unit = {},
+) {
     companion object {
         const val credentialRequest = 843
         private const val PREFS = "ledger_local_gate"
@@ -52,6 +56,7 @@ internal class AppGate(private val activity: Activity, private val released: () 
     private var unlocked = !enabled(activity)
     private val content get() = activity.findViewById<ViewGroup>(android.R.id.content)
     val locked get() = enabled(activity) && (!unlocked || shield != null)
+    val awaitingCredential get() = credential
     private val coverFlags = WindowManager.LayoutParams.FLAG_SECURE
 
     fun attach() {
@@ -127,7 +132,7 @@ internal class AppGate(private val activity: Activity, private val released: () 
 
     private fun unlock() {
         if (!live || !locked || task != null) return
-        verify { ok -> if (ok) reveal() }
+        verify { ok -> if (ok) reveal() else denied() }
     }
 
     fun configure(minutes: Int, reply: MethodChannel.Result) {
@@ -152,7 +157,7 @@ internal class AppGate(private val activity: Activity, private val released: () 
             if (minutes < 0) activity.window.clearFlags(coverFlags) else {
                 activity.window.addFlags(coverFlags)
                 HomeWidgets.mask(activity.applicationContext)
-                activity.getSystemService(android.app.NotificationManager::class.java).cancelAll()
+                BillAlarms.clearNotices(activity.applicationContext)
             }
             if (shield != null) reveal()
             reply.success(minutes)

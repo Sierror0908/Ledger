@@ -651,6 +651,7 @@ void main() {
     final assistant = service.assistant;
     await go(t, '全部设置');
     await hit(t, 'speech-settings');
+    await hit(t, 'cleanup-voice');
     await hit(t, 'speech-follow');
     await hit(t, 'speech-key');
     expect(by('service-input-token'), findsNothing);
@@ -676,6 +677,7 @@ void main() {
     expect(by('speech-online'), findsOneWidget);
     await back(t);
     await hit(t, 'speech-settings');
+    await hit(t, 'cleanup-voice');
     await hit(t, 'speech-follow');
     expect(service.speechDestination, assistant);
     expect(service.canCleanSpeech, isFalse);
@@ -720,7 +722,9 @@ void main() {
       final assistant = service.assistant;
       await go(t, '全部设置');
       await hit(t, 'speech-settings');
-      await hit(t, 'speech-online');
+      await hit(t, 'cleanup-voice');
+      await hit(t, 'speech-follow');
+      await hit(t, 'speech-provider');
       await hit(t, 'provider-custom');
       await hit(t, 'preset-openai');
       await t.enterText(by('service-input-token'), 'draft-voice-token');
@@ -759,6 +763,7 @@ void main() {
       host.prefs['respondOnline'] = true;
       await go(t, '全部设置');
       await hit(t, 'speech-settings');
+      await hit(t, 'cleanup-voice');
       expect(by('speech-model'), findsNothing);
       await hit(t, 'speech-online');
       expect(host.online.canCleanSpeech, isTrue);
@@ -957,6 +962,11 @@ void main() {
       expect(find.textContaining('可手动填写模型 ID'), findsOneWidget);
       expect(service.model, 'previous-id');
       await t.enterText(by('service-input-model'), 'manual-id');
+      expect(
+        t.getTopLeft(by('save-service-offline')).dy -
+            t.getBottomLeft(by('test-service')).dy,
+        greaterThanOrEqualTo(8),
+      );
       await hit(t, 'save-service-offline');
       expect(service.model, 'manual-id');
       expect(service.title, '我的服务');

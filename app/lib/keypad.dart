@@ -347,7 +347,14 @@ extension _DateFields on _OverviewState {
               SizedBox(
                 height: 27,
                 child: fitText(
-                  error ?? (masked || value.isEmpty ? note ?? '' : value),
+                  error ??
+                      (masked || value.isEmpty
+                          ? note ?? ''
+                          : value.contains('+') ||
+                                value.contains('−') ||
+                                value.endsWith('.')
+                          ? value
+                          : ''),
                   type(14, color: error != null ? ctx.accent : ctx.secondary),
                 ),
               ),
@@ -362,6 +369,7 @@ extension _DateFields on _OverviewState {
                         danger: true,
                         small: true,
                       ),
+                    if (clear && signed && !masked) const SizedBox(width: 10),
                     if (signed && !masked)
                       _Button(
                         '切换正负',

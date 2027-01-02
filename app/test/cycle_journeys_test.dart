@@ -240,7 +240,7 @@ void main() {
       window.select(b.rangeFor(Period.month, anchor: past));
       await hit(t, by('dock-search'));
       await hit(t, find.text('全部设置'));
-      await hit(t, by('book-settings'));
+      await hit(t, by('budget-settings'));
       await hit(t, find.text('月报起始日'));
       await hit(t, by('month-origin-25'));
       expect(dateAt(window.start as int), DateTime(2027, 10, 25));
@@ -368,6 +368,16 @@ void main() {
       final prior = b.position();
       await _mount(t, b);
       await _claimDetails(t, claim);
+      final editButton = by('bill-edit');
+      expect(find.text('编辑'), findsOneWidget);
+      final view = by('bill-scroll');
+      expect(
+        t.getBottomRight(editButton).dy,
+        lessThanOrEqualTo(t.getTopLeft(view).dy),
+      );
+      await t.drag(view, const Offset(0, -460));
+      await t.pumpAndSettle();
+      expect(editButton.hitTestable(), findsOneWidget);
       await hit(t, find.text('编辑'));
       expect(find.text('编辑待收'), findsOneWidget);
       await setField(t, 'debt-name', '日常卡');
@@ -462,7 +472,7 @@ void main() {
       await _mount(t, b);
       await hit(t, by('dock-search'));
       await hit(t, find.text('全部设置'));
-      await hit(t, by('book-settings'));
+      await hit(t, by('budget-settings'));
       await hit(t, by('monthly-budget'));
       await _amount(t, '300');
       await hit(t, by('weekly-budget'));

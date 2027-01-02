@@ -3,156 +3,342 @@ part of 'main.dart';
 extension _ClassicSettings on _OverviewState {
   Future<bool> _hasServiceKey() => savedKey(online.root);
 
+  // A settings row and its search command always open the same page.
+  (IconData, String, Future<void> Function()) _setting(
+    SettingPage page,
+  ) => switch (page) {
+    SettingPage.setup => (LucideIcons.list_checks, 'setup-settings', setupPage),
+    SettingPage.dateOnly => (
+      Icons.calendar_today_outlined,
+      'date-only-entries',
+      _chooseEntryPrecision,
+    ),
+    SettingPage.book => (
+      LucideIcons.layout_grid,
+      'book-settings',
+      manageCategories,
+    ),
+    SettingPage.merchants => (
+      LucideIcons.store,
+      'merchant-settings',
+      () => merchantShortcuts(),
+    ),
+    SettingPage.templates => (
+      LucideIcons.zap,
+      'manage-quick-templates',
+      templatesPage,
+    ),
+    SettingPage.recurring => (
+      LucideIcons.repeat,
+      'recurring-settings',
+      plansPage,
+    ),
+    SettingPage.gestures => (
+      Icons.touch_app_outlined,
+      'gesture-settings',
+      gestureSettings,
+    ),
+    SettingPage.budget => (
+      LucideIcons.target,
+      'budget-settings',
+      budgetSettings,
+    ),
+    SettingPage.payments => (
+      Icons.receipt_long_outlined,
+      'payment-notices',
+      paymentPage,
+    ),
+    SettingPage.cleanup => (
+      LucideIcons.mic,
+      'speech-settings',
+      openCleanupSettings,
+    ),
+    SettingPage.speech => (
+      LucideIcons.mic,
+      'voice-settings',
+      openSpeechSettings,
+    ),
+    SettingPage.receipt => (
+      LucideIcons.image,
+      'receipt-settings',
+      receiptSettings,
+    ),
+    SettingPage.reminders => (
+      LucideIcons.bell,
+      'reminder-settings',
+      reminderPage,
+    ),
+    SettingPage.rates => (
+      LucideIcons.arrow_right_left,
+      'rates-settings',
+      ratesPage,
+    ),
+    SettingPage.data => (LucideIcons.hard_drive, 'backup-settings', backupPage),
+    SettingPage.layout => (Icons.dashboard_outlined, 'layout', layoutPage),
+    SettingPage.appearance => (
+      LucideIcons.palette,
+      'appearance',
+      appearancePage,
+    ),
+    SettingPage.language => (LucideIcons.languages, 'language', chooseLanguage),
+    SettingPage.lock => (LucideIcons.lock_keyhole, 'app-lock', gateSettings),
+    SettingPage.network => (LucideIcons.globe, 'network-settings', onlinePage),
+    SettingPage.assistant => (
+      LucideIcons.sparkles,
+      'settings-chat',
+      assistantSettings,
+    ),
+    SettingPage.computer => (LucideIcons.laptop, 'phone-agent', phoneAgent),
+    SettingPage.guide => (LucideIcons.circle_play, 'replay-tour', startTour),
+    SettingPage.sample => (
+      LucideIcons.book_copy,
+      'sample-settings',
+      sampleSettings,
+    ),
+    SettingPage.about => (LucideIcons.info, 'about-settings', aboutPage),
+  };
+
+  Future<bool> _savePreference(String name, dynamic value) async {
+    if (!mounted) return false;
+    final had = prefs.containsKey(name);
+    final prior = prefs[name];
+    final ledger = book;
+    change(() => prefs[name] = value, local: true);
+    final saving = persist(settingsOnly: true);
+    final request = writeNumber;
+    final ok = await saving;
+    if (!mounted || !identical(book, ledger)) return false;
+    if (ok ||
+        request != writeNumber ||
+        widget.library?.failedStage == WriteStage.backup) {
+      return true;
+    }
+    change(() {
+      if (had) {
+        prefs[name] = prior;
+      } else {
+        prefs.remove(name);
+      }
+    }, local: true);
+    notice(context.uiLabel('保存失败，请重试'));
+    return false;
+  }
+
+  // Search and assistant links may open a choice, never flip a switch.
+  Future<void> _chooseEntryPrecision() async {
+    final selected = await choice<bool>(context.uiLabel('记账时间'), [
+      (false, context.uiLabel('日期与时间')),
+      (true, context.uiLabel('只记日期')),
+    ], current: dateOnlyEntries);
+    if (mounted && selected != null && selected != dateOnlyEntries) {
+      await _savePreference('dateOnlyEntries', selected);
+    }
+  }
+
+  // All entry points reuse the same destination. Visiting a preference
+  // dismisses its suggestion, never turns on the feature.
+  Future<void> visitSetting(SettingPage page) async {
+    if (!page.enabled) return;
+    final before = book;
+    await _setting(page).$3();
+    if (mounted && identical(book, before)) markSettingSeen(page);
+  }
+
+  void markSettingSeen(SettingPage page) {
+    if (!mounted || book.demo) return;
+    final task = _Setup.forPage(page);
+    if (task != null && !_configured(task)) _setSetupSkipped([task], true);
+  }
+
+  Widget settingRow(
+    SettingPage page,
+    VoidCallback refresh, {
+    String value = '',
+    Widget? trailing,
+  }) {
+    final (icon, key, _) = _setting(page);
+    return _ServiceRow(
+      page.title,
+      () async {
+        await visitSetting(page);
+        if (mounted) refresh();
+      },
+      key: Key(key),
+      icon: icon,
+      value: value,
+      trailing: trailing,
+    );
+  }
+
+  String get _layoutSummary =>
+      customizedPageLayout() || customizedPageLayout(report: true) ? '自定义' : '';
+
   Future<void> classicSettings() async {
-    var api = _hasServiceKey();
+    Future<bool>? onlineReply() =>
+        online.enabled(Online.chat) && prefs['respondOnline'] == true
+        ? _hasServiceKey()
+        : null;
+    var api = onlineReply();
+    var filter = '';
+    bool? pendingDateOnly;
+    VoidCallback? redrawDateOnly;
     await preferenceScreen('设置', (ctx, refresh) {
-      VoidCallback open(Future<void> Function() go) => () async {
-        await go();
-        if (mounted && ctx.mounted) refresh();
-      };
-      final access = [
-        for (final service in Online.values)
-          if (online.enabled(service)) service.label,
-        if (brandStore?.enabled == true) '品牌图标',
-      ];
-      final pending = _setupReminders.length;
+      Widget destination(SettingPage page) {
+        Widget row({String value = '', Widget? trailing}) => settingRow(
+          page,
+          () {
+            if (!mounted || !ctx.mounted) return;
+            if (const {
+              SettingPage.assistant,
+              SettingPage.cleanup,
+              SettingPage.speech,
+              SettingPage.receipt,
+              SettingPage.setup,
+              SettingPage.network,
+            }.contains(page)) {
+              api = onlineReply();
+            }
+            refresh();
+          },
+          value: value,
+          trailing: trailing,
+        );
+        switch (page) {
+          case SettingPage.dateOnly:
+            final (icon, key, _) = _setting(page);
+            final helpLabel = ctx.english ? 'About Date only' : '只记日期说明';
+            final helpText = ctx.english
+                ? 'When on, new entries only pick a date without a time. Tap the date to add a time for one entry. Existing entries stay as they are.'
+                : '开启后，记账只选日期，无需填写具体时间。需要时，点日期可为这一笔添加时间。已有流水不变。';
+            final helpAction = Tooltip(
+              message: helpLabel,
+              excludeFromSemantics: true,
+              child: IconButton(
+                key: const Key('date-only-help'),
+                constraints: const BoxConstraints.tightFor(
+                  width: 48,
+                  height: 48,
+                ),
+                icon: Icon(
+                  Icons.info_outline_rounded,
+                  size: 18,
+                  color: ctx.secondary,
+                  semanticLabel: helpLabel,
+                ),
+                onPressed: () => _showPageHelp(page.title, [
+                  (ctx.english ? 'New manual entries' : '手动记账', helpText),
+                ]),
+              ),
+            );
+            return StatefulBuilder(
+              builder: (rowCtx, redraw) {
+                redrawDateOnly = () {
+                  if (rowCtx.mounted) redraw(() {});
+                };
+                return _ServiceRow(
+                  page.title,
+                  () async {
+                    if (pendingDateOnly != null ||
+                        !mounted ||
+                        !rowCtx.mounted) {
+                      return;
+                    }
+                    final before = dateOnlyEntries;
+                    pendingDateOnly = before;
+                    redrawDateOnly?.call();
+                    try {
+                      await _savePreference('dateOnlyEntries', !before);
+                    } finally {
+                      pendingDateOnly = null;
+                      redrawDateOnly?.call();
+                    }
+                  },
+                  key: Key(key),
+                  icon: icon,
+                  on: pendingDateOnly ?? dateOnlyEntries,
+                  busy: pendingDateOnly != null,
+                  titleAction: helpAction,
+                );
+              },
+            );
+          case SettingPage.setup:
+            final pending = _setupReminders.length;
+            return pending == 0 ? row() : row(trailing: _PendingCount(pending));
+          case SettingPage.payments:
+            return ListenableBuilder(
+              listenable: payments,
+              builder: (_, _) => row(value: paymentStatus(ctx)),
+            );
+          case SettingPage.reminders:
+            return reminderSummary((value) => row(value: value));
+          case SettingPage.rates:
+            return row(
+              value: ctx.english
+                  ? book.base
+                  : currencies[book.base] ?? book.base,
+            );
+          case SettingPage.assistant:
+            return FutureBuilder<bool>(
+              future: api,
+              builder: (_, key) =>
+                  row(value: api != null && key.data == true ? '在线' : '本机'),
+            );
+          case SettingPage.layout:
+            return row(value: _layoutSummary);
+          case SettingPage.appearance:
+            return row(value: _themeTitles[widget.mode.index]);
+          case SettingPage.language:
+            return row(value: prefs['language'] == 'en' ? 'English' : '简体中文');
+          case SettingPage.lock:
+            return row(
+              value: lockDelay < 0
+                  ? (ctx.english ? 'App lock off' : '应用锁已关')
+                  : gateLabel(lockDelay),
+            );
+          case SettingPage.network:
+            final access = _NetworkDraft(this).enabledCount;
+            return row(
+              value: access == 0
+                  ? '关闭'
+                  : ctx.english
+                  ? '$access enabled'
+                  : '已开启 $access 项',
+            );
+          case SettingPage.sample:
+            return row(value: book.demo ? ctx.uiLabel('使用中') : '');
+          case SettingPage.about:
+            return row(
+              value: switch (_pendingRelease) {
+                final release? when _canRemind(release) =>
+                  ctx.english
+                      ? 'Update ${release.version}'
+                      : '更新 · ${release.version}',
+                _ => appVersion,
+              },
+            );
+          default:
+            return row();
+        }
+      }
+
+      final sections = filteredSettings(
+        filter,
+        showSetup: _setupReminders.isNotEmpty,
+        allowSetup: !book.demo,
+        translate: ctx.uiLabel,
+      );
       return [
-        if (pending > 0)
+        if (sections.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 42),
+            child: emptyMessage(ctx.english ? 'No settings found' : '没有找到相关设置'),
+          ),
+        for (final (title, pages) in sections)
           _Section.preferences([
-            _ServiceRow(
-              '待设置项',
-              open(setupPage),
-              icon: LucideIcons.list_checks,
-              trailing: _PendingCount(pending),
-              key: const Key('setup-settings'),
-            ),
-          ]),
-        _Section.preferences([
-          _ServiceRow(
-            '记账',
-            open(bookSettings),
-            value: weeklyFocus ? '周预算' : '月预算',
-            icon: LucideIcons.book_open,
-            key: const Key('book-settings'),
-          ),
-          _ServiceRow(
-            '语音整理',
-            open(() async {
-              await openSpeechSettings();
-              if (mounted) api = _hasServiceKey();
-            }),
-            value: speechModeLabel,
-            icon: LucideIcons.mic,
-            key: const Key('speech-settings'),
-          ),
-          _ServiceRow(
-            '图片整理',
-            open(() async {
-              await receiptSettings();
-              if (mounted) api = _hasServiceKey();
-            }),
-            value: receiptModeLabel,
-            icon: LucideIcons.image,
-            key: const Key('receipt-settings'),
-          ),
-          _ServiceRow(
-            '账单提醒',
-            open(reminderPage),
-            icon: LucideIcons.bell,
-            value: reminderLabel,
-          ),
-          _ServiceRow(
-            '汇率',
-            open(ratesPage),
-            icon: LucideIcons.arrow_right_left,
-            value: ctx.english ? book.base : currencies[book.base] ?? book.base,
-          ),
-          _ServiceRow('数据与备份', open(backupPage), icon: LucideIcons.hard_drive),
-        ], title: '账本'),
-        _Section.preferences([
-          _ServiceRow(
-            '外观',
-            open(appearancePage),
-            icon: LucideIcons.palette,
-            value: _themeTitles[widget.mode.index],
-            key: const Key('appearance'),
-          ),
-          _ServiceRow(
-            '语言',
-            open(chooseLanguage),
-            icon: LucideIcons.languages,
-            value: prefs['language'] == 'en' ? 'English' : '简体中文',
-            key: const Key('language'),
-          ),
-        ], title: '偏好'),
-        _Section.preferences([
-          _ServiceRow(
-            '应用锁',
-            open(gateSettings),
-            icon: LucideIcons.lock_keyhole,
-            key: const Key('app-lock'),
-            value: gateLabel(lockDelay),
-          ),
-          _ServiceRow(
-            '联网',
-            open(onlinePage),
-            value: access.isEmpty
-                ? '关闭'
-                : ctx.english
-                ? '${access.length} enabled'
-                : '已开启 ${access.length} 项',
-            icon: LucideIcons.globe,
-          ),
-        ], title: '隐私'),
-        _Section.preferences([
-          FutureBuilder<bool>(
-            future: api,
-            builder: (context, key) => _ServiceRow(
-              'AI 助手',
-              open(() async {
-                await assistantSettings();
-                if (mounted) api = _hasServiceKey();
-              }),
-              key: const Key('settings-chat'),
-              icon: LucideIcons.sparkles,
-              value:
-                  key.data == true &&
-                      online.enabled(Online.chat) &&
-                      prefs['respondOnline'] == true
-                  ? '在线'
-                  : '本机',
-            ),
-          ),
-          _ServiceRow(
-            '电脑助手',
-            open(phoneAgent),
-            key: const Key('phone-agent'),
-            icon: LucideIcons.laptop,
-            value: '局域网',
-          ),
-        ], title: '助手'),
-        _Section.preferences([
-          _ServiceRow(
-            '使用引导',
-            open(startTour),
-            icon: LucideIcons.circle_play,
-            key: const Key('replay-tour'),
-          ),
-          _ServiceRow(
-            '关于',
-            open(aboutPage),
-            icon: LucideIcons.info,
-            value: switch (_pendingRelease) {
-              final release? when _canRemind(release) =>
-                ctx.english
-                    ? 'Update ${release.version}'
-                    : '更新 · ${release.version}',
-              _ => appVersion,
-            },
-          ),
-        ]),
+            for (final page in pages) destination(page),
+          ], title: title.isEmpty ? null : title),
       ];
-    });
+    }, onFilter: (value) => filter = value);
   }
 
   Future<void> _classicBudget({bool weekly = false, bool focus = false}) async {
@@ -228,72 +414,54 @@ extension _ClassicSettings on _OverviewState {
     }
   }
 
-  List<Widget> classicBookOptions(BuildContext ctx, VoidCallback refresh) {
+  Future<void> gestureSettings() =>
+      preferenceScreen(SettingPage.gestures.title, (ctx, refresh) {
+        VoidCallback open(Future<void> Function() go) => () async {
+          await go();
+          refresh();
+        };
+        final favorite = _visibleCommand(prefs['favorite']);
+        return [
+          _Section.preferences([
+            _ServiceRow(
+              '长按加号',
+              open(choosePlusAction),
+              key: const Key('plus-hold-action'),
+              value: holdVoice ? '语音记账' : '随手记',
+              icon: Icons.touch_app_outlined,
+            ),
+            _ServiceRow(
+              '长按搜索',
+              open(chooseFavorite),
+              icon: Icons.search_rounded,
+              key: const Key('search-hold-action'),
+              value: favorite.isEmpty
+                  ? ctx.uiLabel('未设置')
+                  : _pressLabel(favorite),
+            ),
+          ]),
+          _Section.preferences([
+            _lookRow(_Look.haptics, refresh),
+            _lookRow(_Look.reduced, refresh),
+          ]),
+        ];
+      });
+
+  Future<void> budgetSettings() => preferenceScreen(SettingPage.budget.title, (
+    ctx,
+    refresh,
+  ) {
     VoidCallback open(Future<void> Function() go) => () async {
       await go();
       refresh();
     };
-    final favorite = prefs['favorite'] as String? ?? '';
+    final segmentFont = MediaQuery.textScalerOf(ctx).scale(14);
     String budgetValue(int n) => n == 0
         ? '未设置'
         : hidden
         ? '••••'
         : book.showTotal(n, compact: true);
-    final count = book.categories
-        .where((c) => !c.hidden && c.parent.isEmpty)
-        .length;
-    final d = parseDate(book.options['autoFrom'] ?? '') ?? 0;
     return [
-      _Section.preferences([
-        _ServiceRow(
-          '分类',
-          open(manageCategories),
-          icon: LucideIcons.layout_grid,
-          value: ctx.itemCount(count),
-        ),
-        _ServiceRow(
-          '常用商家',
-          open(() => merchantShortcuts()),
-          key: const Key('merchant-settings'),
-          value: ctx.itemCount(
-            _shopMenus(book).values.expand((v) => v).toSet().length,
-          ),
-          icon: LucideIcons.store,
-        ),
-        _ServiceRow(
-          '随手记',
-          open(templatesPage),
-          icon: LucideIcons.zap,
-          value: ctx.itemCount(book.templates.length),
-        ),
-        _ServiceRow(
-          '长按加号',
-          open(choosePlusAction),
-          value: holdVoice ? '语音记账' : '随手记',
-          icon: Icons.touch_app_outlined,
-        ),
-        _ServiceRow(
-          '长按搜索',
-          open(chooseFavorite),
-          icon: Icons.search_rounded,
-          key: const Key('search-hold-action'),
-          value: favorite.isEmpty ? '未设置' : _pressLabel(favorite),
-        ),
-        _ServiceRow(
-          '支付通知记账',
-          open(paymentPage),
-          icon: LucideIcons.bell_ring,
-          key: const Key('payment-notices'),
-          value: payments.rows.isNotEmpty
-              ? '${ctx.uiLabel('待确认')} ${payments.rows.length}'
-              : book.options['payment.auto'] == true
-              ? '自动'
-              : book.options['payment.wx'] == true ||
-                    book.options['payment.ali'] == true
-              ? '待确认'
-              : '关闭',
-        ),
-      ], title: '快捷记账'),
       _Section.preferences([
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
@@ -305,12 +473,7 @@ extension _ClassicSettings on _OverviewState {
             children: [
               Text(ctx.uiLabel('概览显示'), style: type(16, weight: strong)),
               SizedBox(
-                width: math.max(
-                  142,
-                  MediaQuery.textScalerOf(ctx).scale(14) *
-                          (ctx.english ? 9 : 6) +
-                      34,
-                ),
+                width: math.max(142, segmentFont * (ctx.english ? 9 : 6) + 48),
                 child: _Segments(
                   const ['周预算', '月预算'],
                   weeklyFocus ? 0 : 1,
@@ -325,7 +488,7 @@ extension _ClassicSettings on _OverviewState {
                   },
                   key: const Key('settings-budget-focus'),
                   touchHeight: 48,
-                  height: 36,
+                  height: segmentFont > 20 ? 48 : 36,
                   reduce: reduce,
                 ),
               ),
@@ -352,7 +515,7 @@ extension _ClassicSettings on _OverviewState {
           icon: LucideIcons.chart_pie,
           value: book.caps.isEmpty ? '未设置' : ctx.itemCount(book.caps.length),
         ),
-      ], title: '预算'),
+      ]),
       _Section.preferences([
         _ServiceRow(
           '每周起始日',
@@ -367,31 +530,8 @@ extension _ClassicSettings on _OverviewState {
           value: ctx.dayNumber(book.statementDay),
         ),
       ], title: '账期'),
-      _Section.preferences([
-        _ServiceRow(
-          '周期账单',
-          open(plansPage),
-          icon: LucideIcons.files,
-          value: ctx.itemCount(
-            book.nextBills.where((p) => p.intent == Flow.expense).length,
-          ),
-        ),
-        _ServiceRow(
-          '到期自动记账',
-          open(() => _changeBilling(!_billingEnabled)),
-          icon: LucideIcons.repeat,
-          on: _billingEnabled,
-        ),
-        if (_billingEnabled)
-          _ServiceRow(
-            '起始日期',
-            book.demo ? null : open(_autoStart),
-            icon: LucideIcons.calendar_check,
-            value: _longDay(d),
-          ),
-      ], title: '周期账单设置'),
     ];
-  }
+  });
 
   String gateLabel(int value) => switch (value) {
     0 => '离开即锁',
@@ -403,20 +543,16 @@ extension _ClassicSettings on _OverviewState {
     await readLockDelay();
     if (!mounted) return;
     int? pending;
-    await preferenceScreen('应用锁', (ctx, refresh) {
+    await preferenceScreen(SettingPage.lock.title, (ctx, refresh) {
       Future<void> apply(int next) async {
         if (!mounted || pending != null) return;
-        if (next == lockDelay) {
-          if (next < 0) setPreference(_Setup.lock.confirmed, true);
-          return;
-        }
+        if (next == lockDelay) return;
         pending = next;
         refresh();
         try {
           final result = await device.invokeMethod<int>('configureLock', next);
           if (result == null || !mounted) return;
           change(() => lockDelay = result, local: true);
-          setPreference(_Setup.lock.confirmed, true);
           await device.invokeMethod<void>('privacy', hidden);
           await syncWidgets();
         } on PlatformException catch (e) {
@@ -430,6 +566,10 @@ extension _ClassicSettings on _OverviewState {
       }
 
       return [
+        _Section.preferences([
+          _lookRow(_Look.hidden, refresh, key: const Key('amount-private')),
+          _lookRow(_Look.film, refresh, key: const Key('film-toggle')),
+        ], title: '金额显示'),
         _Section(
           [
             for (final value in const [0, 1, 5])
@@ -440,22 +580,20 @@ extension _ClassicSettings on _OverviewState {
                 busy: pending == value,
                 key: Key('lock-delay-$value'),
               ),
+            _PreferenceChoice(
+              lockDelay >= 0
+                  ? (ctx.english ? 'Turn off app lock' : '关闭应用锁')
+                  : '未开启',
+              () => apply(-1),
+              lockDelay < 0,
+              busy: pending == -1,
+              key: const Key('lock-delay--1'),
+            ),
           ],
-          title: ctx.english ? 'Auto-lock' : '自动锁定',
+          title: '应用锁',
           lineInset: 16,
           note: ctx.uiLabel('使用系统身份验证。开启后桌面隐藏金额，并禁止截屏。'),
         ),
-        _Section([
-          _PreferenceChoice(
-            lockDelay >= 0
-                ? (ctx.english ? 'Turn off app lock' : '关闭应用锁')
-                : '未开启',
-            () => apply(-1),
-            lockDelay < 0,
-            busy: pending == -1,
-            key: const Key('lock-delay--1'),
-          ),
-        ]),
       ];
     });
   }
@@ -496,42 +634,7 @@ extension _ClassicSettings on _OverviewState {
           key: const Key('control-style'),
         ),
         _lookRow(_Look.pool, refresh, key: const Key('calendar-pool-toggle')),
-      ], title: '主题'),
-      _Section.preferences([
-        _ServiceRow(
-          '概览布局',
-          open(layoutPage),
-          icon: Icons.dashboard_outlined,
-          key: const Key('layout'),
-          value: prefs['summaryFirst'] == true ? '汇总' : '小票',
-        ),
-        _ServiceRow(
-          '建议',
-          open(manageInsights),
-          icon: LucideIcons.lightbulb,
-          value:
-              prefs['insights'] == false ||
-                  mutedIdeas.length == InsightKind.values.length
-              ? ctx.uiLabel('关闭')
-              : mutedIdeas.isEmpty
-              ? ''
-              : ctx.uiLabel('自定义'),
-          key: const Key('insights-toggle'),
-        ),
-        _ServiceRow(
-          '桌面组件',
-          open(widgetPage),
-          icon: LucideIcons.panels_top_left,
-        ),
-      ], title: '内容'),
-      _Section.preferences([
-        _lookRow(_Look.hidden, refresh, key: const Key('amount-private')),
-        _lookRow(_Look.film, refresh, key: const Key('film-toggle')),
-      ], title: '金额显示'),
-      _Section.preferences([
-        _lookRow(_Look.haptics, refresh),
-        _lookRow(_Look.reduced, refresh),
-      ], title: '操作反馈'),
+      ]),
     ];
   }
 }

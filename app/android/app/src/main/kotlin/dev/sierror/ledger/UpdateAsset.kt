@@ -16,7 +16,7 @@ internal class UpdateAsset private constructor(
     companion object {
         private const val repo = "Sierror0908/Ledger"
         private const val number = "(?:0|[1-9][0-9]{0,5})"
-        private val release = Regex("$number\\.$number\\.$number")
+        private val release = Regex("$number\\.$number\\.$number(?:-dev\\.[1-9][0-9]{0,5})?")
         private val digest = Regex("[a-f0-9]{64}")
         const val packageId = "dev.sierror.ledger.stable"
         const val browserMirror = "https://sierror.lanzout.com/b0j25q14d"
@@ -58,10 +58,14 @@ internal class UpdateAsset private constructor(
 
     fun requireNewer(installed: String?) {
         if (installed == null || !release.matches(installed)) throw UpdateFailure("updateMismatch")
-        val old = installed.split('.')
-        val next = version.split('.')
+        fun order(tag: String): List<Int> {
+            val base = tag.substringBefore("-dev.").split('.').map(String::toInt)
+            return base + (tag.substringAfter("-dev.", "").toIntOrNull() ?: Int.MAX_VALUE)
+        }
+        val old = order(installed)
+        val next = order(version)
         for (i in old.indices) {
-            val compare = next[i].toInt().compareTo(old[i].toInt())
+            val compare = next[i].compareTo(old[i])
             if (compare > 0) return
             if (compare < 0) break
         }

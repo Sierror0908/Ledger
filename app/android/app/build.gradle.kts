@@ -13,6 +13,8 @@ val buildFlags = providers.gradleProperty("dart-defines").orNull.orEmpty()
     .filter(String::isNotEmpty)
     .map { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }
 val studioEdition = "LEDGER_G=true" in buildFlags
+val paymentCapture = buildFlags.lastOrNull { it.startsWith("LEDGER_PAYMENT_CAPTURE=") } ==
+    "LEDGER_PAYMENT_CAPTURE=true"
 val probe = "LEDGER_PROBE=true" in buildFlags
 val useDistributionKey = "LEDGER_PUBLISH=true" in buildFlags
 require(!useDistributionKey || (!probe && !studioEdition)) { "Only the main Ledger application can be signed for distribution" }
@@ -28,13 +30,6 @@ providers.exec {
     if (gradle.startParameter.isOffline) args("--offline")
 }.result.get().assertNormalExitValue()
 
-// The language runtime loads the CPU library directly. Extract only that
-// native file, not the Android interpreter, NPU manager or download services.
-val cpuAar by configurations.creating {
-    isCanBeConsumed = false
-    isTransitive = false
-}
-val cpuDirectory = layout.buildDirectory.dir("generated/voice-cpu")
 // Use the same bzip2 reader in Android and the offline JVM archive tests.
 val speechCompression by configurations.creating {
     isCanBeConsumed = false
@@ -45,18 +40,10 @@ val speechTestLibraries by tasks.registering(Sync::class) {
     from(speechCompression)
     into(rootProject.layout.buildDirectory.dir("ledger-tests/speech-libs"))
 }
-val extractVoiceCpu by tasks.registering(Sync::class) {
-    val archives = cpuAar
-    from(archives.elements.map { items -> items.map { zipTree(it.asFile) } }) {
-        include("jni/*/libLiteRt.so")
-    }
-    into(cpuDirectory)
-}
-tasks.named("preBuild") { dependsOn(extractVoiceCpu, speechTestLibraries) }
+tasks.named("preBuild") { dependsOn(speechTestLibraries) }
 
 android {
     packaging.resources.merges += setOf("META-INF/NOTICE.txt", "META-INF/LICENSE.txt")
-    sourceSets.getByName("main").jniLibs.srcDir(cpuDirectory.get().dir("jni").asFile)
     // Keep the optional speech model outside the APK, even on a warm 1.1.0 build.
     // GitHub distributes APKs directly. Android extracts compressed shared libraries on install.
     packaging.jniLibs.useLegacyPackaging = true
@@ -69,13 +56,19 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    buildFeatures.buildConfig = true
     defaultConfig {
+        buildConfigField("boolean", "PAYMENT_CAPTURE", paymentCapture.toString())
         applicationId = "dev.sierror.ledger"
         // Production is independently installable beside the pre-1.0
         // debug-signed previews. Never share the production ID with a probe.
         if (useDistributionKey) applicationIdSuffix = ".stable"
         else if (studioEdition) applicationIdSuffix = ".g"
         if (probe) applicationIdSuffix = ".probe"
+        // Keep the test ledger distinct in the launcher and Android's grant pickers.
+        manifestPlaceholders["ledgerTitle"] = if (probe) "Ledger 体验版" else "@string/ledger_app_name"
+        manifestPlaceholders["ledgerResultTitle"] = if (probe) "Ledger · 支付成功页（体验版）" else "@string/ledger_payment_result"
+        manifestPlaceholders["ledgerAlertsTitle"] = if (probe) "Ledger · 支付通知记账（体验版）" else "Ledger · 支付通知记账"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
@@ -101,6 +94,17 @@ android {
                 (abiByTarget.values - selected.toSet()).map { "**/$it/*.so" }
             )
         }
+    }
+
+    // Never register either sensitive service in normal builds, including
+    // upgrades with existing grants. The stock debug/profile overlays only
+    // repeat INTERNET, already declared by the common manifest.
+    if (paymentCapture) {
+        sourceSets.matching { it.name in setOf("debug", "profile", "release") }
+            .configureEach {
+                manifest.srcFile("src/paymentCapture/AndroidManifest.xml")
+                res.srcDir("src/paymentCapture/res")
+            }
     }
 
     if (studioEdition) {
@@ -137,10 +141,6 @@ flutter {
 dependencies {
     speechCompression("org.apache.commons:commons-compress:1.27.1@jar")
     speechCompression("commons-io:commons-io:2.16.1@jar")
-    cpuAar("com.google.ai.edge.litert:litert:2.4.1@aar")
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.1") {
-        exclude(group = "com.google.ai.edge.litert")
-    }
     implementation(files(speechDir.resolve("sherpa.aar")))
     implementation("androidx.exifinterface:exifinterface:1.4.1")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.24.3")

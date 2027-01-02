@@ -13,16 +13,19 @@ class _NetworkDraft {
           host.online.enabled(Online.fiat) || host.online.enabled(Online.coins)
           ? host.prefs['ratesAuto'] == true
           : host.prefs['network.autoRates'] != false,
-      checkUpdates =
-          host.online.enabled(Online.updates) &&
-          host.prefs['updatesAuto'] == true;
+      checkUpdates = host._automaticUpdates;
   final Map<Online, bool> permissions;
   bool download, wifiOnly, refreshRates, checkUpdates;
   bool get prices => permissions[Online.fiat]! || permissions[Online.coins]!;
-  bool get offline =>
-      !download &&
-      !checkUpdates &&
-      !permissions.entries.any((e) => e.key != Online.updates && e.value);
+  // Older versions could retain permission for manual version checks.
+  // Count only switches the person can actually see as enabled.
+  int get enabledCount =>
+      (download ? 1 : 0) +
+      (checkUpdates ? 1 : 0) +
+      permissions.entries
+          .where((e) => e.key != Online.updates && e.value)
+          .length;
+  bool get offline => enabledCount == 0;
 
   void recommend() {
     download = wifiOnly = refreshRates = checkUpdates = true;
@@ -57,8 +60,11 @@ class _NetworkDraft {
       prefs['updatesAuto'] = checkUpdates;
     }
     prefs[_Setup.network.confirmed] = true;
-    prefs[_Setup.rates.confirmed] = true;
   }
+}
+
+extension _NetworkTitle on Online {
+  String get networkTitle => this == Online.coins ? '数字资产报价' : label;
 }
 
 extension _NetworkSetup on _OverviewState {
@@ -107,102 +113,134 @@ extension _NetworkSetup on _OverviewState {
 
     Widget service(Online id, IconData icon, {String detail = ''}) => option(
       id.name,
-      id.label,
+      id.networkTitle,
       icon,
       draft.permissions[id]!,
       (value) => draft.permissions[id] = value,
       detail: detail,
     );
     final repo = prefs['releaseRepo'];
+    final applied =
+        settings != null &&
+        (brandStore == null || draft.download && draft.wifiOnly) &&
+        draft.checkUpdates &&
+        draft.permissions[Online.icons]! &&
+        draft.permissions[Online.fiat]! &&
+        draft.refreshRates;
+    final iconsAndUpdates = <Widget>[
+      if (brandStore != null) ...[
+        option(
+          'brands',
+          '品牌图标',
+          LucideIcons.image,
+          draft.download,
+          (value) => draft.download = value,
+          detail: settings != null || brandStore!.count > 0
+              ? '关闭后仍可用已缓存图标'
+              : '关闭时显示首字或简图',
+        ),
+        option(
+          'wifi',
+          '仅用 Wi-Fi 下载',
+          LucideIcons.wifi,
+          draft.wifiOnly,
+          (value) => draft.wifiOnly = value,
+          active: draft.download,
+          child: true,
+        ),
+      ],
+      service(Online.icons, LucideIcons.search, detail: '搜索时发送关键词或域名'),
+      option(
+        'updates',
+        '自动检查更新',
+        LucideIcons.download,
+        draft.checkUpdates,
+        (value) => draft.checkUpdates = value,
+        detail: repo is String && repositoryName(repo) && repo != projectRepo
+            ? repo
+            : '',
+      ),
+    ];
+    final fiat = service(Online.fiat, LucideIcons.arrow_right_left);
+    final coins = service(Online.coins, LucideIcons.coins);
+    final automatic = option(
+      'refresh',
+      '自动更新报价',
+      LucideIcons.refresh_cw,
+      draft.refreshRates,
+      (value) => draft.refreshRates = value,
+      active: draft.prices,
+    );
+    final chat = option(
+      'chat',
+      '允许 AI 联网',
+      LucideIcons.sparkles,
+      draft.permissions[Online.chat]!,
+      (value) => draft.permissions[Online.chat] = value,
+      detail: '问答与在线整理共用，账本另行授权',
+    );
     return [
       if (showShortcut)
-        Padding(
-          padding: const EdgeInsets.only(left: 8),
+        TextButton(
+          key: const Key('net-recommend'),
+          onPressed: applied ? null : recommended,
+          style: TextButton.styleFrom(
+            minimumSize: const Size.fromHeight(48),
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
+          ),
           child: OverflowBar(
             alignment: MainAxisAlignment.spaceBetween,
-            overflowAlignment: OverflowBarAlignment.end,
             spacing: 8,
+            overflowSpacing: 2,
             children: [
-              Text(
-                ctx.uiLabel('推荐'),
-                style: type(13, weight: semibold, color: ctx.secondary),
-              ),
-              TextButton(
-                key: const Key('net-recommend'),
-                onPressed: recommended,
+              Semantics(
+                liveRegion: true,
                 child: Text(
-                  ctx.uiLabel('使用推荐设置'),
-                  style: type(14, color: ctx.link, weight: semibold),
+                  ctx.uiLabel(applied ? '已应用推荐设置' : '使用推荐设置'),
+                  style: type(
+                    15,
+                    color: applied ? ctx.secondary : ctx.link,
+                    weight: semibold,
+                  ),
                 ),
+              ),
+              Text(
+                ctx.uiLabel('图标、更新与法币汇率'),
+                style: type(13, color: ctx.secondary),
               ),
             ],
           ),
         ),
-      _Section.preferences([
-        if (brandStore != null) ...[
-          option(
-            'brands',
-            '品牌图标',
-            LucideIcons.image,
-            draft.download,
-            (value) => draft.download = value,
-            detail: '关闭时显示首字或简图',
-          ),
-          option(
-            'wifi',
-            '仅用 Wi-Fi 下载',
-            LucideIcons.wifi,
-            draft.wifiOnly,
-            (value) => draft.wifiOnly = value,
-            active: draft.download,
-            child: true,
-          ),
-        ],
-        service(Online.icons, LucideIcons.search, detail: '搜索时发送关键词或域名'),
-        option(
-          'updates',
-          '自动检查更新',
-          LucideIcons.download,
-          draft.checkUpdates,
-          (value) => draft.checkUpdates = value,
-          detail: repo is String && repositoryName(repo) && repo != projectRepo
-              ? repo
-              : '',
+      if (settings == null) ...[
+        _Section.preferences([...iconsAndUpdates, fiat, automatic], space: 9),
+        _Section.preferences([coins, chat], title: '可选服务', space: 8),
+      ] else ...[
+        _Section.preferences(iconsAndUpdates, title: '图标与更新'),
+        _Section.preferences([fiat, coins, automatic], title: '汇率与币价'),
+        _Section.preferences([chat]),
+        _Section.preferences(
+          [
+            _SpeechPackRow(this, network: true),
+            if (brandStore != null)
+              _BrandSelector<int>(
+                cache: brandStore!,
+                select: (c) => c.count,
+                builder: (context, count, _) => _ServiceRow(
+                  '图标缓存',
+                  () async {
+                    await manageBrands();
+                    settings();
+                  },
+                  key: const Key('net-brand-cache'),
+                  icon: LucideIcons.hard_drive,
+                  value: context.itemCount(count),
+                ),
+              ),
+          ],
+          title: '本机资源',
+          space: 6,
         ),
-        service(Online.fiat, LucideIcons.arrow_right_left),
-        option(
-          'refresh',
-          '自动更新报价',
-          LucideIcons.refresh_cw,
-          draft.refreshRates,
-          (value) => draft.refreshRates = value,
-          active: draft.prices,
-          child: true,
-        ),
-      ], space: 9),
-      _Section.preferences(
-        [
-          service(Online.coins, LucideIcons.coins),
-          service(Online.chat, LucideIcons.sparkles, detail: '先发问题，账本数据另行确认'),
-        ],
-        title: '可选服务',
-        space: 8,
-      ),
-      // Device resources are managed separately from the consent form.
-      if (settings != null)
-        _Section.preferences([
-          _NetworkSpeechPack(this),
-          if (brandStore != null)
-            _ServiceRow(
-              '图标缓存',
-              () async {
-                await manageBrands();
-                settings();
-              },
-              icon: LucideIcons.hard_drive,
-              value: ctx.itemCount(brandStore!.count),
-            ),
-        ], space: 6),
+      ],
     ];
   }
 
@@ -287,55 +325,6 @@ extension _NetworkSetup on _OverviewState {
     if (accepted != true) return;
     await saveNetwork(choices);
   }
-}
-
-// Recheck only after the pack manager closes, not on every switch change.
-class _NetworkSpeechPack extends StatefulWidget {
-  const _NetworkSpeechPack(this.owner);
-  final _OverviewState owner;
-
-  @override
-  State<_NetworkSpeechPack> createState() => _NetworkSpeechPackState();
-}
-
-class _NetworkSpeechPackState extends State<_NetworkSpeechPack> {
-  late Future<bool> ready = widget.owner._speechPackReady();
-
-  Future<void> manage() async {
-    await widget.owner.speechPackSettings();
-    if (!mounted) return;
-    setState(() {
-      ready = widget.owner._speechPackReady();
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) => FutureBuilder<bool>(
-    future: ready,
-    builder: (ctx, snapshot) {
-      final label = switch (snapshot.data) {
-        true => ctx.english ? 'Installed' : '已安装',
-        false => ctx.english ? 'Download or import' : '下载或导入',
-        null => '',
-      };
-      const key = Key('net-speech-pack');
-      return widget.owner.classic
-          ? _ServiceRow(
-              '语音识别包',
-              manage,
-              key: key,
-              icon: LucideIcons.mic,
-              value: label,
-            )
-          : _Option(
-              ctx.uiLabel('语音识别包'),
-              manage,
-              key: key,
-              icon: Icons.mic_none_rounded,
-              value: label,
-            );
-    },
-  );
 }
 
 /// No permission or download is requested by presenting this sheet.
@@ -465,13 +454,6 @@ class _WelcomeSheetState extends State<_WelcomeSheet> {
                 LucideIcons.bell,
                 en ? 'Notifications for upcoming bills' : '通知 · 提醒即将到期的账单',
               ),
-              _ServiceRow(
-                en ? 'Import and export' : '导入与导出',
-                null,
-                icon: LucideIcons.folder_open,
-                chevron: false,
-                detail: en ? 'Choose a file when needed' : '只访问你选择的文件',
-              ),
             ], space: 8),
           ];
     return Column(
@@ -574,7 +556,8 @@ class _WelcomeSheetState extends State<_WelcomeSheet> {
                 primary: true,
                 fill: true,
               ),
-              if (network)
+              if (network) ...[
+                const SizedBox(height: 8),
                 TextButton(
                   key: const Key('net-offline'),
                   onPressed: () => choose(_NetworkDraft(widget.owner)),
@@ -582,8 +565,8 @@ class _WelcomeSheetState extends State<_WelcomeSheet> {
                     en ? 'Use offline' : '离线使用',
                     style: type(15, color: ctx.secondary),
                   ),
-                )
-              else
+                ),
+              ] else
                 const SizedBox(height: 12),
             ],
           ),

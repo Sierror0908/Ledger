@@ -14,12 +14,14 @@ extension _ClassicDateInput on _OverviewState {
     String title, {
     _EntrySchedule? schedule,
     bool startSchedule = false,
+    bool omitClock = false,
   }) => receiptPanel<(int, String)>(
     (ctx) => _ReceiptDateInput(
       this,
       day,
-      time,
+      time.isEmpty ? clockTime() : time,
       title,
+      omitClock: omitClock || time.isEmpty,
       schedule: schedule,
       startSchedule: startSchedule,
     ),
@@ -33,12 +35,14 @@ class _ReceiptDateInput extends StatefulWidget {
     this.time,
     this.title, {
     this.timeOnly = false,
+    this.omitClock = false,
     this.schedule,
     this.startSchedule = false,
   });
   final _EntrySchedule? schedule;
   final bool startSchedule;
   final bool timeOnly;
+  final bool omitClock;
   final _OverviewState owner;
   final int day;
   final String time, title;
@@ -60,6 +64,8 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
   bool year = false, keyboard = false;
   late bool clock = widget.timeOnly;
   late bool scheduling = widget.startSchedule;
+  late bool omitClock = widget.omitClock;
+  bool get onlyDay => omitClock && widget.schedule?.plan != true;
   int wheelVersion = 0, field = 2;
   int direction = 1;
   int get start => widget.owner.book.weekStart;
@@ -179,7 +185,9 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
 
   void press(String key) {
     if (key == '下一格') {
-      enterField(field == 4 && widget.timeOnly ? 3 : (field + 1) % 5);
+      enterField(
+        field == 4 && widget.timeOnly ? 3 : (field + 1) % (onlyDay ? 3 : 5),
+      );
       return;
     }
     change(() {
@@ -196,7 +204,7 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
       digits += key;
       values[field] = digits;
       if (digits.length == width) {
-        if (field < 4) {
+        if (field < (onlyDay ? 2 : 4)) {
           field++;
           clock = field >= 3;
           digits = '';
@@ -211,7 +219,7 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
       return;
     }
     tick();
-    Navigator.pop(context, (day, '${two(hour)}:${two(minute)}'));
+    Navigator.pop(context, (day, onlyDay ? '' : '${two(hour)}:${two(minute)}'));
   }
 
   String get relation => switch (day) {
@@ -246,13 +254,32 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
         alignment: Alignment.topCenter,
         children: [
           const Positioned(top: 0, child: _ReceiptGrip(dismissible: true)),
+          if (widget.omitClock &&
+              !keyboard &&
+              !scheduling &&
+              widget.schedule?.plan != true)
+            Positioned(
+              left: 0,
+              top: 6,
+              child: ActionIcon(
+                key: const Key('date-precision'),
+                onlyDay ? Icons.more_time_rounded : Icons.timer_off_outlined,
+                context.uiLabel(onlyDay ? '添加时间' : '只记日期'),
+                () => change(() {
+                  omitClock = !omitClock;
+                  clock = !omitClock;
+                }),
+                fill: gray,
+                size: 20,
+              ),
+            ),
           Positioned(
             left: 43,
             right: 43,
             bottom: 7,
             height: 19,
             child: fitText(
-              error ?? title,
+              error == null ? title : context.uiLabel(error!),
               type(14, color: error != null ? red : context.secondary),
             ),
           ),
@@ -266,7 +293,7 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
                         ? Icons.access_time_rounded
                         : Icons.calendar_today_outlined)
                   : Icons.dialpad_rounded,
-              keyboard ? '切换选择模式' : '用数字键打',
+              context.uiLabel(keyboard ? '切换选择模式' : '用数字键打'),
               toggleKeyboard,
               fill: gray,
               size: 20,
@@ -287,7 +314,7 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
       return Semantics(
         button: true,
         selected: on,
-        label: const ['年', '月', '日', '小时', '分钟'][id],
+        label: context.uiLabel(const ['年', '月', '日', '小时', '分钟'][id]),
         value: value.isEmpty ? '未填写' : value,
         excludeSemantics: true,
         onTap: () => enterField(id),
@@ -295,35 +322,53 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
           key: Key('date-field-$id'),
           behavior: HitTestBehavior.opaque,
           onTap: () => enterField(id),
-          child: AnimatedContainer(
-            duration: speed(128),
-            curve: Curves.easeOutCubic,
-            padding: const EdgeInsets.fromLTRB(3, 2, 3, 2),
-            decoration: BoxDecoration(
-              color: on ? context.surface : null,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Stack(
-              alignment: Alignment.bottomCenter,
-              children: [
-                Text(
-                  value.isEmpty
-                      ? id == 0
-                            ? '----'
-                            : '--'
-                      : value,
-                  style: type(
-                    id >= 3 ? 28 : 23,
-                    weight: strong,
-                    color: context.text,
+          child: SizedBox(
+            height: 48,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  AnimatedContainer(
+                    duration: speed(128),
+                    curve: Curves.easeOutCubic,
+                    padding: const EdgeInsets.fromLTRB(3, 2, 3, 2),
+                    decoration: BoxDecoration(
+                      color: on ? context.surface : null,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Stack(
+                      alignment: Alignment.bottomCenter,
+                      children: [
+                        Text(
+                          value.isEmpty
+                              ? id == 0
+                                    ? '----'
+                                    : '--'
+                              : value,
+                          style: type(
+                            id >= 3 ? 28 : 23,
+                            weight: strong,
+                            color: context.text,
+                          ),
+                        ),
+                        if (on)
+                          Positioned(
+                            bottom: 0,
+                            child: Container(width: 16, height: 2, color: red),
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-                if (on)
-                  Positioned(
-                    bottom: 0,
-                    child: Container(width: 16, height: 2, color: red),
-                  ),
-              ],
+                  if (id < 3)
+                    Text(
+                      '年月日'[id],
+                      style: type(13.5, weight: strong, color: context.text),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
@@ -347,14 +392,9 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
         );
       }
       return Row(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.baseline,
-        textBaseline: TextBaseline.alphabetic,
         children: [
-          for (int i = 0; i < 3; i++) ...[
-            fieldBox(i),
-            Text('年月日'[i], style: unitStyle),
-          ],
+          for (int i = 0; i < 3; i++)
+            Expanded(flex: i == 0 ? 8 : 5, child: fieldBox(i)),
         ],
       );
     }
@@ -365,9 +405,9 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
       return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          fieldBox(3),
-          Text(':', style: style),
-          fieldBox(4),
+          Expanded(child: fieldBox(3)),
+          SizedBox(width: 8, child: fitText(':', style)),
+          Expanded(child: fieldBox(4)),
         ],
       );
     }
@@ -386,7 +426,9 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
       }
 
       return Expanded(
-        flex: schedule == null
+        flex: onlyDay
+            ? (isPlan ? 28 : 72)
+            : schedule == null
             ? (isClock ? 37 : 63)
             : isPlan
             ? 24
@@ -417,28 +459,33 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
             excludeFromSemantics: true,
             onTap: chooseSide,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
+              padding: EdgeInsets.symmetric(
+                horizontal: keyboard ? (isClock ? 1 : 4) : 8,
+              ),
               child: Column(
                 children: [
-                  const SizedBox(height: 13),
-                  SizedBox(
-                    height: 36,
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: isPlan
-                          ? Icon(
-                              Icons.event_repeat_rounded,
-                              size: 25,
-                              color: schedule!.plan
-                                  ? context.link
-                                  : context.text,
-                            )
-                          : isClock
-                          ? timePart()
-                          : datePart(),
+                  SizedBox(height: keyboard ? 5 : 13),
+                  if (keyboard)
+                    isClock ? timePart() : datePart()
+                  else
+                    SizedBox(
+                      height: 36,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: isPlan
+                            ? Icon(
+                                Icons.event_repeat_rounded,
+                                size: 25,
+                                color: schedule!.plan
+                                    ? context.link
+                                    : context.text,
+                              )
+                            : isClock
+                            ? timePart()
+                            : datePart(),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 5),
+                  SizedBox(height: keyboard ? 1 : 5),
                   SizedBox(
                     height: 17,
                     child: fitText(
@@ -479,17 +526,24 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
           borderRadius: BorderRadius.circular(20),
         ),
         alignment: Alignment.center,
-        child: FittedBox(fit: BoxFit.scaleDown, child: timePart()),
+        child: keyboard
+            ? SizedBox(width: 144, child: timePart())
+            : FittedBox(fit: BoxFit.scaleDown, child: timePart()),
       );
     }
     return SizedBox(
       height: 90,
       child: CustomPaint(
-        painter: _InputTicketFill(gray, context.secondary, schedule != null),
+        painter: _InputTicketFill(
+          gray,
+          context.secondary,
+          schedule != null,
+          onlyDay,
+        ),
         child: Row(
           children: [
             side(),
-            side(isClock: true),
+            if (!onlyDay) side(isClock: true),
             if (schedule != null) side(isPlan: true),
           ],
         ),
@@ -992,7 +1046,11 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
   );
 
   Widget shortcuts() {
-    final labels = clock ? ['零点', '早上', '中午', '晚上'] : ['今天', '昨天', '前天'];
+    final labels = clock && context.english
+        ? ['00:00', '08:00', '12:00', '20:00']
+        : clock
+        ? ['零点', '早上', '中午', '晚上']
+        : ['今天', '昨天', '前天'];
     const hours = [0, 8, 12, 20];
     return Row(
       children: [
@@ -1053,7 +1111,7 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
                       color: context.text,
                     )
                   : fitText(
-                      key,
+                      context.uiLabel(key),
                       type(
                         key == '下一格' ? 15 : 25,
                         weight: semibold,
@@ -1113,7 +1171,11 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
                     ),
                   ],
                   const SizedBox(height: 14),
-                  _ReceiptAction('完成', submit, key: const Key('date-confirm')),
+                  _ReceiptAction(
+                    context.uiLabel('完成'),
+                    submit,
+                    key: const Key('date-confirm'),
+                  ),
                   const SizedBox(height: 16),
                 ],
               ),
@@ -1158,19 +1220,20 @@ class _ReceiptWheelState extends State<_ReceiptWheel> {
   @override
   Widget build(BuildContext context) {
     final hours = widget.count == 24;
-    String read(int delta) =>
-        '${(widget.value + delta) % widget.count} ${hours ? "点" : "分"}';
+    String read(int delta) => context.english
+        ? ((widget.value + delta) % widget.count).toString()
+        : '${(widget.value + delta) % widget.count} ${hours ? "点" : "分"}';
     return Semantics(
       container: true,
       excludeSemantics: true,
-      label: hours ? '小时' : '分钟',
+      label: context.uiLabel(hours ? '小时' : '分钟'),
       value: read(0),
       increasedValue: read(1),
       decreasedValue: read(-1),
       onIncrease: () => step(1),
       onDecrease: () => step(-1),
       onTap: widget.typeValue,
-      hint: '点按用数字键输入',
+      hint: context.english ? 'Tap to use keypad' : '点按用数字键输入',
       child: ListWheelScrollView.useDelegate(
         controller: controller,
         physics: const FixedExtentScrollPhysics(),
@@ -1304,12 +1367,21 @@ class _YearRulerState extends State<_YearRuler> {
 }
 
 class _InputTicketFill extends CustomPainter {
-  const _InputTicketFill(this.color, this.rule, this.withSchedule);
+  const _InputTicketFill(
+    this.color,
+    this.rule,
+    this.withSchedule,
+    this.onlyDay,
+  );
   final Color color, rule;
-  final bool withSchedule;
+  final bool withSchedule, onlyDay;
   @override
   void paint(Canvas c, Size s) {
-    final splits = withSchedule ? const [.44, .76] : const [.63];
+    final splits = onlyDay
+        ? (withSchedule ? const [.72] : const <double>[])
+        : withSchedule
+        ? const [.44, .76]
+        : const [.63];
     final p = Path()
       ..fillType = PathFillType.evenOdd
       ..addRRect(
@@ -1340,7 +1412,8 @@ class _InputTicketFill extends CustomPainter {
   bool shouldRepaint(_InputTicketFill old) =>
       old.color != color ||
       old.rule != rule ||
-      old.withSchedule != withSchedule;
+      old.withSchedule != withSchedule ||
+      old.onlyDay != onlyDay;
 }
 
 class _TimeTicks extends CustomPainter {

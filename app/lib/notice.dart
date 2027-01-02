@@ -1,5 +1,21 @@
 part of 'main.dart';
 
+// Notices live on the root overlay. Never let a previous action sit above a
+// newly opened page, picker or numeric keypad. On pop, keep the save/undo.
+class _NoticeRoutes extends NavigatorObserver {
+  _NoticeRoutes(this.close);
+  final VoidCallback close;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (previousRoute != null) close();
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) =>
+      close();
+}
+
 extension _MessageBubble on _OverviewState {
   void dismissMessage() {
     final entry = message;
@@ -17,9 +33,8 @@ extension _MessageBubble on _OverviewState {
   }) {
     if (!mounted) return;
     dismissMessage();
-    // On the main G screen the lower edge is clear above the dock. Once
-    // a sheet is open a bottom message could cover an entire voucher.
-    final aboveDock = studio && ModalRoute.of(context)?.isCurrent == true;
+    // Keep the header and the dock available for the next operation.
+    final aboveDock = ModalRoute.of(context)?.isCurrent == true;
     late final OverlayEntry node;
     node = OverlayEntry(
       builder: (context) {
@@ -100,13 +115,15 @@ class _MessageChipState extends State<_MessageChip>
     final ok = widget.title.startsWith('已') || widget.title.contains('成功');
     final below =
         widget.aboveDock &&
-        widget.go != null &&
         MediaQuery.sizeOf(context).height >= 520 &&
         MediaQuery.viewInsetsOf(context).bottom == 0;
     return Positioned(
       left: 12,
       right: 12,
-      top: below ? null : MediaQuery.viewPaddingOf(context).top + 7,
+      top: below
+          ? null
+          : MediaQuery.viewPaddingOf(context).top +
+                (MediaQuery.sizeOf(context).height >= 420 ? 68 : 7),
       bottom: below ? MediaQuery.viewPaddingOf(context).bottom + 104 : null,
       child: Center(
         child: AnimatedBuilder(

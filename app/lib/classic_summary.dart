@@ -1,6 +1,15 @@
 part of 'main.dart';
 
 extension _ClassicSummary on _OverviewState {
+  bool get _showBrandPrompt =>
+      book.demo &&
+      _pauseLabel == null &&
+      prefs['setup.skip.brands'] != true &&
+      brandStore != null &&
+      !brandStore!.enabled &&
+      !prefs.containsKey('autoBrand') &&
+      prefs['brandAsked'] != true;
+
   Map<Account, Forecast> get gapCards => book.fundingGaps();
   int gapTotal() => gapCards.entries.fold(
     0,
@@ -26,18 +35,190 @@ extension _ClassicSummary on _OverviewState {
     final compact = !studio && !_referenceSurface;
     final range = summarySpan;
     final values = stats.forBook(book);
-    final budget = stats.indexedBudget(book, budgetCycle);
+    final blocks = compact
+        ? _pageLayout(false).visible
+        : const [
+            _PageBlock.budget,
+            _PageBlock.quick,
+            _PageBlock.metrics,
+            _PageBlock.recent,
+            _PageBlock.bills,
+            _PageBlock.ideas,
+          ];
+    late final budget = stats.indexedBudget(book, budgetCycle);
     final paid = values.sum(range, 0);
     final prices = values.coverage(range);
-    final teaser = insightTeaser;
-    final bills = book.nextBills.reversed
-        .where((e) => e.intent == Flow.expense)
+    late final teaser = insightTeaser;
+    late final bills = book.nextBills.reversed
+        .where((e) => e.intent == Flow.expense && e.settlementId == null)
         .toList();
+    late final hasBills = bills.isNotEmpty || book.billPlans.isNotEmpty;
+    Widget billHeading() => KeyedSubtree(
+      key: const Key('home-recurring'),
+      child: group(
+        '周期账单',
+        bills.isNotEmpty
+            ? context.itemCount(bills.length)
+            : hasBills
+            ? '管理'
+            : '添加',
+        hasBills ? plansPage : servicePicker,
+      ),
+    );
     final recent = book.all.where((e) => compact ? !e.planned : e.counts);
-    final gapsOnTile = [
-      indicatorType(0),
-      indicatorType(1),
-    ].any((i) => i == _Indicator.net || i == _Indicator.gaps);
+    final gapsOnTile =
+        blocks.contains(_PageBlock.metrics) &&
+        [
+          indicatorType(0),
+          indicatorType(1),
+        ].any((i) => i == _Indicator.net || i == _Indicator.gaps);
+    List<Widget> section(_PageBlock block) => switch (block) {
+      _PageBlock.budget => [
+        studio ? studioBudgetBand() : _budgetPreview(budget),
+      ],
+      _PageBlock.quick => [
+        group('随手记', '管理', templatesPage),
+        _classicQuickRail(),
+        const SizedBox(height: 13),
+      ],
+      _PageBlock.metrics => [
+        if (compact && gapCards.isNotEmpty && !gapsOnTile && !hidden) ...[
+          group('账单缺口', '${gapCards.length} 个账户', gapList),
+        ],
+        if (!compact && gapCards.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: SizedBox(
+              height: 118,
+              child: Row(
+                children: [
+                  for (final a in gapCards.keys.take(2)) ...[
+                    if (a != gapCards.keys.first) const SizedBox(width: 12),
+                    Expanded(
+                      child: _AccountPass(
+                        this,
+                        a,
+                        small: true,
+                        pressed: () => showAccount(a),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+        ],
+        _miniMetrics(budget),
+      ],
+      _PageBlock.bills => [
+        if (compact && (hasBills || !book.demo)) ...[
+          const SizedBox(height: 14),
+          billHeading(),
+          if (bills.isNotEmpty)
+            KeyedSubtree(
+              key: const Key('overview-next-bill'),
+              child: voucher(bills.first, page: 0),
+            ),
+        ],
+        if (!compact && (hasBills || !book.demo)) ...[
+          const SizedBox(height: 22),
+          billHeading(),
+          for (final item in bills.take(4)) voucher(item, page: 0),
+        ],
+      ],
+      _PageBlock.recent => [
+        const SizedBox(height: 24),
+        group('最近记账', '全部', () {
+          if (compact) {
+            browse(context.english ? 'All entries' : '全部记录', recent.toList());
+          } else {
+            navigate(1, follow: studio);
+          }
+        }),
+        if (book.records.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: _Button(
+              '记一笔',
+              () => edit(date: 0),
+              fill: true,
+              icon: Icons.add_rounded,
+            ),
+          )
+        else
+          for (final item in recent.take(compact ? 3 : 5))
+            voucher(item, page: 0),
+      ],
+      _PageBlock.ideas => [
+        if (teaser case final teaser?) ...[
+          const SizedBox(height: 14),
+          GestureDetector(
+            key: const Key('home-insights'),
+            behavior: HitTestBehavior.opaque,
+            onTap: openInsights,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              margin: const EdgeInsets.symmetric(horizontal: 16),
+              decoration: BoxDecoration(
+                color: context.surface,
+                borderRadius: BorderRadius.circular(23),
+                boxShadow: classicShadow,
+              ),
+              child: Row(
+                children: [
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: context.dark
+                          ? const Color(0xff423421)
+                          : const Color(0xffffefd5),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: SizedBox.square(
+                      dimension: 40,
+                      child: Icon(
+                        Icons.lightbulb_outline_rounded,
+                        color: context.dark
+                            ? const Color(0xfff6b759)
+                            : const Color(0xffc1730c),
+                        size: 23,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        fitText(
+                          teaser.title,
+                          type(15.3, weight: strong),
+                          alignment: Alignment.centerLeft,
+                        ),
+                        const SizedBox(height: 3),
+                        fitText(
+                          context.uiLabel('查看建议'),
+                          type(12.7, color: context.secondary),
+                          alignment: Alignment.centerLeft,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 20,
+                    color: context.secondary,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ],
+      _ => const [],
+    };
     return [
       if (book.demo)
         Padding(
@@ -89,13 +270,7 @@ extension _ClassicSummary on _OverviewState {
           ),
         ),
       if (!book.demo) setupHint(),
-      if (book.demo &&
-          _pauseLabel == null &&
-          prefs[_Setup.brands.skip] != true &&
-          brandStore != null &&
-          !brandStore!.enabled &&
-          !prefs.containsKey('autoBrand') &&
-          prefs['brandAsked'] != true)
+      if (_showBrandPrompt)
         Padding(
           padding: const EdgeInsets.fromLTRB(18, 0, 12, 6),
           child: Row(
@@ -132,13 +307,11 @@ extension _ClassicSummary on _OverviewState {
       if (studio) ...[
         studioTotals(range, paid, values.sum(range, 1), values.net(range)),
         if (!hidden && !prices.exact) _priceNote(prices, range),
-        studioBudgetBand(),
       ] else ...[
         _classicTotals(rows, paid, values.sum(range, 1)),
         if (!hidden && !prices.exact) _priceNote(prices, range),
-        _budgetPreview(budget),
       ],
-      if (!book.demo)
+      if (paymentCaptureEnabled && !book.demo)
         ListenableBuilder(
           listenable: payments,
           builder: (ctx, _) {
@@ -149,20 +322,23 @@ extension _ClassicSummary on _OverviewState {
                 color: ctx.surface,
                 borderRadius: BorderRadius.circular(19),
                 child: ListTile(
-                  onTap: paymentPage,
+                  key: const Key('home-payments'),
+                  onTap: _openPaymentInbox,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(19),
                   ),
                   leading: Icon(Icons.receipt_long_outlined, color: ctx.link),
                   title: Text(
-                    '待确认支付',
+                    ctx.uiLabel('待确认支付'),
                     style: type(16, weight: strong, color: ctx.text),
                   ),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        '${payments.rows.length} 笔',
+                        ctx.english
+                            ? '${payments.rows.length}'
+                            : '${payments.rows.length} 笔',
                         style: type(14, color: ctx.link),
                       ),
                       Icon(Icons.chevron_right_rounded, color: ctx.secondary),
@@ -173,160 +349,22 @@ extension _ClassicSummary on _OverviewState {
             );
           },
         ),
-      GestureDetector(
-        onTap: templatesPage,
-        behavior: HitTestBehavior.opaque,
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 44),
-          padding: const EdgeInsets.fromLTRB(22, 8, 17, 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: fitText(
-                  context.uiLabel('随手记'),
-                  type(19, weight: strong, color: context.text),
-                  alignment: Alignment.centerLeft,
-                ),
-              ),
-              const SizedBox(width: 9),
-              Text('管理', style: type(13, color: context.secondary)),
-              Icon(
-                Icons.chevron_right_rounded,
-                color: context.secondary,
-                size: 16,
-              ),
-            ],
-          ),
-        ),
-      ),
-      _classicQuickRail(),
-      const SizedBox(height: 13),
-      if (compact && gapCards.isNotEmpty && !gapsOnTile && !hidden) ...[
+      if (!blocks.contains(_PageBlock.metrics) &&
+          !hidden &&
+          gapCards.isNotEmpty)
         group('账单缺口', '${gapCards.length} 个账户', gapList),
-      ],
-      if (!compact && gapCards.isNotEmpty) ...[
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: SizedBox(
-            height: 118,
-            child: Row(
-              children: [
-                for (final a in gapCards.keys.take(2)) ...[
-                  if (a != gapCards.keys.first) const SizedBox(width: 12),
-                  Expanded(
-                    child: _AccountPass(
-                      this,
-                      a,
-                      small: true,
-                      pressed: () => showAccount(a),
-                    ),
-                  ),
-                ],
-              ],
+      for (final block in blocks)
+        if (!compact)
+          ...section(block)
+        else if (section(block) case final items when items.isNotEmpty)
+          _layoutSection(
+            block,
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: items,
             ),
           ),
-        ),
-        const SizedBox(height: 14),
-      ],
-      _miniMetrics(budget),
-      if (compact && bills.isNotEmpty) ...[
-        const SizedBox(height: 14),
-        group('周期账单', '${bills.length} 个', plansPage),
-        KeyedSubtree(
-          key: const Key('overview-next-bill'),
-          child: voucher(bills.first, page: 0),
-        ),
-      ],
-      const SizedBox(height: 24),
-      group('最近记账', '全部', () {
-        if (compact) {
-          browse(context.english ? 'All entries' : '全部记录', recent.toList());
-        } else {
-          navigate(1, follow: studio);
-        }
-      }),
-      if (book.records.isEmpty)
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: _Button(
-            '记一笔',
-            () => edit(date: 0),
-            fill: true,
-            icon: Icons.add_rounded,
-          ),
-        )
-      else
-        for (final item in recent.take(compact ? 3 : 5)) voucher(item, page: 0),
-      if (!compact && bills.isNotEmpty) ...[
-        const SizedBox(height: 22),
-        group('周期账单', '${bills.length} 个', plansPage),
-        for (final item in bills.take(4)) voucher(item, page: 0),
-      ],
-      if (teaser != null) ...[
-        const SizedBox(height: 14),
-        GestureDetector(
-          key: const Key('home-insights'),
-          behavior: HitTestBehavior.opaque,
-          onTap: openInsights,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            margin: const EdgeInsets.symmetric(horizontal: 16),
-            decoration: BoxDecoration(
-              color: context.surface,
-              borderRadius: BorderRadius.circular(23),
-              boxShadow: classicShadow,
-            ),
-            child: Row(
-              children: [
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: context.dark
-                        ? const Color(0xff423421)
-                        : const Color(0xffffefd5),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: SizedBox.square(
-                    dimension: 40,
-                    child: Icon(
-                      Icons.lightbulb_outline_rounded,
-                      color: context.dark
-                          ? const Color(0xfff6b759)
-                          : const Color(0xffc1730c),
-                      size: 23,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      fitText(
-                        teaser.title,
-                        type(15.3, weight: strong),
-                        alignment: Alignment.centerLeft,
-                      ),
-                      const SizedBox(height: 3),
-                      fitText(
-                        context.uiLabel('查看建议'),
-                        type(12.7, color: context.secondary),
-                        alignment: Alignment.centerLeft,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  size: 20,
-                  color: context.secondary,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
+      if (compact) ...[const SizedBox(height: 10), _layoutButton()],
     ];
   }
 
@@ -417,6 +455,7 @@ extension _ClassicSummary on _OverviewState {
             children: [
               Expanded(
                 child: SizedBox(
+                  key: const Key('home-total'),
                   height: 42,
                   child: Transform.translate(
                     offset: const Offset(0, -3),
@@ -629,14 +668,7 @@ extension _ClassicSummary on _OverviewState {
     if (items.isEmpty) {
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: _Button(
-          '添加随手记',
-          book.templates.isEmpty
-              ? () => classicTemplateForm(null)
-              : templatesPage,
-          icon: Icons.bolt_rounded,
-          fill: true,
-        ),
+        child: _AddQuick(() => classicTemplateForm(null)),
       );
     }
     return SizedBox(

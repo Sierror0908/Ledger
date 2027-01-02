@@ -1,22 +1,63 @@
 part of 'main.dart';
 
-// Both tools use the same on-device model, but opt in independently.
+// Speech and receipt cleanup opt in to online processing independently.
 enum _CleanupTool {
   speech('speechCleanup', ''),
   receipt('receiptCleanup', 'basic');
 
   const _CleanupTool(this.key, this.basic);
   final String key, basic;
-  bool usesModel(Json prefs) => prefs[key] == 'local-v1';
+  bool get voice => this == speech;
+  SettingPage get page => voice ? SettingPage.speech : SettingPage.receipt;
+  String get title => voice ? '语音整理' : '图片整理';
+
+  String purpose(bool en) => voice
+      ? en
+            ? 'Transcribed on device. Say one entry at a time and review before saving.'
+            : '录音在本机转写。一次说一笔，确认后才入账'
+      : en
+      ? 'Text read on device (OCR). Review drafts before saving.'
+      : '本机提取文字（OCR），草稿确认后才入账';
+
+  String summary(bool en) =>
+      voice ? (en ? 'On device' : '本机转写') : (en ? 'On device' : '本机识别');
+
+  String quick(bool en) => voice
+      ? en
+            ? 'Use offline rules for amounts and income or expenses'
+            : '按本机规则识别金额和收支'
+      : en
+      ? 'Match amounts and merchants with offline rules'
+      : '按本机规则匹配金额和商家';
+
+  String sharedData(bool en) => voice
+      ? en
+            ? 'Sends the full transcript, including amounts'
+            : '仅发送转写全文（含金额）'
+      : en
+      ? 'Sends filtered receipt text that may include personal information'
+      : '发送筛选后的账单文字，可能含个人信息';
+
+  String disclosure(bool en) {
+    if (voice) {
+      return en
+          ? '${sharedData(en)}. Audio and ledger stay on this device.'
+          : '${sharedData(en)}，不上传录音和账本。';
+    }
+    return en
+        ? 'Sends filtered receipt text that may include amounts, dates, merchants, payment methods and personal information. Images and ledger stay on this device.\nFor images shared from another app, tap “Online” on the review screen to send text.'
+        : '发送筛选后的账单文字，可能含金额、日期、消费对象、付款方式和个人信息。原图和账本不上传。\n从其他应用分享的图片，在核对页点「在线整理」才会发送文字。';
+  }
 }
 
 extension _SpeechOptions on _OverviewState {
-  bool get localSemantics => _CleanupTool.speech.usesModel(prefs);
-  String get speechModeLabel => online.canCleanSpeech
-      ? '在线'
-      : localSemantics
-      ? '端侧模型'
-      : '快速整理';
+  String get speechModeLabel => online.canCleanSpeech ? '在线' : '快速整理';
+
+  // The combined Settings row is a chooser. Only an expanded tool counts
+  // as a visit, and a draft or a dedicated shortcut still opens its target.
+  Future<void> openCleanupSettings() async {
+    await cleanupSettings(null);
+  }
 
   Future<void> openSpeechSettings() async {
     await speechSettings(returnToDraft: false);
@@ -47,388 +88,442 @@ extension _SpeechOptions on _OverviewState {
     bottom: 16,
   );
 
-  // The draft shortcut returns to the keypad after choosing a method.
-  // Settings and search keep this page in place to show the new state.
-  Future<bool> speechSettings({bool returnToDraft = true}) async {
-    var installed = await _semanticReady();
-    if (!mounted) return false;
-    var pack = await _speechPackReady();
-    if (!mounted) return false;
-    var stored = await savedKey(online.speechDestination.root);
-    var busy = false;
+  Future<bool> speechSettings({bool returnToDraft = true}) =>
+      cleanupSettings(_CleanupTool.speech, fromDraft: returnToDraft);
+
+  Future<void> _chooseVoiceProvider(
+    String action,
+    _CleanupSession state,
+    bool Function() current,
+    VoidCallback selected,
+  ) async {
+    final target = online.speechDestination;
+    final follow = online.speechFollowsAssistant;
+    if (action == 'follow') {
+      final last = prefs['speechLastProvider'];
+      _setVoiceProfile(
+        follow
+            ? _voicePreset(
+                last is String && providers.containsKey(last)
+                    ? last
+                    : target.providerId,
+              )
+            : null,
+      );
+    } else if (action == 'provider') {
+      final picked = await _providerOptions(_vendorType(target.providerId));
+      if (!current() || picked == null || target != online.speechDestination) {
+        return;
+      }
+      final preset = picked == _vendorType(target.providerId)
+          ? target
+          : _voicePreset(picked);
+      _setVoiceProfile(preset);
+      final found = await savedKey(preset.root);
+      if (!current()) return;
+      if (!found || picked == 'custom') await _voiceCredentials(found);
+    } else if (action == 'key' || action == 'online' && !state.stored) {
+      await _voiceCredentials(state.stored);
+    } else {
+      final active = online.canCleanSpeech;
+      await _pickModel(state.stored, voice: true);
+      if (current() &&
+          active &&
+          online.canCleanSpeech &&
+          online.speechDestination != target) {
+        selected();
+      }
+    }
+  }
+
+  List<Widget> _voiceProviderRows(
+    BuildContext ctx,
+    _CleanupSession state,
+    bool active,
+    void Function(String) choose,
+  ) {
+    final target = online.speechDestination;
+    final follow = online.speechFollowsAssistant;
+    return [
+      _ServiceRow(
+        ctx.english ? 'Use assistant settings' : '跟随助手配置',
+        () => choose('follow'),
+        key: const Key('speech-follow'),
+        on: follow,
+        icon: Icons.link_rounded,
+      ),
+      if (!follow) ...[
+        _ServiceRow(
+          'AI 服务商',
+          () => choose('provider'),
+          key: const Key('speech-provider'),
+          value: target.title,
+          icon: Icons.dns_outlined,
+        ),
+        _ServiceRow(
+          'API 密钥',
+          () => choose('key'),
+          key: const Key('speech-key'),
+          value: ctx.uiLabel(
+            state.checkingKey == _CleanupTool.speech
+                ? '检查中'
+                : state.keyFailed
+                ? '重试'
+                : state.stored
+                ? '已保存'
+                : '未设置',
+          ),
+          icon: Icons.key_rounded,
+        ),
+      ],
+      if (active || !follow)
+        _ServiceRow(
+          '整理模型',
+          () => choose('model'),
+          key: const Key('speech-model'),
+          value: target.model.isEmpty ? ctx.uiLabel('选择') : target.model,
+          icon: Icons.auto_awesome_outlined,
+        ),
+    ];
+  }
+}
+
+// Returning to a draft must never change the other input method.
+class _CleanupSession {
+  bool? pendingOnline;
+  bool stored = false, keyFailed = false, actionBusy = false;
+  _CleanupTool? checkingKey;
+  _CleanupTool? savingChoice;
+  int keyToken = 0;
+}
+
+extension _CleanupPreferences on _OverviewState {
+  Future<bool?> _checkCleanupKey(String root) async {
+    final String endpoint;
+    try {
+      endpoint = fixedRoot(root);
+    } on ServiceFailure {
+      return false;
+    }
+    try {
+      return await device.invokeMethod<bool>('serviceToken', {
+            'scope': 'chat:$endpoint',
+            'operation': 'exists',
+          }) ==
+          true;
+    } on MissingPluginException {
+      return false;
+    } on Exception {
+      return null;
+    }
+  }
+
+  Future<bool> cleanupSettings(
+    _CleanupTool? initial, {
+    bool fromDraft = false,
+  }) async {
+    assert(!fromDraft || initial != null);
+    final draft = fromDraft ? initial : null;
+    _CleanupTool? expanded = initial;
+    final state = _CleanupSession();
+    final anchors = {for (final item in _CleanupTool.values) item: GlobalKey()};
+    // Keep the old rows only for the closing animation. Rebuilding them
+    // with the other tool's credentials could show the wrong selection.
+    final bodies = <_CleanupTool, Widget>{};
     var applied = false;
-    if (!mounted) return false;
-    await preferenceScreen('语音整理', (ctx, refresh) {
-      final target = online.speechDestination;
-      final follow = online.speechFollowsAssistant;
-      final ready = stored && validModelId(target.model);
-      final host = Uri.tryParse(target.root)?.host ?? '';
-      final active = ready && online.canCleanSpeech;
-      bool current() =>
-          mounted && ctx.mounted && ModalRoute.isCurrentOf(ctx) == true;
-      void selected() {
-        applied = true;
-        if (returnToDraft && current()) Navigator.pop(ctx);
+    var started = false;
+    var revealPending = false;
+    final ledger = book;
+    AiDestination target(_CleanupTool item) =>
+        item.voice ? online.speechDestination : online.receiptDestination;
+
+    await preferenceScreen(draft?.title ?? SettingPage.cleanup.title, (
+      ctx,
+      refresh,
+    ) {
+      final en = ctx.english;
+      bool alive() => mounted && identical(book, ledger) && ctx.mounted;
+      bool visible() => alive() && ModalRoute.isCurrentOf(ctx) == true;
+
+      Future<void> load(_CleanupTool item, {bool notifyStart = true}) async {
+        final token = ++state.keyToken;
+        final destination = target(item);
+        state.checkingKey = item;
+        state.keyFailed = false;
+        state.stored = false;
+        if (notifyStart && ctx.mounted) refresh();
+        final found = await _checkCleanupKey(destination.root);
+        if (!alive() || token != state.keyToken || expanded != item) return;
+        if (destination != target(item)) {
+          unawaited(load(item));
+          return;
+        }
+        state.checkingKey = null;
+        state.keyFailed = found == null;
+        state.stored = found == true;
+        if (ctx.mounted) refresh();
       }
 
-      Future<void> configure(String action) async {
-        if (!current() || busy || target != online.speechDestination) return;
-        busy = true;
-        try {
-          if (action == 'basic' || action == 'local' || action == 'remove') {
-            final ok = await _localCleanup(
-              _CleanupTool.speech,
-              action,
-              installed,
-            );
-            if (!ok || !current()) return;
-            if (action == 'local') installed = true;
-            if (action == 'remove') {
-              installed = false;
-            } else {
-              selected();
-            }
-          } else if (action == 'follow') {
-            final last = prefs['speechLastProvider'];
-            _setVoiceProfile(
-              follow
-                  ? _voicePreset(
-                      last is String && providers.containsKey(last)
-                          ? last
-                          : target.providerId,
-                    )
-                  : null,
-            );
-          } else if (action == 'provider' ||
-              action == 'online' && !ready && follow) {
-            final picked = await _providerOptions(
-              follow ? '' : _vendorType(target.providerId),
-            );
-            if (!current() || picked == null) return;
-            final preset = !follow && picked == _vendorType(target.providerId)
-                ? target
-                : _voicePreset(picked);
-            _setVoiceProfile(preset);
-            final found = await savedKey(preset.root);
-            if (!current()) return;
-            if (!found || picked == 'custom') await _voiceCredentials(found);
-          } else if (action == 'key' || action == 'online' && !stored) {
-            await _voiceCredentials(stored);
-          } else if (action == 'model' || action == 'online' && !ready) {
-            await _pickModel(stored, voice: true);
-            if (current() &&
-                active &&
-                online.canCleanSpeech &&
-                online.speechDestination != target) {
-              selected();
-            }
-          } else if (action == 'online') {
-            if (!await allow(Online.chat) || !current()) return;
-            if (!await savedKey(target.root) ||
-                !current() ||
-                target != online.speechDestination ||
-                !online.enabled(Online.chat)) {
-              return;
-            }
-            // Explicit consent belongs only to the disclosed host and model.
-            online.selectVoice(follow ? null : target);
-            setPreference('speechCleanup', target.consent);
-            selected();
-          }
-        } finally {
-          if (current()) {
-            stored = await savedKey(online.speechDestination.root);
-            if (current()) refresh();
-          }
-          busy = false;
+      if (initial != null && !started) {
+        started = true;
+        unawaited(load(initial, notifyStart: false));
+      }
+
+      void expand(_CleanupTool item) {
+        if (state.actionBusy || !visible()) return;
+        tick();
+        if (expanded == item) {
+          expanded = null;
+          revealPending = false;
+          state.keyToken++;
+          state.checkingKey = null;
+          state.keyFailed = false;
+          state.stored = false;
+          refresh();
+          return;
         }
+        expanded = item;
+        revealPending = true;
+        markSettingSeen(item.page);
+        unawaited(load(item));
+      }
+
+      void selected() {
+        applied = true;
+        if (draft?.voice == true && visible()) Navigator.pop(ctx);
+      }
+
+      final compact = MediaQuery.sizeOf(ctx).height < 600;
+      List<Widget> choices(_CleanupTool item) {
+        final destination = target(item);
+        final checking = state.checkingKey == item;
+        final failed = !checking && state.keyFailed;
+        final onlineRequested =
+            state.pendingOnline ??
+            (item.voice ? online.canCleanSpeech : online.canCleanReceipt);
+        final ready =
+            !checking && state.stored && validModelId(destination.model);
+        final active = ready && onlineRequested;
+        final provider = Uri.tryParse(destination.root)?.host ?? '';
+        final independent = item.voice && !online.speechFollowsAssistant;
+        final route = checking
+            ? (en ? 'Checking API key…' : '正在检查密钥…')
+            : failed
+            ? (en ? 'Could not read API key · Tap to retry' : '暂时无法读取密钥，点此重试')
+            : ready
+            ? '$provider · ${destination.model}'
+            : independent
+            ? (state.stored
+                  ? (en ? 'Choose a model' : '选择整理模型')
+                  : (en ? 'Set up API key' : '配置 API 密钥'))
+            : ctx.uiLabel('先配置助手 API');
+        final basicSelected = !active && !(checking && onlineRequested);
+
+        Future<void> choose(String action) async {
+          if (state.actionBusy ||
+              !visible() ||
+              item != expanded ||
+              target(item) != destination) {
+            return;
+          }
+          if (action == 'online' && checking) return;
+          if (action == 'online' && failed) {
+            await load(item);
+            return;
+          }
+          if (action == 'follow' && item.voice) {
+            await _chooseVoiceProvider(action, state, visible, selected);
+            if (visible() && expanded == item) unawaited(load(item));
+            return;
+          }
+          state.actionBusy = true;
+          var reload = false;
+          try {
+            if (action == 'basic') {
+              state.pendingOnline = onlineRequested;
+              state.savingChoice = item;
+              refresh();
+              if (await _savePreference(item.key, item.basic) && visible()) {
+                selected();
+              }
+            } else if (action == 'online' && ready) {
+              if (active) {
+                selected();
+              } else if (await _allowCleanup(item, destination, visible)) {
+                selected();
+              } else if (visible() && expanded == item) {
+                reload = target(item) != destination;
+              }
+            } else if (action == 'online' && !independent) {
+              await assistantSettings(inside: true);
+              reload = true;
+            } else if (item.voice) {
+              await _chooseVoiceProvider(action, state, visible, selected);
+              reload = true;
+            }
+          } finally {
+            state.actionBusy = false;
+            state.savingChoice = null;
+            state.pendingOnline = null;
+            if (ctx.mounted) refresh();
+          }
+          if (reload && visible() && expanded == item) {
+            await load(item);
+          }
+        }
+
+        final onlineTitle = item.voice
+            ? '在线整理'
+            : (en ? 'Online · Assistant API' : '在线整理 · 跟随助手');
+        // An already connected voice provider can be selected immediately.
+        // Keep its full disclosure here. Image sharing always asks separately.
+        final scope = item.voice && ready
+            ? item.disclosure(en)
+            : item.sharedData(en);
+        final detail = '$scope\n$route';
+        final onlineKey = Key('${item.name}-online');
+        return [
+          if (item.voice) _SpeechPackRow(this),
+          KeyedSubtree(
+            key: anchors[item],
+            child: _PreferenceChoice(
+              '快速整理',
+              () => choose('basic'),
+              basicSelected,
+              detail: compact
+                  ? (en ? 'Offline rules' : '本机规则识别')
+                  : item.quick(en),
+              icon: LucideIcons.zap,
+              busy: state.savingChoice == item,
+              key: Key('${item.name}-basic'),
+            ),
+          ),
+          if (ready)
+            _PreferenceChoice(
+              onlineTitle,
+              () => choose('online'),
+              active,
+              detail: detail,
+              icon: LucideIcons.globe,
+              key: onlineKey,
+            )
+          else
+            _ServiceRow(
+              onlineTitle,
+              () => choose('online'),
+              detail: detail,
+              icon: LucideIcons.globe,
+              busy: checking,
+              chevron: !failed,
+              trailing: failed
+                  ? Icon(Icons.refresh_rounded, size: 19, color: ctx.link)
+                  : null,
+              key: onlineKey,
+            ),
+          if (item.voice) ..._voiceProviderRows(ctx, state, active, choose),
+        ];
+      }
+
+      Widget group(_CleanupTool item) {
+        if (draft != null) {
+          return _Section.preferences(choices(item), title: item.purpose(en));
+        }
+        final open = expanded == item;
+        if (open) {
+          bodies[item] = Column(
+            children: [
+              if (ctx.classic)
+                Divider(
+                  indent: 50,
+                  height: .5,
+                  thickness: .5,
+                  color: ctx.text.withValues(alpha: .10),
+                ),
+              _Section.preferences(choices(item), space: 0),
+              _LegacyModelCleanup(this),
+            ],
+          );
+        }
+        void reveal() {
+          if (!open) {
+            bodies.remove(item);
+            return;
+          }
+          if (!revealPending) return;
+          revealPending = false;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            // Reveal the first action without jumping past the group header
+            // when the disclosure text wraps on compact screens.
+            final section = anchors[item]?.currentContext;
+            if (!visible() || section == null || expanded != item) return;
+            final scroll = Scrollable.of(section).position;
+            if (scroll.isScrollingNotifier.value) return;
+            final height = section.size?.height ?? 0;
+            Scrollable.ensureVisible(
+              section,
+              alignmentPolicy: height > scroll.viewportDimension
+                  ? ScrollPositionAlignmentPolicy.explicit
+                  : ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+              duration: _ControlMotion.of(
+                ctx,
+                _ControlMotion.fold,
+                reduce: reduce,
+              ),
+              curve: _ControlMotion.curve,
+            );
+          });
+        }
+
+        return KeyedSubtree(
+          key: ValueKey(item),
+          child: _Section([
+            Semantics(
+              expanded: open,
+              child: _ServiceRow(
+                item.title,
+                () => expand(item),
+                detail: open && !compact ? item.purpose(en) : item.summary(en),
+                value: open
+                    ? ''
+                    : item.voice
+                    ? speechModeLabel
+                    : receiptModeLabel,
+                icon: item.voice ? LucideIcons.mic : LucideIcons.image,
+                key: Key(item.voice ? 'cleanup-voice' : 'receipt-settings'),
+                chevron: false,
+                trailing: AnimatedRotation(
+                  turns: open ? .5 : 0,
+                  duration: _ControlMotion.of(
+                    ctx,
+                    _ControlMotion.fold,
+                    reduce: reduce,
+                  ),
+                  curve: _ControlMotion.foldCurve,
+                  child: Icon(
+                    Icons.expand_more_rounded,
+                    size: 22,
+                    color: open ? ctx.link : ctx.secondary,
+                  ),
+                ),
+              ),
+            ),
+            _Fold(
+              open: open,
+              reduce: reduce,
+              onEnd: reveal,
+              child: bodies[item] ?? const SizedBox.shrink(),
+            ),
+          ]),
+        );
       }
 
       return [
-        _Section.preferences([
-          _ServiceRow(
-            ctx.english ? 'Speech pack' : '语音识别包',
-            () async {
-              await speechPackSettings();
-              if (!current()) return;
-              pack = await _speechPackReady();
-              if (current()) refresh();
-            },
-            key: const Key('speech-pack'),
-            icon: LucideIcons.mic,
-            value: pack
-                ? (ctx.english ? 'Installed' : '已安装')
-                : (ctx.english ? 'Install' : '安装'),
-          ),
-        ]),
-        _Section.preferences([
-          _PreferenceChoice(
-            '快速整理',
-            () => configure('basic'),
-            !localSemantics && !active,
-            detail: ctx.uiLabel('完全离线'),
-            icon: Icons.bolt_rounded,
-            key: const Key('speech-basic'),
-          ),
-          _PreferenceChoice(
-            '端侧模型',
-            () => configure('local'),
-            localSemantics,
-            detail: ctx.uiLabel(
-              installed ? 'Qwen3 · 本机提取商家和用途' : '下载 Qwen3 · 347 MB · 仅在本机运行',
-            ),
-            icon: LucideIcons.sparkles,
-            key: const Key('speech-local'),
-          ),
-          _PreferenceChoice(
-            '在线整理',
-            () => configure('online'),
-            active,
-            detail: ready
-                ? ctx.english
-                      ? 'Transcript only · $host · ${target.model}'
-                      : '仅发转写文字 · $host · ${target.model}'
-                : ctx.english
-                ? 'Set up a service'
-                : '选择服务商和模型',
-            icon: LucideIcons.globe,
-            key: const Key('speech-online'),
-          ),
-        ], title: ctx.english ? 'After transcription' : '转写后整理'),
-        _Section.preferences([
-          _ServiceRow(
-            ctx.english ? 'Use assistant settings' : '跟随助手配置',
-            () => configure('follow'),
-            key: const Key('speech-follow'),
-            on: follow,
-            icon: Icons.link_rounded,
-          ),
-          if (!follow) ...[
-            _ServiceRow(
-              'AI 服务商',
-              () => configure('provider'),
-              key: const Key('speech-provider'),
-              value: target.title,
-              icon: Icons.dns_outlined,
-            ),
-            _ServiceRow(
-              'API 密钥',
-              () => configure('key'),
-              key: const Key('speech-key'),
-              value: ctx.uiLabel(stored ? '已保存' : '未设置'),
-              icon: Icons.key_rounded,
-            ),
-          ],
-          if (active || !follow)
-            _ServiceRow(
-              '整理模型',
-              () => configure('model'),
-              key: const Key('speech-model'),
-              value: target.model.isEmpty ? ctx.uiLabel('选择') : target.model,
-              icon: Icons.auto_awesome_outlined,
-            ),
-        ], title: ctx.english ? 'Online service' : '在线服务'),
-        if (installed)
-          _Section([
-            _ServiceRow(
-              '移除端侧模型',
-              () => configure('remove'),
-              key: const Key('speech-remove'),
-              value: '347 MB',
-              icon: Icons.delete_outline_rounded,
-            ),
-          ]),
+        if (draft != null)
+          group(draft)
+        else
+          for (final item in _CleanupTool.values) group(item),
       ];
     });
     return applied;
   }
-}
-
-extension _SharedCleanup on _OverviewState {
-  Future<bool> _semanticReady() async {
-    try {
-      return await device.invokeMethod<bool>('semanticReady') == true;
-    } on Exception {
-      return false;
-    }
-  }
-
-  Future<bool> _localCleanup(
-    _CleanupTool tool,
-    String mode,
-    bool installed,
-  ) async {
-    if (mode == 'remove') {
-      final en = context.english;
-      final effects = [
-        if (localSemantics) en ? 'Voice will use quick cleanup.' : '语音将恢复快速整理。',
-        if (localReceiptSemantics)
-          en ? 'Receipts will use quick cleanup.' : '图片将恢复快速整理。',
-      ];
-      if (!await confirmAction(
-        en ? 'Remove the shared model?' : '移除端侧模型？',
-        effects.isEmpty
-            ? (en ? 'Free up 347 MB.' : '释放约 347 MB 空间。')
-            : effects.join(en ? ' ' : ''),
-        action: en ? 'Remove' : '移除',
-        danger: true,
-      )) {
-        return false;
-      }
-      if (!mounted) return false;
-      try {
-        if (await device.invokeMethod<bool>('semanticRemove') != true) {
-          throw const FormatException();
-        }
-        if (!mounted) return false;
-        if (_CleanupTool.values.any((item) => item.usesModel(prefs))) {
-          change(() {
-            for (final item in _CleanupTool.values) {
-              if (item.usesModel(prefs)) prefs[item.key] = item.basic;
-            }
-          });
-          unawaited(persist(settingsOnly: true));
-        }
-        return true;
-      } on Exception {
-        if (mounted) notice(en ? 'Could not remove model' : '移除失败');
-      }
-      return false;
-    }
-    if (mode == 'local' && !installed) {
-      final source = await serviceSheet<String>(
-        (ctx) => Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            serviceTitle('Qwen3 · 347 MB'),
-            _ServiceRow(
-              '下载模型',
-              () => Navigator.pop(ctx, 'download'),
-              key: const Key('semantic-download'),
-              icon: Icons.download_rounded,
-              detail: ctx.uiLabel('Hugging Face · 建议使用 Wi-Fi'),
-            ),
-            _ServiceRow(
-              '从文件导入',
-              () => Navigator.pop(ctx, 'file'),
-              icon: Icons.folder_open_rounded,
-              key: const Key('semantic-file'),
-            ),
-            _ServiceRow(
-              '复制下载链接',
-              () => Navigator.pop(ctx, 'url'),
-              icon: Icons.link_rounded,
-              key: const Key('semantic-url'),
-            ),
-          ],
-        ),
-      );
-      if (!mounted || source == null) return false;
-      if (source == 'url') {
-        try {
-          final url = await device.invokeMethod<String>('semanticUrl');
-          if (url != null) {
-            await Clipboard.setData(ClipboardData(text: url));
-            if (mounted) notice(context.uiLabel('已复制模型下载链接'));
-          }
-        } on Exception {
-          if (mounted) notice(context.uiLabel('无法复制链接'));
-        }
-        return false;
-      }
-      final ok = await serviceSheet<bool>(
-        (ctx) => _SemanticDownload(file: source == 'file'),
-      );
-      if (!mounted || ok != true) {
-        if (mounted && ok == false) {
-          notice(
-            context.uiLabel(source == 'file' ? '文件不匹配，请使用指定模型' : '下载失败，可从文件导入'),
-          );
-        }
-        return false;
-      }
-    }
-    if (!mounted) return false;
-    setPreference(tool.key, mode == 'local' ? 'local-v1' : tool.basic);
-    return true;
-  }
-}
-
-class _SemanticDownload extends StatefulWidget {
-  const _SemanticDownload({required this.file});
-  final bool file;
-  @override
-  State<_SemanticDownload> createState() => _SemanticDownloadState();
-}
-
-class _SemanticDownloadState extends State<_SemanticDownload> {
-  Timer? poll;
-  bool finished = false, checking = false;
-  int progress = 0;
-  @override
-  void initState() {
-    super.initState();
-    poll = Timer.periodic(const Duration(milliseconds: 400), (_) async {
-      if (checking || finished) return;
-      checking = true;
-      try {
-        final n = await device.invokeMethod<int>('semanticProgress');
-        if (mounted && n != null && n >= 0) setState(() => progress = n);
-      } on Exception {
-        /* Install reports its own result. */
-      } finally {
-        checking = false;
-      }
-    });
-    start();
-  }
-
-  Future<void> start() async {
-    bool? ok;
-    try {
-      ok = await device.invokeMethod<bool>(
-        widget.file ? 'pickSemantic' : 'semanticInstall',
-      );
-    } on Exception {
-      ok = false;
-    }
-    finished = true;
-    if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-      Navigator.pop(context, ok);
-    }
-  }
-
-  @override
-  void dispose() {
-    poll?.cancel();
-    if (!finished) {
-      unawaited(device.invokeMethod<void>('semanticCancel').catchError((_) {}));
-    }
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Qwen3 · $progress%',
-                style: type(17, weight: semibold),
-              ),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text(context.uiLabel('取消')),
-            ),
-          ],
-        ),
-        LinearProgressIndicator(value: progress / 100),
-      ],
-    ),
-  );
 }

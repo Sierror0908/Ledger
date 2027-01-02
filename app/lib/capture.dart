@@ -44,13 +44,19 @@ extension _Capture on _OverviewState {
             valueListenable: speechProgress,
             builder: (context, text, _) {
               final ready = text != null && trouble == null;
-              final title =
-                  trouble ??
-                  (text == null
-                      ? '准备离线语音…'
-                      : text.isEmpty
-                      ? '请说一笔收支'
-                      : text);
+              final title = trouble != null
+                  ? ctx.uiLabel(trouble!)
+                  : text == null
+                  ? ctx.uiLabel('准备离线语音…')
+                  : text.isEmpty
+                  ? online.canCleanSpeech
+                        ? (ctx.english
+                              ? 'Speak one or more entries'
+                              : '可以连续说多笔收支')
+                        : ctx.uiLabel('请说一笔收支')
+                  : hidden
+                  ? ctx.uiLabel('金额已隐藏')
+                  : text;
               return Padding(
                 padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
                 child: Column(
@@ -60,7 +66,7 @@ extension _Capture on _OverviewState {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         IconButton(
-                          tooltip: '取消',
+                          tooltip: ctx.uiLabel('取消'),
                           icon: const Icon(Icons.close_rounded),
                           onPressed: () => Navigator.pop(ctx),
                         ),
@@ -92,7 +98,13 @@ extension _Capture on _OverviewState {
                     if (trouble == null && (text ?? '').isEmpty) ...[
                       const SizedBox(height: 6),
                       Text(
-                        '昨天打车 36 块，用微信',
+                        online.canCleanSpeech
+                            ? (ctx.english
+                                  ? 'Lunch 25 yuan, metro 4 yuan'
+                                  : '午餐 25 元，地铁 4 块')
+                            : ctx.english
+                            ? 'Taxi 36 yuan yesterday'
+                            : '昨天打车 36 块，用微信',
                         style: type(14, color: ctx.secondary),
                       ),
                     ],
@@ -161,16 +173,20 @@ extension _Capture on _OverviewState {
     speechProgress.value = null;
     if (value == '') {
       return input(
-        '一句话记账',
-        confirmLabel: '填入草稿',
-        hint: '昨天打车 36 块，用微信',
+        context.uiLabel('一句话记账'),
+        confirmLabel: context.uiLabel('填入草稿'),
+        hint: context.english ? 'Taxi 36 yuan yesterday' : '昨天打车 36 块，用微信',
         max: 280,
       );
     }
     return value;
   }
 
-  Future<IntakeDraft?> spokenDraft({String? transcript}) async {
+  Future<IntakeDraft?> spokenDraft({
+    String? transcript,
+    bool keepAmount = false,
+    ModalRoute<dynamic>? editor,
+  }) async {
     final original = book;
     final epoch = privacyEpoch.value;
     bool current() =>
@@ -179,7 +195,52 @@ extension _Capture on _OverviewState {
     while (current() && text != null && text.trim().isNotEmpty) {
       final phrase = text;
       try {
-        return IntakeDraft.parse(book, phrase, review: true);
+        final next = IntakeDraft.parse(book, phrase, review: true);
+        if (keepAmount && next.incomplete) {
+          throw const FormatException('请确认一笔实付金额');
+        }
+        return next;
+      } on MultipleSpeechEntries catch (error) {
+        final acknowledged = await serviceSheet<bool>(
+          (ctx) => Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  ctx.uiLabel(error.message),
+                  textAlign: TextAlign.center,
+                  style: type(18, weight: strong),
+                ),
+                const SizedBox(height: 20),
+                _Button(
+                  '知道了',
+                  () => Navigator.pop(ctx, true),
+                  primary: true,
+                  fill: true,
+                ),
+              ],
+            ),
+          ),
+        );
+        if (!mounted ||
+            acknowledged != true ||
+            !current() ||
+            editor?.isCurrent == false) {
+          return null;
+        }
+        // Close only the originating editor and read-only pages. Normal
+        // disposal preserves an unfinished manual draft.
+        Navigator.of(context).popUntil(
+          (route) =>
+              route.isFirst ||
+              (route != editor &&
+                  !_OverviewState._readOnlyRoutes.contains(
+                    route.settings.name,
+                  )),
+        );
+        if (tab != 0 && ModalRoute.isCurrentOf(context) == true) navigate(0);
+        return null;
       } on FormatException catch (error) {
         final correction = await serviceSheet<String>(
           (ctx) => Padding(
@@ -187,10 +248,13 @@ extension _Capture on _OverviewState {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(error.message, style: type(18, weight: strong)),
+                Text(
+                  ctx.uiLabel(error.message),
+                  style: type(18, weight: strong),
+                ),
                 const SizedBox(height: 10),
                 Text(
-                  phrase,
+                  hidden || !current() ? ctx.uiLabel('金额已隐藏') : phrase,
                   style: type(16, color: ctx.secondary),
                   maxLines: 3,
                   overflow: TextOverflow.ellipsis,
@@ -205,15 +269,17 @@ extension _Capture on _OverviewState {
                         fill: true,
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _Button(
-                        '改文字',
-                        () => Navigator.pop(ctx, 'edit'),
-                        fill: true,
-                        primary: true,
+                    if (!hidden && current()) ...[
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: _Button(
+                          '改文字',
+                          () => Navigator.pop(ctx, 'edit'),
+                          fill: true,
+                          primary: true,
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ],
@@ -260,6 +326,7 @@ extension _Capture on _OverviewState {
         d.title,
         d.amount,
         c.icon,
+        note: d.note,
         account: card,
         categoryId: c.id,
         subtype: c.name,

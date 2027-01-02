@@ -281,10 +281,12 @@ class _AccountEditorState extends State<_AccountEditor> {
   String? get accountLabel =>
       book.accountLabel(d.labelBase, d.type, d.tail, editing: d.old);
   late final nameField = TextEditingController(text: d.name);
+  final nameFocus = FocusNode();
 
   @override
   void dispose() {
     nameField.dispose();
+    nameFocus.dispose();
     super.dispose();
   }
 
@@ -542,7 +544,14 @@ class _AccountEditorState extends State<_AccountEditor> {
     final name = accountLabel;
     final prior = d.old;
     if (name == null) {
-      warn('请填写不重复的账户名');
+      final empty = d.labelBase.trim().isEmpty;
+      final en = context.english;
+      setState(
+        () => error = empty
+            ? (en ? 'Enter an account name' : '请填写账户名称')
+            : (en ? 'This name is already in use' : '账户名称已存在'),
+      );
+      nameFocus.requestFocus();
       return;
     }
     if (d.tail.isNotEmpty && !RegExp(r'^\d{4}$').hasMatch(d.tail)) {
@@ -663,13 +672,14 @@ class _AccountEditorState extends State<_AccountEditor> {
     return _ChoiceFold(
       key: const Key('card-type-fold'),
       id: 'card-type',
+      title: context.english ? 'Type' : '类型',
       reduce: host.reduce,
       selectedIndex: options.indexOf(d.type),
       itemCount: options.length,
       minItemWidth: MediaQuery.textScalerOf(context).scale(15) * 4 + 14,
       itemBuilder: (ctx, i) {
         final opt = options[i];
-        return pill(_accountTypeLabel(opt), d.type == opt, () {
+        return pill(ctx.uiLabel(_accountTypeLabel(opt)), d.type == opt, () {
           if (d.type == opt) return;
           if (linked && opt.debtLike != d.debit) {
             warn('已有流水，无法更改欠款类型');
@@ -826,6 +836,7 @@ class _AccountEditorState extends State<_AccountEditor> {
   }) => TextFormField(
     initialValue: number ? initial : null,
     controller: number ? null : nameField,
+    focusNode: number ? null : nameFocus,
     maxLength: number ? 4 : 48,
     key: Key(number ? 'bank-tail' : 'bank-name'),
     autocorrect: false,
@@ -840,7 +851,7 @@ class _AccountEditorState extends State<_AccountEditor> {
     style: type(15.3),
     decoration: InputDecoration(
       counterText: '',
-      hintText: hint,
+      hintText: context.uiLabel(hint),
       hintStyle: type(14.6, color: context.secondary),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 19),
       border: OutlineInputBorder(
@@ -931,7 +942,7 @@ class _AccountEditorState extends State<_AccountEditor> {
                     ),
                   Positioned.fill(
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(19, 17, 19, 19),
+                      padding: const EdgeInsets.fromLTRB(19, 10, 19, 19),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -941,10 +952,22 @@ class _AccountEditorState extends State<_AccountEditor> {
                               const SizedBox(width: 10),
                               Expanded(
                                 flex: 3,
-                                child: fitText(
-                                  valid ? card.name : '账户名称',
-                                  type(17.5, color: ink, weight: strong),
-                                  alignment: Alignment.centerLeft,
+                                child: GestureDetector(
+                                  key: const Key('card-preview-name'),
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: nameFocus.requestFocus,
+                                  child: SizedBox(
+                                    height: 48,
+                                    child: fitText(
+                                      valid
+                                          ? card.name
+                                          : (context.english
+                                                ? 'Account name'
+                                                : '账户名称'),
+                                      type(17.5, color: ink, weight: strong),
+                                      alignment: Alignment.centerLeft,
+                                    ),
+                                  ),
                                 ),
                               ),
                               const SizedBox(width: 8),
@@ -967,7 +990,9 @@ class _AccountEditorState extends State<_AccountEditor> {
                               children: [
                                 Expanded(
                                   child: fitText(
-                                    d.track ? caption : '不跟踪余额',
+                                    context.uiLabel(
+                                      d.track ? caption : '不跟踪余额',
+                                    ),
                                     type(13, color: ink.withValues(alpha: .8)),
                                     alignment: Alignment.centerLeft,
                                   ),
@@ -1012,8 +1037,8 @@ class _AccountEditorState extends State<_AccountEditor> {
     );
   }
 
-  // Keep the two actions on a single line. Drop decorative icons, then
-  // the group caption, before dropping either action's visible label.
+  // Keep both actions together. At large sizes, break a four-character
+  // label into two equal lines before falling back to an icon.
   Widget artActions(
     String title,
     (String, IconData, VoidCallback, String) first,
@@ -1025,7 +1050,8 @@ class _AccountEditorState extends State<_AccountEditor> {
       final available = box.maxWidth - (reset == null ? 0 : 54);
       final minLabel = (ctx.english ? 6.7 : 4) * size + 10;
       final caption = (ctx.english ? 3.8 : 2) * size + 13;
-      final text = (available - 6) / 2 >= minLabel;
+      final text =
+          (available - 6) / 2 >= (ctx.english ? minLabel : 2 * size + 10);
       final showTitle = available >= caption + 6 + (text ? minLabel : 48) * 2;
       final cell = (available - 6 - (showTitle ? caption : 0)) / 2;
       Widget action((String, IconData, VoidCallback, String) item) {
@@ -1054,10 +1080,17 @@ class _AccountEditorState extends State<_AccountEditor> {
                   ],
                   if (text)
                     Flexible(
-                      child: Text(
-                        label,
-                        style: type(14.5, color: ctx.text, weight: semibold),
-                        textAlign: TextAlign.center,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: !ctx.english && cell < minLabel
+                              ? size * 2.3
+                              : double.infinity,
+                        ),
+                        child: Text(
+                          label,
+                          style: type(14.5, color: ctx.text, weight: semibold),
+                          textAlign: TextAlign.center,
+                        ),
                       ),
                     ),
                 ],
@@ -1116,68 +1149,63 @@ class _AccountEditorState extends State<_AccountEditor> {
       ...iconShelf,
     ];
     final selected = custom ? -1 : d.shownIcon;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        artActions(
-          '图标',
-          ('选择图标', LucideIcons.image_plus, pickPhoto, 'card-icon'),
-          ('内置图标', Icons.search_rounded, findIssuer, 'card-issuer'),
-          reset: custom || d.manual && d.shownBank.isNotEmpty
-              ? ('恢复默认', () => update(d.restoreIcon), 'card-icon-reset')
-              : null,
-        ),
-        const SizedBox(height: 10),
-        _ChoiceFold(
-          key: const Key('card-icons-fold'),
-          id: 'card-icons',
-          reduce: host.reduce,
-          selectedIndex: picks.indexOf(selected),
-          itemCount: picks.length,
-          minItemWidth: 48,
-          spacing: 4,
-          maxColumns: 8,
-          itemBuilder: (ctx, index) {
-            final id = picks[index];
-            final photo = id == -1;
-            final label = photo
-                ? ctx.uiLabel('我的图标')
+    return _ChoiceFold(
+      title: context.uiLabel('图标'),
+      actions: artActions(
+        '图标',
+        ('选择图标', LucideIcons.image_plus, pickPhoto, 'card-icon'),
+        ('内置图标', Icons.search_rounded, findIssuer, 'card-issuer'),
+        reset: custom || d.manual && d.shownBank.isNotEmpty
+            ? ('恢复默认', () => update(d.restoreIcon), 'card-icon-reset')
+            : null,
+      ),
+      key: const Key('card-icons-fold'),
+      id: 'card-icons',
+      reduce: host.reduce,
+      selectedIndex: picks.indexOf(selected),
+      itemCount: picks.length,
+      minItemWidth: 48,
+      spacing: 4,
+      maxColumns: 8,
+      itemBuilder: (ctx, index) {
+        final id = picks[index];
+        final photo = id == -1;
+        final label = photo
+            ? ctx.uiLabel('我的图标')
+            : id == 33 && namedBank
+            ? d.shownBank
+            : id >= 16 && id < 16 + _issuers.length
+            ? _issuers[id - 16].$1
+            : '图标 ${id + 1}';
+        return Semantics(
+          label: label,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            key: photo ? const Key('photo-mark') : Key('symbol-$id'),
+            onTap: photo
+                ? pickPhoto
                 : id == 33 && namedBank
-                ? d.shownBank
-                : id >= 16 && id < 16 + _issuers.length
-                ? _issuers[id - 16].$1
-                : '图标 ${id + 1}';
-            return Semantics(
-              label: label,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                key: photo ? const Key('photo-mark') : Key('symbol-$id'),
-                onTap: photo
-                    ? pickPhoto
-                    : id == 33 && namedBank
-                    ? () => update(d.restoreIcon)
-                    : () => chooseIcon(id),
-                child: SizedBox(
-                  height: 52,
-                  child: Center(
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: _IconBorder(
-                        picked: selected == id,
-                        child: photo
-                            ? _Mark(33, 40, photo: d.emblem)
-                            : id == 33 && namedBank
-                            ? _BankLogo(d.shownBank, 40)
-                            : _Mark(id, 40),
-                      ),
-                    ),
+                ? () => update(d.restoreIcon)
+                : () => chooseIcon(id),
+            child: SizedBox(
+              height: 52,
+              child: Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: _IconBorder(
+                    picked: selected == id,
+                    child: photo
+                        ? _Mark(33, 40, photo: d.emblem)
+                        : id == 33 && namedBank
+                        ? _BankLogo(d.shownBank, 40)
+                        : _Mark(id, 40),
                   ),
                 ),
               ),
-            );
-          },
-        ),
-      ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -1196,67 +1224,58 @@ class _AccountEditorState extends State<_AccountEditor> {
     ];
     final custom = d.cardImage.isNotEmpty;
     final selected = custom ? -1 : d.style % _plastics.length;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        artActions(
-          '卡面',
-          ('预览贴膜', Icons.sticky_note_2_outlined, showPreview, 'card-preview'),
-          (
-            custom ? '更换卡面' : '相册卡面',
-            LucideIcons.image_plus,
-            pickCardImage,
-            'card-photo',
-          ),
-          reset: custom
-              ? (
-                  '恢复预设',
-                  () => update(() => d.cardImage = ''),
-                  'card-photo-reset',
-                )
-              : null,
+    return _ChoiceFold(
+      title: context.uiLabel('卡面'),
+      actions: artActions(
+        '卡面',
+        ('预览贴膜', Icons.sticky_note_2_outlined, showPreview, 'card-preview'),
+        (
+          custom ? '更换卡面' : '相册卡面',
+          LucideIcons.image_plus,
+          pickCardImage,
+          'card-photo',
         ),
-        const SizedBox(height: 10),
-        _ChoiceFold(
-          key: const Key('card-styles-fold'),
-          id: 'card-styles',
-          reduce: host.reduce,
-          selectedIndex: styles.indexOf(selected),
-          itemCount: styles.length,
-          minItemWidth: 48,
-          maxColumns: 6,
-          itemBuilder: (ctx, index) {
-            final i = styles[index];
-            return Semantics(
-              label: names[i],
-              child: GestureDetector(
-                key: Key('card-style-$i'),
-                behavior: HitTestBehavior.opaque,
-                onTap: () => update(() {
-                  d.style = i;
-                  d.cardImage = '';
-                }),
-                child: Container(
-                  height: 48,
-                  decoration: BoxDecoration(
-                    gradient: _plasticGradient(i),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: selected == i
-                      ? Icon(
-                          Icons.check_rounded,
-                          size: 21,
-                          color: _palePlastic(i)
-                              ? const Color(0xff24354b)
-                              : Colors.white,
-                        )
-                      : null,
-                ),
+        reset: custom
+            ? ('恢复预设', () => update(() => d.cardImage = ''), 'card-photo-reset')
+            : null,
+      ),
+      key: const Key('card-styles-fold'),
+      id: 'card-styles',
+      reduce: host.reduce,
+      selectedIndex: styles.indexOf(selected),
+      itemCount: styles.length,
+      minItemWidth: 48,
+      maxColumns: 6,
+      itemBuilder: (ctx, index) {
+        final i = styles[index];
+        return Semantics(
+          label: names[i],
+          child: GestureDetector(
+            key: Key('card-style-$i'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () => update(() {
+              d.style = i;
+              d.cardImage = '';
+            }),
+            child: Container(
+              height: 48,
+              decoration: BoxDecoration(
+                gradient: _plasticGradient(i),
+                borderRadius: BorderRadius.circular(10),
               ),
-            );
-          },
-        ),
-      ],
+              child: selected == i
+                  ? Icon(
+                      Icons.check_rounded,
+                      size: 21,
+                      color: _palePlastic(i)
+                          ? const Color(0xff24354b)
+                          : Colors.white,
+                    )
+                  : null,
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -1324,9 +1343,7 @@ class _AccountEditorState extends State<_AccountEditor> {
                       );
               },
             ),
-            const SizedBox(height: 24),
-            marker(context.english ? 'Type' : '类型'),
-            const SizedBox(height: 14),
+            const SizedBox(height: 8),
             typeChoices(),
             if (issuer || network) const SizedBox(height: 12),
             if (issuer) ...[
@@ -1385,7 +1402,7 @@ class _AccountEditorState extends State<_AccountEditor> {
             if (d.track) ...[
               _rule(context),
               field(
-                credit ? '当前欠款' : '当前余额',
+                context.uiLabel(credit ? '当前欠款' : '当前余额'),
                 money,
                 balance,
                 key: const Key('card-balance'),

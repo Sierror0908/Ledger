@@ -15,6 +15,87 @@ void main() {
       Account('bank', '招商银行', 30000),
     ]);
   IntakeDraft parse(String text) => IntakeDraft.parse(b, text);
+  test('spoken yuan, jiao and fen form one price in any shopping order', () {
+    for (final line in [
+      '京东177块6毛3买了巧克力',
+      '京东一百七十七块六毛三买了巧克力',
+      '昨天在京东花了177块六毛3分买了两盒巧克力',
+      '京东买了巧克力，177元6角3分',
+      '京东 177 块钱 6 毛 3 分钱，买了巧克力',
+      '京东买了巧克力，实付一百七十七点六三元',
+      '京东177.63元买了巧克力',
+      '昨天京东买了一盒巧克力，原价200元，实付177块6毛3',
+      '京东177块6毛3买了巧克力，用微信支付',
+    ]) {
+      final draft = IntakeDraft.parse(b, line, review: true);
+      expect(draft.amount, 17763, reason: line);
+      expect(draft.candidates, isEmpty, reason: line);
+      expect(draft.title, '京东', reason: line);
+      expect(draft.note, '巧克力', reason: line);
+      expect(draft.category?.id, 'market', reason: line);
+      expect(draft.income, isFalse);
+    }
+    final custom = LedgerBook.blank()..setMerchantRule('淘宝', 'daily');
+    final item = IntakeDraft.parse(custom, '在淘宝买了元宵，二十块五毛三');
+    expect(
+      (item.title, item.category?.id, item.note, item.amount),
+      ('淘宝', 'daily', '元宵', 2053),
+    );
+    expect(parse('昨天京东177块6毛3').note, isEmpty);
+    expect(parse('骑车五分钟，花了六毛三').amount, 63);
+  });
+
+  test('minor units keep their place value, including a missing jiao', () {
+    for (final (line, fen) in [
+      ('地铁六毛三', 63),
+      ('地铁六角三分', 63),
+      ('地铁三分钱', 3),
+      ('咖啡八元三分', 803),
+      ('咖啡八块零三分', 803),
+      ('咖啡八块三毛', 830),
+      ('咖啡八块三', 830),
+      ('咖啡八块三毛五', 835),
+      ('咖啡八块三五', 835),
+      ('原价十九元，优惠三元，实付十六块五毛九', 1659),
+    ]) {
+      expect(parse(line).amount, fen, reason: line);
+    }
+    expect(IntakeDraft.parse(b, '原价九十九实付八十元', review: true).amount, 8000);
+  });
+
+  test(
+    'one utterance cannot combine purchases or reuse an income direction',
+    () {
+      for (final words in [
+        '早餐8块5毛3，地铁6元2角5分',
+        '昨晚地铁六元晚饭四十块',
+        '昨天午饭三十八块地铁六元',
+        '早餐8元，地铁8元',
+        '早餐8元地铁3元，一共11元',
+        '兼职收入300元，晚上打车20元',
+        '地铁三元，工资到账五千元',
+        '买了十块面包，又花了八元买牛奶',
+        '两笔一共花了50元',
+        '昨天地铁三元，今天咖啡十元',
+        '八点早餐八元，九点地铁三元',
+      ]) {
+        expect(
+          () => IntakeDraft.parse(b, words, review: true),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'prompt',
+              '多笔账单请分开说',
+            ),
+          ),
+          reason: words,
+        );
+        expect(SpeechStructured.canAttempt(words), isFalse, reason: words);
+      }
+      expect(b.records, isEmpty);
+    },
+  );
+
   test('spoken amounts, dates and payer are a draft only', () {
     final coffee = parse('昨天瑞幸九块九，用招行卡');
     expect(coffee.amount, 990);
@@ -48,18 +129,9 @@ void main() {
       expect(part.incomplete, true, reason: text);
       expect(part.candidates, isEmpty, reason: text);
     }
-    final several = IntakeDraft.parse(b, '昨晚地铁六元晚饭四十块', review: true);
-    expect(several.candidates, [600, 4000]);
-    expect(several.day, -1);
-    expect(several.amount, 0);
   });
 
-  test('never merge numbers around a merchant or accept invented text', () {
-    final mixed = IntakeDraft.parse(b, '昨天午饭三十八块地铁六元', review: true);
-    expect(mixed.amount, 0);
-    expect(mixed.candidates, [3800, 600]);
-    expect(mixed.items[600]?.title, '地铁');
-    expect(mixed.items[3800]?.title, '午饭');
+  test('never accept an invented title', () {
     final d = IntakeDraft.parse(b, '昨天在小区附近给猫买了点口粮一百二十块', review: true);
     expect(d.suggestedTitle(b, '瑞幸咖啡'), isNull);
     expect(d.suggestedTitle(b, '89'), isNull);
@@ -162,6 +234,117 @@ void main() {
     return owner.book as LedgerBook;
   }
 
+  testWidgets('multiple entries show only an acknowledgement and return home', (
+    t,
+  ) async {
+    final b = await startVoice(t, ['昨天午饭三十八块地铁六元']);
+    final n = b.records.length;
+    expect(find.text('多笔账单请分开说'), findsOneWidget);
+    expect(find.text('重说'), findsNothing);
+    expect(find.text('改文字'), findsNothing);
+    expect(find.byKey(const Key('intake-suggest')), findsNothing);
+    expect(find.byKey(const Key('intake-price-600')), findsNothing);
+    await t.tap(find.text('知道了'));
+    await t.pumpAndSettle();
+    expect(b.records, hasLength(n));
+    expect(find.byKey(const Key('key-完成')), findsNothing);
+    expect(find.byKey(const Key('tab-2')).hitTestable(), findsOneWidget);
+  });
+
+  testWidgets(
+    'multi-entry acknowledgement from calendar preserves manual input',
+    (t) async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        device,
+        (call) async => call.method == 'dictate' ? '地铁3元，早餐8元' : null,
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(device, null));
+      setBookDay(sampleDay);
+      await t.pumpWidget(const Ledger());
+      await t.pumpAndSettle();
+      final dynamic owner = t.state(find.byType(Overview));
+      final book = owner.book as LedgerBook;
+      final n = book.records.length;
+      await hitKey(t, 'tab-1');
+      expect(owner.tab, 1);
+      await hitKey(t, 'tab-2');
+      // The microphone is available before typing an amount.
+      await t.enterText(find.byKey(const Key('entry-note')), '午休出门');
+      await t.testTextInput.receiveAction(TextInputAction.done);
+      await t.pumpAndSettle();
+      await hitKey(t, 'entry-voice');
+      expect(find.text('多笔账单请分开说'), findsOneWidget);
+      await t.tap(find.text('知道了'));
+      await t.pumpAndSettle();
+      expect(owner.tab, 0);
+      expect(find.byKey(const Key('key-完成')), findsNothing);
+      expect(book.records, hasLength(n));
+      expect(book.draft?['note'], '午休出门');
+    },
+  );
+
+  testWidgets('voice shopping keeps an edited note when repeating the price', (
+    t,
+  ) async {
+    final b = await startVoice(t, ['京东177块6毛3买了巧克力', '京东178块5毛2买了饼干']);
+    final count = b.records.length;
+    final note = find.byKey(const Key('entry-note'));
+    expect(find.text('巧克力'), findsOneWidget);
+    await t.enterText(note, '送朋友的');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pumpAndSettle();
+    await hitKey(t, 'entry-voice');
+    expect(b.records, hasLength(count));
+    await hitKey(t, 'key-完成');
+    expect(b.records, hasLength(count + 1));
+    final saved = b.records.values.last;
+    expect(saved.title, '京东');
+    expect(saved.raw, 17852);
+    expect(saved.note, '送朋友的');
+  });
+
+  testWidgets('clearing a suggested note is a manual edit, even on a retry', (
+    t,
+  ) async {
+    final b = await startVoice(t, ['京东买了巧克力十二块', '京东买了牛奶十八块']);
+    await t.enterText(find.byKey(const Key('entry-note')), '');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pumpAndSettle();
+    await hitKey(t, 'entry-voice');
+    await hitKey(t, 'key-完成');
+    expect((b.records.values.last.raw, b.records.values.last.note), (1800, ''));
+  });
+
+  testWidgets('an uncertain retry leaves the existing draft untouched', (
+    t,
+  ) async {
+    final b = await startVoice(t, ['京东买了巧克力十二块', '早餐十块地铁六块']);
+    final count = b.records.length;
+    await hitKey(t, 'entry-voice');
+    expect(find.text('多笔账单请分开说'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(b.records, hasLength(count));
+    await hitKey(t, 'key-完成');
+    final saved = b.records.values.last;
+    expect((saved.title, saved.note, saved.raw), ('京东', '巧克力', 1200));
+  });
+
+  testWidgets('mixed income and expenses offer neither a price nor a batch', (
+    t,
+  ) async {
+    final b = await startVoice(t, ['兼职收入300元，晚上打车20元']);
+    final count = b.records.length;
+    expect(find.text('多笔账单请分开说'), findsOneWidget);
+    expect(find.byKey(const Key('intake-price-2000')), findsNothing);
+    expect(find.byKey(const Key('receipt-select-ready')), findsNothing);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(b.records, hasLength(count));
+  });
+
   testWidgets(
     'retry replaces draft, keypad corrects it, double Done posts once',
     (t) async {
@@ -169,36 +352,38 @@ void main() {
       final count = b.records.length;
       await hitKey(t, 'entry-voice');
       expect(b.records, hasLength(count));
-      await hitKey(t, 'key-5');
+      // The sample day already has a 5 yuan metro ride at 08:21. Avoid
+      // opening duplicate review when this test runs around that time.
+      await hitKey(t, 'key-7');
       final done = find.byKey(const Key('key-完成'));
       await t.tap(done);
       await t.tap(done, warnIfMissed: false);
       await t.pumpAndSettle();
       expect(b.records, hasLength(count + 1));
       final saved = b.records.values.last;
-      expect(saved.raw, 500);
+      expect(saved.raw, 700);
       expect(saved.day, 0);
       expect(saved.title, '地铁');
     },
   );
 
-  testWidgets(
-    'ambiguous speech can be corrected as text before explicit confirmation',
-    (t) async {
-      final b = await startVoice(t, ['早餐八块打车三十']);
-      final count = b.records.length;
-      await t.tap(find.text('改文字'));
-      await t.pumpAndSettle();
-      await t.enterText(find.byType(EditableText).last, '昨天早餐八块五');
-      await t.tap(find.text('填入草稿'));
-      await t.pumpAndSettle();
-      expect(b.records, hasLength(count));
-      await hitKey(t, 'key-完成');
-      expect(b.records, hasLength(count + 1));
-      expect(b.records.values.last.raw, 850);
-      expect(b.records.values.last.day, -1);
-    },
-  );
+  testWidgets('other speech warnings still allow correcting the text', (
+    t,
+  ) async {
+    final b = await startVoice(t, ['早餐八块未支付']);
+    expect(find.text('重说'), findsOneWidget);
+    final count = b.records.length;
+    await t.tap(find.text('改文字'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(EditableText).last, '昨天早餐八块五');
+    await t.tap(find.text('填入草稿'));
+    await t.pumpAndSettle();
+    expect(b.records, hasLength(count));
+    await hitKey(t, 'key-完成');
+    expect(b.records, hasLength(count + 1));
+    expect(b.records.values.last.raw, 850);
+    expect(b.records.values.last.day, -1);
+  });
 
   testWidgets('empty transcription and dismissed editor leave no posting', (
     t,

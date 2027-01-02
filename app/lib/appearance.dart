@@ -1,5 +1,60 @@
 part of 'main.dart';
 
+class _PreferenceFilter extends StatefulWidget {
+  const _PreferenceFilter(this.onChanged);
+  final ValueChanged<String> onChanged;
+
+  @override
+  State<_PreferenceFilter> createState() => _PreferenceFilterState();
+}
+
+class _PreferenceFilterState extends State<_PreferenceFilter> {
+  final field = TextEditingController();
+  final focus = FocusNode();
+
+  @override
+  void dispose() {
+    field.dispose();
+    focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => TextField(
+    key: const Key('settings-filter'),
+    controller: field,
+    focusNode: focus,
+    autofocus: true,
+    autocorrect: false,
+    enableIMEPersonalizedLearning: false,
+    hintLocales: context.writingLocales,
+    style: type(17, color: context.text),
+    decoration: InputDecoration(
+      hintText: context.english ? 'Search settings' : '搜索设置',
+      hintStyle: type(17, color: context.secondary),
+      border: InputBorder.none,
+      suffixIcon: field.text.isEmpty
+          ? null
+          : IconButton(
+              key: const Key('settings-filter-clear'),
+              tooltip: context.english ? 'Clear' : '清空',
+              icon: Icon(
+                Icons.cancel_rounded,
+                size: 20,
+                color: context.secondary,
+              ),
+              onPressed: () {
+                field.clear();
+                widget.onChanged('');
+                focus.requestFocus();
+              },
+            ),
+    ),
+    textInputAction: TextInputAction.search,
+    onChanged: widget.onChanged,
+  );
+}
+
 const _themeTitles = ['跟随系统', '浅色', '深色'];
 
 // Display order is independent of the IDs persisted by older versions.
@@ -30,7 +85,6 @@ enum _Finish {
   }
 }
 
-// Appearance and the optional setup list use the same switch actions.
 enum _Look {
   pool('日历水池', LucideIcons.waves_horizontal),
   hidden('隐藏金额', Icons.visibility_off_outlined),
@@ -43,15 +97,89 @@ enum _Look {
   final IconData icon;
 }
 
-extension _AppearancePanel on _OverviewState {
-  Widget _lookRow(
-    _Look option,
-    VoidCallback refresh, {
-    Key? key,
-    IconData? icon,
-    Key? iconKey,
+class _PreferenceCommits {
+  static const _unset = Object();
+  Object? _owner;
+  Object? _committed = _unset;
+  int _pending = 0;
+  int _latest = 0;
+  int _committedToken = 0;
+
+  int begin(Json prefs, String key, Object? next, {Object? owner}) {
+    if (_pending == 0 || !identical(_owner, owner)) {
+      _owner = owner;
+      _committed = prefs.containsKey(key) ? prefs[key] : _unset;
+      _committedToken = _latest;
+    }
+    _pending++;
+    final token = ++_latest;
+    prefs[key] = next;
+    return token;
+  }
+
+  bool finish(
+    Json prefs,
+    String key,
+    int token,
+    Object? written, {
+    required bool committed,
+    required bool active,
+    required bool latestWrite,
   }) {
-    return _ServiceRow(
+    _pending--;
+    if (!active) return false;
+    if (committed) {
+      if (token > _committedToken) {
+        _committedToken = token;
+        _committed = written;
+      }
+      return false;
+    }
+    if (token != _latest || !latestWrite) return false;
+    if (identical(_committed, _unset)) {
+      prefs.remove(key);
+    } else {
+      prefs[key] = _committed;
+    }
+    return true;
+  }
+}
+
+extension _AppearancePanel on _OverviewState {
+  // Feedback is read at gesture time. Changing it does not change any cached
+  // page, account mask or device privacy flag.
+  Future<void> _toggleFeedback() async {
+    if (!mounted) return;
+    final ledger = book;
+    final next = !haptics;
+    final token = _hapticsWrites.begin(prefs, 'haptics', next, owner: ledger);
+    haptics = next;
+    if (!next) detents.stop();
+    final saving = _persistStage(settingsOnly: true, sync: false);
+    final request = writeNumber;
+    final failure = await saving;
+    if (_hapticsWrites.finish(
+      prefs,
+      'haptics',
+      token,
+      next,
+      committed: failure == null || failure == WriteStage.backup,
+      active: mounted && identical(book, ledger),
+      latestWrite: request == writeNumber,
+    )) {
+      haptics = prefs['haptics'] != false;
+      if (!haptics) detents.stop();
+    }
+  }
+
+  Widget _feedbackControl(Widget Function(VoidCallback) row) =>
+      ValueListenableBuilder<bool>(
+        valueListenable: _hapticsState,
+        builder: (_, _, _) => row(() => unawaited(_toggleFeedback())),
+      );
+
+  Widget _lookRow(_Look option, VoidCallback refresh, {Key? key}) {
+    Widget row([VoidCallback? feedback]) => _ServiceRow(
       option.title,
       () {
         switch (option) {
@@ -65,7 +193,8 @@ extension _AppearancePanel on _OverviewState {
             change(() => hidden = !hidden);
           case _Look.haptics:
             tick();
-            change(() => haptics = !haptics);
+            feedback!();
+            return;
           case _Look.reduced:
             tick();
             change(() => reduced = !reduced);
@@ -73,8 +202,7 @@ extension _AppearancePanel on _OverviewState {
         refresh();
       },
       key: key,
-      icon: icon ?? option.icon,
-      iconKey: iconKey,
+      icon: option.icon,
       on: switch (option) {
         _Look.pool => calendarPool,
         _Look.film => cardFilm,
@@ -83,6 +211,7 @@ extension _AppearancePanel on _OverviewState {
         _Look.reduced => reduced,
       },
     );
+    return option == _Look.haptics ? _feedbackControl(row) : row();
   }
 
   bool get dockLabels => prefs['dockLabels'] as bool? ?? (classic && !studio);
@@ -92,8 +221,8 @@ extension _AppearancePanel on _OverviewState {
 
   void favorite() {
     tick();
-    final name = prefs['favorite'];
-    if (name is String && name.isNotEmpty) {
+    final name = _visibleCommand(prefs['favorite']);
+    if (name.isNotEmpty) {
       runCommand(name);
     } else {
       chooseFavorite();
@@ -115,10 +244,11 @@ extension _AppearancePanel on _OverviewState {
   ];
 
   String _pressLabel(String target) =>
-      _pressTargets.where((t) => t.$1 == target).firstOrNull?.$2 ?? target;
+      _pressTargets.where((t) => t.$1 == target).firstOrNull?.$2 ??
+      _commandTitle(target);
 
   Future<String?> _directActions() {
-    final active = prefs['favorite'] as String? ?? '';
+    final active = _visibleCommand(prefs['favorite']);
     final available = {
       for (final section in commands.values)
         for (final item in section) item.title: item,
@@ -231,8 +361,11 @@ extension _AppearancePanel on _OverviewState {
     String title,
     List<Widget> Function(BuildContext, VoidCallback) entries, {
     bool root = false,
+    ValueChanged<String>? onFilter,
     List<(String, String)> help = const [],
   }) async {
+    var filtering = false;
+    var filterText = '';
     await surface<void>(
       (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) {
@@ -240,77 +373,125 @@ extension _AppearancePanel on _OverviewState {
             if (ctx.mounted) setLocal(() {});
           }
 
-          return AnnotatedRegion<SystemUiOverlayStyle>(
-            value: ctx.dark
-                ? SystemUiOverlayStyle.light
-                : SystemUiOverlayStyle.dark,
-            child: Scaffold(
-              backgroundColor: ctx.sheet,
-              body: SafeArea(
-                bottom: false,
-                child: Column(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(15, 8, 15, 12),
-                      child: Row(
-                        children: [
-                          ActionIcon(
-                            root
-                                ? Icons.close_rounded
-                                : Icons.arrow_back_rounded,
-                            root ? '关闭' : '返回',
-                            () => Navigator.pop(ctx),
-                            fill: ctx.surface,
-                            raised: true,
-                            size: 21,
-                          ),
-                          const SizedBox(width: 13),
-                          Expanded(
-                            child: fitText(
-                              ctx.uiLabel(title),
-                              type(
-                                classic ? 21.5 : 23,
-                                weight: FontWeight.w800,
-                                spacing: -.4,
+          void find(String text) {
+            filterText = text;
+            onFilter?.call(text);
+            refresh();
+          }
+
+          void closeFilter() {
+            filtering = false;
+            find('');
+          }
+
+          return _ControlStyle(
+            glass: false,
+            reduce: reduced || MediaQuery.disableAnimationsOf(ctx),
+            power: powerSave,
+            child: PopScope(
+              canPop: !filtering,
+              onPopInvokedWithResult: (didPop, _) {
+                if (!didPop && filtering) closeFilter();
+              },
+              child: AnnotatedRegion<SystemUiOverlayStyle>(
+                value: ctx.dark
+                    ? SystemUiOverlayStyle.light
+                    : SystemUiOverlayStyle.dark,
+                child: Scaffold(
+                  backgroundColor: ctx.sheet,
+                  body: SafeArea(
+                    bottom: false,
+                    child: Column(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(15, 8, 15, 12),
+                          child: Row(
+                            children: [
+                              ActionIcon(
+                                root && !filtering
+                                    ? Icons.close_rounded
+                                    : Icons.arrow_back_rounded,
+                                root && !filtering ? '关闭' : '返回',
+                                filtering
+                                    ? closeFilter
+                                    : () => Navigator.pop(ctx),
+                                fill: ctx.surface,
+                                raised: true,
+                                size: 21,
                               ),
-                              alignment: Alignment.centerLeft,
+                              const SizedBox(width: 13),
+                              Expanded(
+                                child: filtering
+                                    ? _PreferenceFilter(find)
+                                    : fitText(
+                                        ctx.uiLabel(title),
+                                        type(
+                                          classic ? 21.5 : 23,
+                                          weight: FontWeight.w800,
+                                          spacing: -.4,
+                                        ),
+                                        alignment: Alignment.centerLeft,
+                                      ),
+                              ),
+                              if (onFilter != null && !filtering)
+                                IconButton(
+                                  key: const Key('settings-find'),
+                                  tooltip: ctx.english
+                                      ? 'Search settings'
+                                      : '搜索设置',
+                                  onPressed: () =>
+                                      setLocal(() => filtering = true),
+                                  constraints: const BoxConstraints(
+                                    minWidth: 48,
+                                    minHeight: 48,
+                                  ),
+                                  icon: Icon(
+                                    Icons.search_rounded,
+                                    color: ctx.text,
+                                  ),
+                                ),
+                              if (help.isNotEmpty)
+                                IconButton(
+                                  key: const Key('page-help'),
+                                  tooltip: ctx.english
+                                      ? 'About ${ctx.uiLabel(title)}'
+                                      : '$title说明',
+                                  onPressed: () => _showPageHelp(title, help),
+                                  constraints: const BoxConstraints(
+                                    minHeight: 48,
+                                    minWidth: 48,
+                                  ),
+                                  icon: Icon(
+                                    Icons.info_outline_rounded,
+                                    size: 22,
+                                    color: ctx.secondary,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        Expanded(
+                          child: SingleChildScrollView(
+                            key: onFilter == null
+                                ? null
+                                : filtering && filterText.isNotEmpty
+                                ? ValueKey('settings-results-$filterText')
+                                : const PageStorageKey('settings-list'),
+                            padding: EdgeInsets.fromLTRB(
+                              classic ? 16 : 17,
+                              classic ? 10 : 6,
+                              classic ? 16 : 17,
+                              28 + MediaQuery.paddingOf(ctx).bottom,
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: entries(ctx, refresh),
                             ),
                           ),
-                          if (help.isNotEmpty)
-                            IconButton(
-                              key: const Key('page-help'),
-                              tooltip: ctx.english
-                                  ? 'About ${ctx.uiLabel(title)}'
-                                  : '$title说明',
-                              onPressed: () => _showPageHelp(title, help),
-                              constraints: const BoxConstraints(
-                                minHeight: 48,
-                                minWidth: 48,
-                              ),
-                              icon: Icon(
-                                Icons.info_outline_rounded,
-                                size: 22,
-                                color: ctx.secondary,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    Expanded(
-                      child: SingleChildScrollView(
-                        padding: EdgeInsets.fromLTRB(
-                          classic ? 16 : 17,
-                          classic ? 10 : 6,
-                          classic ? 16 : 17,
-                          28 + MediaQuery.paddingOf(ctx).bottom,
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: entries(ctx, refresh),
-                        ),
-                      ),
+                      ],
                     ),
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -328,7 +509,7 @@ extension _AppearancePanel on _OverviewState {
             await go();
             refresh();
           };
-          final network = Online.values.where(online.enabled).length;
+          final network = _NetworkDraft(this).enabledCount;
           return [
             _Section([
               _Option(
@@ -354,7 +535,7 @@ extension _AppearancePanel on _OverviewState {
               _Option(
                 '账单提醒',
                 open(reminderPage),
-                value: reminderLabel,
+                value: _reminderLabel(ctx),
                 icon: Icons.notifications_none_rounded,
               ),
               _Option(
@@ -408,7 +589,6 @@ extension _AppearancePanel on _OverviewState {
         }, root: true);
 
   Future<void> bookSettings() => preferenceScreen('记账', (ctx, refresh) {
-    if (classic) return classicBookOptions(ctx, refresh);
     VoidCallback open(Future<void> Function() go) => () async {
       await go();
       refresh();
@@ -458,7 +638,6 @@ extension _AppearancePanel on _OverviewState {
         ),
       ], title: '日常'),
       _Section([
-        _Option('周期账单', open(plansPage), icon: Icons.autorenew_rounded),
         _Option('欠款与借出', open(debtPage), icon: Icons.balance_rounded),
       ], title: '往来'),
     ];
@@ -499,7 +678,7 @@ extension _AppearancePanel on _OverviewState {
       ], title: '深色模式'),
       _Section([
         _Option(
-          '界面布置',
+          SettingPage.layout.title,
           () async {
             await layoutPage();
             refresh();
@@ -533,11 +712,13 @@ extension _AppearancePanel on _OverviewState {
           flag: reduced,
           icon: Icons.motion_photos_off_outlined,
         ),
-        _Option(
-          '触感反馈',
-          () => toggle(() => haptics = !haptics),
-          flag: haptics,
-          icon: Icons.vibration_rounded,
+        _feedbackControl(
+          (tap) => _Option(
+            '触感反馈',
+            tap,
+            flag: haptics,
+            icon: Icons.vibration_rounded,
+          ),
         ),
       ]),
     ];
@@ -547,16 +728,21 @@ extension _AppearancePanel on _OverviewState {
     var selected = tab;
     return serviceSheet<void>(
       (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => _controlChoices(
-          ctx,
-          selected,
-          (i) => setLocal(() => selected = i),
-          (key, value) {
-            if (prefs[key] == value) return;
-            tick();
-            setPreference(key, value);
-            setLocal(() {});
-          },
+        builder: (ctx, setLocal) => _ControlStyle(
+          glass: false,
+          reduce: reduced || MediaQuery.disableAnimationsOf(ctx),
+          power: powerSave,
+          child: _controlChoices(
+            ctx,
+            selected,
+            (i) => setLocal(() => selected = i),
+            (key, value) {
+              if (prefs[key] == value) return;
+              tick();
+              setPreference(key, value);
+              setLocal(() {});
+            },
+          ),
         ),
       ),
     );
@@ -607,7 +793,10 @@ extension _AppearancePanel on _OverviewState {
           index: selected,
           labels: dockLabels,
           preview: true,
-          reduce: reduce || powerSave.value != false,
+          reduce: _ControlMotion.reduced(
+            ctx,
+            reduce || powerSave.value != false,
+          ),
           tick: tick,
           choose: (i) {
             if (i != 2) select(i);
@@ -645,7 +834,7 @@ extension _AppearancePanel on _OverviewState {
 
   Future<void> layoutPage() async {
     var selected = tab;
-    await preferenceScreen(classic ? '概览布局' : '界面布置', (ctx, refresh) {
+    await preferenceScreen(SettingPage.layout.title, (ctx, refresh) {
       void apply(String key, dynamic value) {
         setPreference(key, value);
         refresh();
@@ -663,7 +852,7 @@ extension _AppearancePanel on _OverviewState {
                 for (int i = 0; i < 2; i++)
                   Expanded(
                     child: _StyleChoice(
-                      label: i == 0 ? '小票' : '汇总',
+                      label: ctx.uiLabel(i == 0 ? '小票' : '汇总'),
                       active: summary == (i == 1),
                       onTap: () => apply('summaryFirst', i == 1),
                       preview: _Miniature(
@@ -675,6 +864,22 @@ extension _AppearancePanel on _OverviewState {
               ],
             ),
           ),
+        ], title: classic ? '打开时先看' : '打开概览时先看'),
+        if (classic)
+          _Section.preferences([
+            for (final report in [false, true])
+              _ServiceRow(
+                report ? '报告' : '概览',
+                () async {
+                  await editPageLayout(report: report);
+                  refresh();
+                },
+                key: Key(report ? 'layout-report' : 'layout-overview'),
+                icon: report ? LucideIcons.chart_pie : Icons.dashboard_outlined,
+                value: customizedPageLayout(report: report) ? '自定义' : '默认',
+              ),
+          ], title: '编辑布局'),
+        _Section.preferences([
           for (int i = 0; i < 2; i++)
             if (classic)
               _ServiceRow(
@@ -721,12 +926,33 @@ extension _AppearancePanel on _OverviewState {
                 (i) => apply('tagDaily', i == 1),
               ),
             ),
-        ], title: classic ? '打开时先看' : '打开概览时先看'),
+        ], title: '概览'),
         if (!classic)
           _controlChoices(ctx, selected, (i) {
             selected = i;
             refresh();
           }, apply),
+        if (classic)
+          _Section.preferences([
+            _ServiceRow(
+              '建议',
+              () async {
+                await manageInsights();
+                refresh();
+              },
+              icon: LucideIcons.lightbulb,
+              value:
+                  prefs['insights'] == false ||
+                      mutedIdeas.length == InsightKind.values.length
+                  ? ctx.uiLabel('关闭')
+                  : mutedIdeas.isEmpty
+                  ? ''
+                  : ctx.uiLabel('自定义'),
+              key: const Key('insights-toggle'),
+            ),
+            _ServiceRow('桌面组件', widgetPage, icon: LucideIcons.panels_top_left),
+          ], title: '内容'),
+
         if (!classic)
           _Section([
             _Option(
@@ -735,7 +961,7 @@ extension _AppearancePanel on _OverviewState {
                 await chooseFavorite();
                 refresh();
               },
-              value: (prefs['favorite'] as String? ?? '').isEmpty
+              value: _visibleCommand(prefs['favorite']).isEmpty
                   ? '未指定'
                   : prefs['favorite'] as String,
               icon: Icons.touch_app_outlined,
@@ -816,7 +1042,8 @@ class _StyleChoice extends StatelessWidget {
         child: Column(
           children: [
             AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
+              duration: _ControlMotion.of(context, _ControlMotion.choice),
+              curve: _ControlMotion.curve,
               padding: const EdgeInsets.all(3),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(compact ? 99 : 19),

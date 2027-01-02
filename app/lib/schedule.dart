@@ -129,6 +129,27 @@ extension Schedule on LedgerBook {
 
   Entry? nextDue(Entry plan) =>
       occurrences(plan, plan.day, lastDay).firstOrNull;
+
+  // Instalments have their own management screen in the wallet.
+  Iterable<Entry> get billPlans =>
+      plans.values.where((p) => p.settlementId == null);
+
+  // Today and the following 29 local calendar days. Count occurrences,
+  // not plans. Only booked charges know the actual settlement amount.
+  Entries get recurringDebits => upcoming(
+    0,
+    29,
+  ).where((e) => e.intent == Flow.expense && e.settlementId == null).toList();
+
+  ({Entries rows, Map<String, int> totals}) get debitPreview {
+    final rows = recurringDebits;
+    final totals = <String, int>{};
+    for (final e in rows) {
+      totals[e.unit] = (totals[e.unit] ?? 0) + e.raw;
+    }
+    return (rows: rows, totals: totals);
+  }
+
   Entries upcoming(int start, int end, {bool autoOnly = false}) {
     final items = [
       for (final p in plans.values)
@@ -254,7 +275,11 @@ extension Schedule on LedgerBook {
     return false;
   }
 
-  int postDue({required int start, DateTime? clock}) {
+  int postDue({
+    required int start,
+    DateTime? clock,
+    void Function(Entry)? onPost,
+  }) {
     final now = clock ?? DateTime.now();
     final cutoff = dayOffset(now);
     final time = '${two(now.hour)}:${two(now.minute)}';
@@ -265,7 +290,11 @@ extension Schedule on LedgerBook {
           item.day == cutoff && item.time.compareTo(time) > 0) {
         continue;
       }
-      if (confirm(item, actualDay: item.day, time: item.time) != null) n++;
+      final actual = confirm(item, actualDay: item.day, time: item.time);
+      if (actual != null) {
+        n++;
+        onPost?.call(actual);
+      }
     }
     return n;
   }

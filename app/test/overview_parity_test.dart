@@ -217,7 +217,7 @@ void main() {
       await hit(t, by('direct-全部设置'));
       expect(h.prefs['favorite'], '全部设置');
       await holdSearch(t);
-      await hit(t, by('book-settings'));
+      await hit(t, by('gesture-settings'));
       await hit(t, by('search-hold-action'));
       expect(
         find.descendant(

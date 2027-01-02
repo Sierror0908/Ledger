@@ -18,6 +18,7 @@ class _Local extends Library {
     personal = LedgerBook.blank();
     preferences.addAll({
       'releaseRepo': projectRepo,
+      'releaseChannel': 'stable',
       'updatesAuto': true,
       Online.updates.key: true,
     });
@@ -31,7 +32,7 @@ void main() {
   late Json prefs;
   late List<String> calls;
   late List<Uri> requests;
-  late Future<Json> Function() response;
+  late Future<Object?> Function() response;
 
   Future<void> start(WidgetTester t) async {
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -124,6 +125,77 @@ void main() {
     expect(by('update-sheet'), findsOneWidget);
     expect(calls, isEmpty);
   });
+
+  Future<void> about(WidgetTester t) async {
+    await hit(t, by('dock-search'));
+    await t.enterText(by('global-query'), '版本与来源');
+    await t.pumpAndSettle();
+    await hit(t, by('action-版本与来源'));
+  }
+
+  testWidgets(
+    'changing channels discards stale responses, including a switch back',
+    (t) async {
+      final reply = Completer<Json>();
+      response = () => reply.future;
+      await start(t);
+      await resume(t);
+      await about(t);
+      expect(by('about-release'), findsNothing);
+      expect(find.text('稳定版'), findsOneWidget);
+      await hit(t, by('about-channel'));
+      await hit(t, by('channel-dev'));
+      expect(prefs['releaseChannel'], 'dev');
+      await hit(t, by('about-channel'));
+      await hit(t, by('channel-stable'));
+      reply.complete({'tag_name': 'v9.0.0'});
+      await t.pumpAndSettle();
+      expect(prefs['releaseVersion'], isNull);
+      expect(prefs['success.updates'], isNull);
+      await hit(t, by('about-channel'));
+      await hit(t, by('channel-dev'));
+      response = () async => [
+        {'tag_name': 'v9.0.0-dev.2', 'prerelease': true, 'draft': false},
+      ];
+      await hit(t, by('about-check'));
+      expect(requests.last.path, '/repos/$projectRepo/releases');
+      expect(by('update-sheet'), findsOneWidget);
+      await hit(t, by('update-later'));
+      expect(by('about-update'), findsOneWidget);
+      await hit(t, by('about-channel'));
+      await hit(t, by('channel-stable'));
+      expect(prefs['releaseInfo'], isNull);
+      expect(by('about-update'), findsNothing);
+      expect(prefs['updatesAuto'], isTrue);
+    },
+  );
+
+  testWidgets(
+    'fork updates are explicit and never point to the official mirror',
+    (t) async {
+      prefs['releaseRepo'] = 'example/fork';
+      prefs['success.updates'] = DateTime.now().toIso8601String();
+      await start(t);
+      await about(t);
+      expect(by('about-mirror'), findsNothing);
+      await hit(t, by('about-repository'));
+      expect(find.text('example/fork'), findsOneWidget);
+      await hit(t, by('source-official'));
+      expect(prefs['releaseRepo'], projectRepo);
+      expect(prefs['updatesAuto'], isFalse);
+      expect(by('about-mirror'), findsOneWidget);
+      await hit(t, by('about-repository'));
+      await hit(t, by('source-custom'));
+      await t.enterText(
+        find.byType(EditableText).last,
+        'https://github.com/example/another/releases',
+      );
+      await hit(t, find.text('保存'));
+      expect(prefs['releaseRepo'], 'example/another');
+      expect(by('about-mirror'), findsNothing);
+      expect(requests, isEmpty);
+    },
+  );
 
   testWidgets('a late update never covers a page the user just opened', (
     t,

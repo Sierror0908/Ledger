@@ -478,7 +478,7 @@ void main() {
         expect(
           _inside(
             _wallet,
-            find.byKey(const Key('wallet-manage')),
+            find.byKey(const Key('wallet-accounts-status')),
           ).hitTestable(),
           findsOneWidget,
         );
@@ -875,9 +875,17 @@ void main() {
       expect(find.text('校正余额'), findsNothing);
       expect(owner.account, isNull);
       await _show(t, 2);
-      final manage = _inside(_wallet, find.byKey(const Key('wallet-manage')));
+      final manage = _inside(
+        _wallet,
+        find.byKey(const Key('wallet-accounts-status')),
+      );
       expect(manage.hitTestable(), findsOneWidget);
       await t.tap(manage);
+      await t.pumpAndSettle();
+      final row = find.byKey(Key('manage-account-${card.id}'));
+      expect(row.hitTestable(), findsOneWidget);
+      expect(find.textContaining(value, findRichText: true), findsNothing);
+      await t.tap(row);
       await t.pumpAndSettle();
       expect(find.text('校正余额'), findsOneWidget);
       expect(_preview(2), findsNothing);

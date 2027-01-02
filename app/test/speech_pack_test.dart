@@ -27,11 +27,33 @@ void main() {
   late bool installed;
   late Future<bool> Function() install;
   late bool allowRemoval;
+  Map<String, Object>? task;
+  bool schedule = false;
+  int reads = 0;
+  Completer<void>? scheduled;
+  String? cancelled;
+  Map<String, Object> snapshot(
+    String source,
+    String phase,
+    double progress, {
+    String error = '',
+  }) => {
+    'source': source,
+    'ticket': 'test-$source',
+    'phase': phase,
+    'progress': progress,
+    'error': error,
+  };
 
   setUp(() {
     setBookDay(sampleDay);
     calls = [];
     installed = false;
+    task = null;
+    cancelled = null;
+    schedule = false;
+    reads = 0;
+    scheduled = null;
     allowRemoval = true;
     install = () async => true;
     final bus =
@@ -41,11 +63,17 @@ void main() {
         case 'speechReady':
           return installed;
         case 'semanticReady':
-          return true;
         case 'serviceToken':
           return false;
+        case 'speechDownloadStatus':
+          reads++;
+          return task;
         case 'speechInstall':
           calls.add('install ${c.arguments}');
+          if (schedule && c.arguments != 'import') {
+            await scheduled?.future;
+            return task = snapshot(c.arguments as String, 'queued', 0);
+          }
           return installed = await install();
         case 'speechRemove':
           calls.add(c.method);
@@ -56,9 +84,15 @@ void main() {
           calls.add(c.method);
           if (!installed) throw PlatformException(code: 'speechMissing');
           return '早餐八块五';
-        case 'microphoneAccess':
         case 'speechCancelInstall':
-        case 'semanticInstall':
+          cancelled = c.arguments as String?;
+          calls.add(c.method);
+          if (cancelled != null && task?['ticket'] == cancelled) {
+            task = null;
+            return true;
+          }
+          return null;
+        case 'microphoneAccess':
         case 'semanticRemove':
           calls.add(c.method);
       }
@@ -66,6 +100,174 @@ void main() {
     });
     addTearDown(() => bus.setMockMethodCallHandler(device, null));
   });
+
+  for (final network in [false, true]) {
+    testWidgets(
+      '${network ? 'Network' : 'Speech'} settings watch the transfer only when visible',
+      (t) async {
+        await boot(
+          t,
+          classic: true,
+          night: true,
+          size: const Size(320, 660),
+          scale: 1.45,
+        );
+        await hit(t, by('dock-search'));
+        final query = network ? '联网' : '语音整理';
+        await t.enterText(by('global-query'), query);
+        await t.pumpAndSettle();
+        await hit(t, by('action-$query'));
+        final key = by(network ? 'net-speech-pack' : 'speech-pack');
+        Finder label(String text) =>
+            find.descendant(of: key, matching: find.text(text));
+        expect(label(network ? '下载或导入' : '安装'), findsOneWidget);
+        schedule = true;
+        await hit(t, key);
+        await hit(t, by('speech-pack-download'));
+        task = snapshot('download', 'downloading', .42);
+        await hit(t, by('speech-pack-background'));
+        expect(label('正在下载 · 42%'), findsOneWidget);
+        task = snapshot('download', 'verifying', .79);
+        await t.pump(const Duration(seconds: 1));
+        await t.pump();
+        expect(label('正在校验 · 79%'), findsOneWidget);
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        var count = reads;
+        await t.pump(const Duration(seconds: 10));
+        expect(reads, count);
+        task = snapshot('download', 'installing', .98);
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await t.pumpAndSettle();
+        expect(label('正在安装 · 98%'), findsOneWidget);
+        task = snapshot('download', 'done', 1.0);
+        installed = true;
+        await t.pump(const Duration(seconds: 1));
+        await t.pump();
+        expect(label('已安装'), findsOneWidget);
+        count = reads;
+        await t.pump(const Duration(seconds: 10));
+        expect(reads, count);
+        await hit(t, key);
+        expect(by('speech-pack-remove'), findsOneWidget);
+        expect(calls, ['install download']);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
+  testWidgets(
+    'an explicit early cancel still targets the eventual job ticket',
+    (t) async {
+      schedule = true;
+      scheduled = Completer<void>();
+      await boot(t, classic: true);
+      await t.longPress(by('tab-2'));
+      await t.pumpAndSettle();
+      await hit(t, by('speech-pack-download'));
+      await hit(t, by('speech-pack-cancel'));
+      await pop(t);
+      scheduled!.complete();
+      await t.pumpAndSettle();
+      expect(cancelled, 'test-download');
+      expect(task, isNull);
+    },
+  );
+
+  testWidgets(
+    'closing the sheet or leaving the app keeps the selected public source and resumes progress',
+    (t) async {
+      schedule = true;
+      await boot(t, classic: true);
+      await t.longPress(by('tab-2'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('推荐'), findsOneWidget);
+      await hit(t, by('speech-pack-download'));
+      expect(find.textContaining('等待下载'), findsOneWidget);
+      await hit(t, by('speech-pack-background'));
+      expect(by('speech-pack-progress'), findsNothing);
+      task = snapshot('download', 'downloading', .33);
+      await t.longPress(by('tab-2'));
+      await t.pumpAndSettle();
+      expect(find.text('魔搭 · 33%'), findsOneWidget);
+      await pop(t);
+      expect(calls, ['holdDictation', 'install download', 'holdDictation']);
+
+      await t.pumpWidget(const SizedBox());
+      task = snapshot('download', 'verifying', .85);
+      await t.pumpWidget(const Ledger(planG: false));
+      await t.pumpAndSettle();
+      await t.longPress(by('tab-2'));
+      await t.pumpAndSettle();
+      expect(find.text('正在校验 · 85%'), findsOneWidget);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      task = snapshot('download', 'installing', .97);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpAndSettle();
+      expect(find.text('正在安装 · 97%'), findsOneWidget);
+      installed = true;
+      task = snapshot('download', 'done', 1);
+      await t.pump(const Duration(seconds: 1));
+      await t.pumpAndSettle();
+      expect(by('speech-pack-progress'), findsNothing);
+      expect(calls.where((s) => s.startsWith('install ')), [
+        'install download',
+      ]);
+      expect(calls, isNot(contains('speechCancelInstall')));
+    },
+  );
+
+  testWidgets(
+    'a user-stopped job needs a new gesture and cancels by id, including after a retry',
+    (t) async {
+      schedule = true;
+      task = snapshot('github', 'paused', .44);
+      await boot(
+        t,
+        classic: true,
+        night: true,
+        size: const Size(320, 660),
+        scale: 1.5,
+      );
+      await t.longPress(by('tab-2'));
+      await t.pumpAndSettle();
+      await t.pump(const Duration(seconds: 12));
+      expect(find.textContaining('中断'), findsOneWidget);
+      expect(find.text('继续 GitHub 下载'), findsOneWidget);
+      expect(calls, ['holdDictation']);
+      await hit(t, by('speech-pack-github'));
+      task = snapshot('github', 'retry', .44);
+      await t.pump(const Duration(seconds: 1));
+      expect(find.textContaining('等待重试'), findsOneWidget);
+      await hit(t, by('speech-pack-cancel'));
+      expect(cancelled, 'test-github');
+      expect(by('speech-pack-progress'), findsNothing);
+      expect(by('speech-pack-download'), findsOneWidget);
+      await pop(t);
+      expect(calls, ['holdDictation', 'install github', 'speechCancelInstall']);
+    },
+  );
+
+  testWidgets(
+    'notification cancellation and integrity errors update the open sheet without switching providers',
+    (t) async {
+      schedule = true;
+      task = snapshot('download', 'downloading', .52);
+      await boot(t, classic: true);
+      await t.longPress(by('tab-2'));
+      await t.pumpAndSettle();
+      expect(find.text('魔搭 · 52%'), findsOneWidget);
+      task = null;
+      await t.pump(const Duration(seconds: 1));
+      expect(by('speech-pack-download'), findsOneWidget);
+      await hit(t, by('speech-pack-download'));
+      task = snapshot('download', 'failed', .81, error: 'speechArchive');
+      await t.pump(const Duration(seconds: 1));
+      await t.pumpAndSettle();
+      expect(find.textContaining('校验失败'), findsOneWidget);
+      expect(by('speech-pack-github'), findsOneWidget);
+      await pop(t);
+      expect(calls, ['holdDictation', 'install download']);
+    },
+  );
 
   testWidgets('missing pack offers choices and leaves manual entry usable', (
     t,
@@ -77,8 +279,10 @@ void main() {
     await t.longPress(by('tab-2'));
     await t.pumpAndSettle();
     expect(by('hold-voice'), findsNothing);
-    expect(find.text('魔搭 · 约 128 MiB'), findsOneWidget);
-    expect(find.text('GitHub · 124 MiB'), findsOneWidget);
+    expect(find.text('魔搭下载 · 推荐'), findsOneWidget);
+    expect(find.text('约 128 MiB · 后台安装'), findsOneWidget);
+    expect(find.text('GitHub 备用下载'), findsOneWidget);
+    expect(find.text('124 MiB · 后台安装'), findsOneWidget);
     expect(by('speech-pack-import'), findsOneWidget);
     await hit(t, by('speech-pack-later'));
     expect(calls, ['holdDictation']);
@@ -280,12 +484,14 @@ void main() {
         night: true,
       );
       final dynamic owner = t.state(find.byType(Overview));
-      owner.prefs['speechCleanup'] = 'local-v1';
-      owner.prefs['receiptCleanup'] = 'local-v1';
+      owner.prefs['speechCleanup'] = '';
+      owner.prefs['receiptCleanup'] = 'basic';
       await hit(t, by('dock-search'));
       await t.enterText(by('global-query'), '语音整理');
       await t.pumpAndSettle();
       await hit(t, by('action-语音整理'));
+      expect(by('speech-local'), findsNothing);
+      expect(by('legacy-model-remove'), findsNothing);
       await hit(t, by('speech-pack'));
       install = () async => throw PlatformException(code: 'speechDownload');
       await hit(t, by('speech-pack-download'));
@@ -314,8 +520,8 @@ void main() {
         'speechRemove',
         'install import',
       ]);
-      expect(owner.prefs['speechCleanup'], 'local-v1');
-      expect(owner.prefs['receiptCleanup'], 'local-v1');
+      expect(owner.prefs['speechCleanup'], '');
+      expect(owner.prefs['receiptCleanup'], 'basic');
       expect(t.takeException(), isNull);
     },
   );

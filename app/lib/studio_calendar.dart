@@ -512,7 +512,7 @@ extension _StudioCalendar on _CalendarLedgerState {
                       amount,
                       unit: card.unit,
                       size: 17.5,
-                      hidden: owner.hidden,
+                      hidden: owner.hidden || owner.covered(card),
                       align: Alignment.centerRight,
                     ),
                   ),
@@ -531,118 +531,163 @@ extension _StudioCalendar on _CalendarLedgerState {
     );
   }
 
-  // The grid header owns period totals. The area under the grid is for
-  // dated actions only. Reuse the month index so grouping a busy schedule
-  // never expands the same recurring bills again on each tap.
+  // The month grid already knows each occurrence. Count bills, not days,
+  // excluding the day whose vouchers are visible above the disclosure.
+  Map<int, int> _otherCounts(_MonthLedger snapshot, int day) {
+    final result = <int, int>{};
+    for (int i = 0; i < snapshot.days.length; i++) {
+      final target = snapshot.base + i;
+      if (target == day) continue;
+      final bucket = snapshot.days[i];
+      final count =
+          bucket.pending.values.fold(0, (a, b) => a + b) +
+          (owner.hidden ? 0 : bucket.terms.length);
+      if (count > 0) result[target] = count;
+    }
+    return result;
+  }
+
   Widget _otherDates(BuildContext ctx, int day) {
-    final snapshot = month(_monthNumber(dateAt(day)));
-    final days = snapshot.days;
-    final pending = [
-      for (int i = 0; i < days.length; i++)
-        if (snapshot.base + i != day &&
-            (days[i].pending.isNotEmpty ||
-                (!owner.hidden && days[i].terms.isNotEmpty)))
-          i,
-    ];
-    if (pending.isEmpty) return const SliverToBoxAdapter();
-    return SliverList.builder(
-      key: const Key('calendar-other-dates'),
-      itemCount: pending.length + 1,
-      itemBuilder: (ctx, i) {
-        if (i == 0) {
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(22, 23, 22, 9),
-            child: Text(
-              ctx.english
-                  ? 'Other scheduled days'
-                  : '${snapshot.date.month}月其他待办',
-              style: type(17.5, weight: strong, color: ctx.text),
-            ),
-          );
-        }
-        final index = pending[i - 1], target = snapshot.base + index;
-        final bucket = days[index];
-        final count =
-            bucket.pending.values.fold(0, (a, b) => a + b) +
-            (owner.hidden ? 0 : bucket.terms.length);
-        final first = bucket.first;
-        final date = dateAt(target);
-        final caption = first == null
-            ? bucket.terms.first.name
-            : first.title.trim().isEmpty
-            ? owner.book.labelOf(first)
-            : first.title;
-        final action = first == null
-            ? ctx.english
-                  ? 'Payment due'
-                  : '还款'
-            : switch (first.intent) {
-                Flow.income => ctx.english ? 'Expected' : '待收',
-                Flow.transfer => ctx.english ? 'Transfer' : '待转',
-                _ => ctx.english ? 'Due' : '待扣',
-              };
-        return Semantics(
-          button: true,
-          child: GestureDetector(
-            key: Key('calendar-upcoming-$target'),
-            behavior: HitTestBehavior.opaque,
-            onTap: () {
-              focusLevel(target, 2);
-              owner.toTop(1);
-            },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 11),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 65,
-                    child: fitText(
-                      ctx.english
-                          ? '${date.day}'
-                          : '${date.day}日  ${week(date)}',
-                      type(13.5, weight: semibold, color: ctx.secondary),
-                      alignment: Alignment.centerLeft,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  if (first != null)
-                    _PlanStamp(owner.book, [first, ?bucket.second], 29)
-                  else
-                    _AccountEmblem(bucket.terms.first, 29),
-                  const SizedBox(width: 11),
-                  Expanded(
-                    child: Text(
-                      caption,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: type(15, weight: semibold, color: ctx.text),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  SizedBox(
-                    width: ctx.english ? 72 : 50,
-                    child: fitText(
-                      count == 1
-                          ? action
-                          : ctx.english
-                          ? '$count items'
-                          : '共 $count 笔',
-                      type(13, color: ctx.secondary),
-                      alignment: Alignment.centerRight,
-                    ),
-                  ),
-                  Icon(
-                    Icons.chevron_right_rounded,
-                    size: 17,
-                    color: ctx.secondary,
-                  ),
-                ],
+    final anchor = dateAt(day);
+    final snapshot = month(_monthNumber(anchor));
+    final counts = _otherCounts(snapshot, day);
+    if (counts.isEmpty) return const SliverToBoxAdapter();
+    final title = ctx.english
+        ? 'Other scheduled items'
+        : '${anchor.month}月其他待办';
+    final total = counts.values.fold(0, (a, b) => a + b);
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+        child: Material(
+          color: ctx.surface,
+          borderRadius: BorderRadius.circular(18),
+          clipBehavior: Clip.antiAlias,
+          child: _scheduleLink(
+            ctx,
+            key: 'calendar-other-dates',
+            label: title,
+            count: total,
+            onTap: () => _showOtherDates(anchor, title),
+            main: true,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _scheduleLink(
+    BuildContext ctx, {
+    required String key,
+    required String label,
+    required int count,
+    required VoidCallback onTap,
+    bool main = false,
+  }) => Semantics(
+    button: true,
+    child: InkWell(
+      key: Key(key),
+      onTap: onTap,
+      child: Container(
+        constraints: BoxConstraints(minHeight: main ? 56 : 48),
+        padding: EdgeInsets.fromLTRB(main ? 16 : 22, 8, main ? 11 : 16, 8),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                style: type(main ? 16 : 15, weight: semibold, color: ctx.text),
               ),
             ),
-          ),
-        );
-      },
+            const SizedBox(width: 10),
+            Text(
+              ctx.english
+                  ? '$count ${count == 1 ? "item" : "items"}'
+                  : main
+                  ? '$count 笔'
+                  : '共 $count 笔',
+              style: type(13.5, color: ctx.secondary),
+            ),
+            const SizedBox(width: 5),
+            Icon(Icons.chevron_right_rounded, size: 21, color: ctx.secondary),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Future<void> _showOtherDates(DateTime anchor, String title) async {
+    final host = owner, book = host.book;
+    final picked = await host.panel<DateTime>(
+      title,
+      (_) => ListenableBuilder(
+        listenable: host.ledgerRevision,
+        builder: (ctx, _) {
+          if (!mounted || !identical(book, host.book)) {
+            return const SizedBox.shrink();
+          }
+          final snapshot = month(_monthNumber(anchor));
+          final counts = _otherCounts(snapshot, dayOffset(anchor));
+          if (counts.isEmpty) {
+            return Padding(
+              key: const Key('calendar-other-empty'),
+              padding: const EdgeInsets.fromLTRB(22, 24, 22, 44),
+              child: Text(
+                ctx.english ? 'No other items this month' : '本月没有其他待办',
+                style: type(15, color: ctx.secondary),
+              ),
+            );
+          }
+
+          // Expand only this month, only while open. The sheet follows
+          // confirmation, undo and privacy changes without keeping old stubs.
+          final bills = <int, Entries>{};
+          for (final item in book.upcoming(
+            snapshot.base,
+            snapshot.base + snapshot.days.length - 1,
+          )) {
+            if (counts.containsKey(item.day)) {
+              (bills[item.day] ??= <Entry>[]).add(item);
+            }
+          }
+          final rows = <Object>[
+            for (final day in counts.keys) ...[
+              day,
+              if (!host.hidden) ...snapshot.days[day - snapshot.base].terms,
+              ...?bills[day],
+            ],
+          ];
+          return ListView.builder(
+            key: const Key('calendar-other-list'),
+            padding: const EdgeInsets.only(bottom: 25),
+            shrinkWrap: true,
+            itemCount: rows.length,
+            itemBuilder: (ctx, i) {
+              final row = rows[i];
+              if (row is Entry) {
+                return scheduled(row, monthly: true, grouped: true);
+              }
+              if (row is Account) return _paymentDay(ctx, row);
+              final day = row as int;
+              final date = dateAt(day);
+              return _scheduleLink(
+                ctx,
+                key: 'calendar-upcoming-$day',
+                label: ctx.english
+                    ? MaterialLocalizations.of(ctx).formatShortDate(date)
+                    : '${shortDate(date)}  ${week(date)}',
+                count: counts[day]!,
+                onTap: () => Navigator.pop(ctx, date),
+              );
+            },
+          );
+        },
+      ),
+      full: true,
     );
+    if (picked == null || !mounted || !identical(book, host.book)) return;
+    focusLevel(dayOffset(picked), 2);
+    host.toTop(1);
   }
 
   Widget studioCalendar(double top) {
@@ -800,7 +845,7 @@ extension _StudioCalendar on _CalendarLedgerState {
           );
     return _StudioDayLine(
       time: bill ? '预计' : item.time,
-      detailed: detailed,
+      detailed: detailed && !item.dateOnly,
       last: last,
       sliver: paper,
       planned: bill,

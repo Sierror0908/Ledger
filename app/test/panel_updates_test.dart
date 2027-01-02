@@ -116,9 +116,7 @@ void main() {
       'F58 F60 a failed journal stays visible above the sheet and retries once with no duplicate (G=$studio)',
       (t) async {
         final lib = await _open(t, studio: studio);
-        await t.tap(
-          studio ? _by('tab-2') : find.byIcon(Icons.add_rounded).first,
-        );
+        await t.tap(_by('tab-2'));
         await t.pumpAndSettle();
         expect(_by('key-完成'), findsOneWidget);
         lib.failNext = true;
@@ -287,7 +285,7 @@ void main() {
     'draft is saved on background before debounce, once per changed value',
     (t) async {
       final lib = await _open(t);
-      await t.tap(find.byIcon(Icons.add_rounded).first);
+      await t.tap(_by('tab-2'));
       await t.pumpAndSettle();
       await press(t, '12');
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
@@ -440,7 +438,7 @@ void main() {
     'fresh draft stays editable if discarding fails and resets on another entry',
     (t) async {
       final lib = await _open(t);
-      await t.tap(find.byIcon(Icons.add_rounded).first);
+      await t.tap(_by('tab-2'));
       await t.pumpAndSettle();
       expect(_by('entry-discard'), findsNothing);
       await press(t, '42');
@@ -469,7 +467,7 @@ void main() {
     'discarding a stale draft does not overwrite its replacement when the editor closes',
     (t) async {
       final lib = await _open(t);
-      await t.tap(find.byIcon(Icons.add_rounded).first);
+      await t.tap(_by('tab-2'));
       await t.pumpAndSettle();
       await press(t, '21');
       await tap(t, const Key('entry-discard'));
@@ -488,7 +486,7 @@ void main() {
     t,
   ) async {
     final lib = await _open(t);
-    await t.tap(find.byIcon(Icons.add_rounded).first);
+    await t.tap(_by('tab-2'));
     await t.pumpAndSettle();
     final first = lib.nextSave = Completer<bool>();
     await press(t, '28');
@@ -504,7 +502,7 @@ void main() {
 
   testWidgets('a failed draft can still retry unchanged on close', (t) async {
     final lib = await _open(t);
-    await t.tap(find.byIcon(Icons.add_rounded).first);
+    await t.tap(_by('tab-2'));
     await t.pumpAndSettle();
     lib.failNext = true;
     await press(t, '17');

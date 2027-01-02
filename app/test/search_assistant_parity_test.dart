@@ -294,8 +294,8 @@ void main() {
     '分类预算': () => find.text('分类预算'),
     '分类': () => _by('category-food'),
     '账单提醒': () => _by('reminder-master'),
-    '外观': () => _by('layout'),
-    '界面布置': () => find.text('打开时先看'),
+    '外观': () => _by('control-style'),
+    '页面布局': () => find.text('打开时先看'),
     '长按直达': () => _by('direct-actions'),
     '全部设置': () => _by('book-settings'),
   };

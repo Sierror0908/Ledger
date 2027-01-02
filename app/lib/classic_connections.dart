@@ -86,7 +86,7 @@ extension _ClassicConnections on _OverviewState {
       ...networkGroups(ctx, draft, commit, () {
         draft.recommend();
         commit();
-        notice(ctx.uiLabel('已应用推荐设置'));
+        tick();
       }, settings: refresh),
       if (Online.values.any(online.enabled) || brandStore?.enabled == true)
         TextButton(
@@ -108,28 +108,101 @@ extension _ClassicConnections on _OverviewState {
         ),
     ];
   });
-
-  Future<bool> _releaseSettings() async {
-    final path = prefs['releaseRepo'] as String? ?? '';
-    final next = await input(
-      'Ledger 的发布仓库',
-      initial: path,
-      hint: '所有者/仓库名',
-      note: '仅支持 GitHub 公开仓库，留空关闭检查。',
-      max: 140,
-      check: (s) => s.isEmpty || repositoryName(s) ? null : '请输入 所有者/仓库名',
-    );
-    if (!mounted || next == null) return false;
-    if (next != path) {
-      online.setAllowed(Online.updates, false);
-      _resetReleaseState();
-      setPreference('releaseRepo', next);
-    }
-    return repositoryName(next);
-  }
 }
 
 extension _ClassicAbout on _OverviewState {
+  Future<void> _chooseReleaseChannel() async {
+    final current = _developmentUpdates;
+    final dev = await serviceSheet<bool>(
+      (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          serviceTitle(ctx.uiLabel('更新渠道')),
+          for (final choice in [false, true])
+            _PreferenceChoice(
+              choice ? '开发版' : '稳定版',
+              () => Navigator.pop(ctx, choice),
+              choice == current,
+              key: Key(choice ? 'channel-dev' : 'channel-stable'),
+              detail: choice
+                  ? (ctx.english
+                        ? 'Includes previews. Features may change.'
+                        : '提前体验新功能，可能不稳定')
+                  : developmentRelease(appVersion)
+                  ? (ctx.english
+                        ? 'Wait for the next stable release. No downgrade.'
+                        : '等下个正式版发布后更新')
+                  : (ctx.english ? 'Only stable releases' : '只接收正式更新'),
+            ),
+        ],
+      ),
+    );
+    if (!mounted || dev == null || dev == current) return;
+    _resetReleaseState();
+    setPreference('releaseChannel', dev ? 'dev' : 'stable');
+  }
+
+  Future<bool> _releaseSettings() async {
+    final path = prefs['releaseRepo'] as String? ?? '';
+    final custom = repositoryName(path) && path != projectRepo;
+    final useCustom = await serviceSheet<bool>(
+      (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          serviceTitle(ctx.uiLabel('更新来源')),
+          _PreferenceChoice(
+            '官方仓库',
+            () => Navigator.pop(ctx, false),
+            path == projectRepo,
+            key: const Key('source-official'),
+            detail: projectRepo,
+          ),
+          _PreferenceChoice(
+            '自定义仓库',
+            () => Navigator.pop(ctx, true),
+            custom,
+            key: const Key('source-custom'),
+            detail: custom
+                ? path
+                : (ctx.english ? 'Public GitHub repository' : 'GitHub 公开仓库'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || useCustom == null) return false;
+    final en = context.english;
+    final next = useCustom
+        ? await input(
+            en ? 'Custom repository' : '自定义仓库',
+            initial: custom ? path : '',
+            hint: en ? 'owner/repository or GitHub URL' : '所有者/仓库名 或 GitHub 链接',
+            note: en
+                ? 'Updates open on GitHub. Automatic checks turn off when the source changes.'
+                : '通过 GitHub 下载。更换来源会关闭自动检查。',
+            max: 200,
+            check: (s) => releaseRepository(s) != null
+                ? null
+                : en
+                ? 'Enter owner/repository'
+                : '请输入所有者/仓库名',
+          )
+        : projectRepo;
+    if (!mounted || next == null) return false;
+    final name = releaseRepository(next);
+    if (name == null) return false;
+    final repo = name.toLowerCase() == projectRepo.toLowerCase()
+        ? projectRepo
+        : name;
+    if (repo != path) {
+      final wasAuto = _automaticUpdates;
+      online.setAllowed(Online.updates, false);
+      _resetReleaseState();
+      setPreference('releaseRepo', repo);
+      if (wasAuto) notice(en ? 'Automatic checks paused' : '自动检查已关闭');
+    }
+    return true;
+  }
+
   Future<void> classicAbout() async {
     String result = '';
     bool busy = false;
@@ -142,9 +215,7 @@ extension _ClassicAbout on _OverviewState {
       String status() {
         if (result.isNotEmpty) return result;
         if (!configured) {
-          return ctx.english
-              ? 'Select a GitHub repository'
-              : '请先设置 GitHub 发布仓库';
+          return ctx.english ? 'Select a GitHub repository' : '请先选择更新来源';
         }
         if (lastCheck == null) return '';
         final time =
@@ -179,101 +250,121 @@ extension _ClassicAbout on _OverviewState {
         }
       }
 
-      Widget note(String label) => Padding(
-        padding: const EdgeInsets.fromLTRB(15, 0, 15, 14),
-        child: Text(label, style: type(13, height: 1.55, color: ctx.secondary)),
-      );
+      final name = studio ? 'Ledger G' : 'Ledger';
       return [
-        _Section([
-          _ServiceRow(
-            studio ? 'Ledger G $appVersion' : 'Ledger $appVersion',
-            () => showLicensePage(
-              context: ctx,
-              applicationName: studio ? 'Ledger G' : 'Ledger',
-              applicationVersion: appVersion,
-            ),
-            value: '开源许可',
-            key: const Key('about-license'),
-            hold: motionPage,
-            icon: Icons.info_outline_rounded,
+        Padding(
+          padding: const EdgeInsets.only(top: 10, bottom: 26),
+          child: Column(
+            children: [
+              SvgPicture.asset(
+                'assets/ledger.svg',
+                width: 88,
+                height: 88,
+                excludeFromSemantics: true,
+              ),
+              const SizedBox(height: 13),
+              Text(name, style: type(24, weight: FontWeight.w700)),
+              const SizedBox(height: 3),
+              Text(appVersion, style: type(15, color: ctx.secondary)),
+            ],
           ),
+        ),
+        _Section.preferences([
           _ServiceRow(
             '检查更新',
             versionCheck,
-            icon: Icons.cloud_download_outlined,
+            icon: LucideIcons.refresh_cw,
             key: const Key('about-check'),
             busy: busy,
             detail: status(),
           ),
           if (pending != null)
             _ServiceRow(
-              '下载更新',
+              pending.apk == null ? '查看更新' : '下载更新',
               () => _presentRelease(pending),
               key: const Key('about-update'),
-              icon: Icons.system_update_rounded,
+              icon: LucideIcons.download,
               value: pending.version,
             ),
-          if (configured)
-            _ServiceRow(
-              '查看发布页',
-              () => sourcePage(
-                pending?.url ?? 'https://github.com/$repo/releases/latest',
-              ),
-              key: const Key('about-release'),
-              icon: Icons.open_in_new_rounded,
-              value: 'GitHub',
-            ),
+          _ServiceRow(
+            '更新渠道',
+            busy
+                ? null
+                : () async {
+                    await _chooseReleaseChannel();
+                    if (!ctx.mounted) return;
+                    result = '';
+                    refresh();
+                  },
+            key: const Key('about-channel'),
+            icon: LucideIcons.git_branch,
+            value: _developmentUpdates ? '开发版' : '稳定版',
+          ),
+          _ServiceRow(
+            '更新来源',
+            configure,
+            key: const Key('about-repository'),
+            icon: LucideIcons.server,
+            value: !configured
+                ? '未设置'
+                : repo == projectRepo
+                ? '官方仓库'
+                : '自定义仓库',
+          ),
           if (repo == projectRepo)
             _ServiceRow(
               '国内镜像',
               openUpdateMirror,
               key: const Key('about-mirror'),
-              icon: Icons.cloud_outlined,
-              detail: ctx.english
-                  ? 'Lanzou · Copy code $_mirrorCode'
-                  : '蓝奏云 · 复制提取码 $_mirrorCode',
+              icon: LucideIcons.cloud_download,
+              value: ctx.english
+                  ? 'Copy code $_mirrorCode'
+                  : '复制提取码 $_mirrorCode',
             ),
         ]),
-        _Section([
+        _Section.preferences([
           _ServiceRow(
             '项目源码',
-            () => sourcePage(projectSource),
+            () => sourcePage('https://github.com/$projectRepo'),
             key: const Key('about-source'),
-            icon: Icons.open_in_new_rounded,
+            icon: LucideIcons.code_xml,
+            value: 'GitHub',
+          ),
+          _ServiceRow(
+            '开源许可',
+            () => showLicensePage(
+              context: ctx,
+              applicationName: name,
+              applicationVersion: appVersion,
+            ),
+            key: const Key('about-license'),
+            hold: motionPage,
+            icon: LucideIcons.scale,
             value: 'AGPL-3.0',
           ),
           _ServiceRow(
-            'GitHub 发布仓库',
-            configure,
-            icon: Icons.code_rounded,
-            value: configured ? repo : '未设置',
-          ),
-          const SizedBox(height: 12),
-          note('商标归原权利人所有，软件不提供担保。'),
-        ]),
-        _Section([
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-            child: Column(
-              children: [
-                _sourceLink(
-                  ctx,
-                  '在线汇率',
-                  'ExchangeRate-API',
-                  'https://www.exchangerate-api.com/',
-                  indent: false,
-                ),
-                _sourceLink(
-                  ctx,
-                  '虚拟币价',
-                  'CoinGecko',
-                  'https://www.coingecko.com/',
-                  indent: false,
-                ),
-              ],
+            '数据来源',
+            () => serviceSheet<void>(
+              (c) => Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  serviceTitle(c.uiLabel('数据来源')),
+                  for (final (title, provider, url) in const [
+                    (
+                      '在线汇率',
+                      'ExchangeRate-API',
+                      'https://www.exchangerate-api.com/',
+                    ),
+                    ('虚拟币价', 'CoinGecko', 'https://www.coingecko.com/'),
+                  ])
+                    _ServiceRow(title, () => sourcePage(url), value: provider),
+                ],
+              ),
             ),
+            key: const Key('about-providers'),
+            icon: LucideIcons.database,
           ),
-        ], title: '数据来源'),
+        ]),
       ];
     });
   }
@@ -323,33 +414,17 @@ extension _ClassicPrices on _OverviewState {
   Future<void> classicRates() async {
     bool busy = false;
     await _priceScreen(
-      '汇率',
+      SettingPage.rates.title,
       (ctx, refresh) {
         final active = [
           for (final s in [Online.fiat, Online.coins])
             if (online.enabled(s)) s,
         ];
         final waiting = busy || active.any(updating.contains);
-        final history =
-            book.rates.entries
-                .where(
-                  (e) =>
-                      !e.value.manual &&
-                      (active.length != 1 ||
-                          coinIds.containsKey(e.key) ==
-                              (active.first == Online.coins)),
-                )
-                .map((e) => e.value)
-                .toList()
-              ..sort((a, b) => b.date.compareTo(a.date));
-        final first = history.firstOrNull;
-        final when = DateTime.tryParse(first?.date ?? '')?.toLocal();
-        final source =
-            first?.from == Online.fiat.origin ||
-                first?.from == Online.coins.origin
-            ? '在线更新'
-            : first?.from ?? '';
-        final dated = when == null ? '尚未更新' : '${shortDate(when)} · $source';
+        final updates = [
+          for (final s in active)
+            if (book.options['success.${s.name}'] case final String time) time,
+        ]..sort();
         final shown = <String>{
           ..._regularMoney,
           ..._regularCoins,
@@ -366,11 +441,6 @@ extension _ClassicPrices on _OverviewState {
         ];
         Future<void> request() async {
           if (waiting) return;
-          if (active.isEmpty) {
-            await onlinePage();
-            if (ctx.mounted) refresh();
-            return;
-          }
           busy = true;
           refresh();
           try {
@@ -397,6 +467,32 @@ extension _ClassicPrices on _OverviewState {
           );
         }
 
+        // Keep attribution with the prices even after access is revoked.
+        // Sample and user-entered prices have no external provider.
+        bool suppliedBy(Online feed, Iterable<String> codes) =>
+            [...codes, book.base].any((code) {
+              final quote = book.rates[code];
+              return quote != null &&
+                  !quote.manual &&
+                  quote.from == feed.origin;
+            });
+
+        List<Widget> priceList(bool crypto, String title) {
+          final codes = shown.where(
+            (code) => code != book.base && coinIds.containsKey(code) == crypto,
+          );
+          final feed = crypto ? Online.coins : Online.fiat;
+          final credit = suppliedBy(feed, codes);
+          return [
+            _Section(
+              [for (final code in codes) row(code)],
+              title: title,
+              space: credit ? 2 : 15,
+            ),
+            if (credit) _quoteCredit(ctx, feed),
+          ];
+        }
+
         return [
           _Section(
             [
@@ -411,40 +507,39 @@ extension _ClassicPrices on _OverviewState {
                 value: _moneyName(book.base),
               ),
               _ServiceRow(
-                '联网更新汇率',
-                request,
-                key: const Key('price-refresh'),
-                icon: Icons.cloud_download_outlined,
-                busy: waiting,
-                value: active.isEmpty ? '未开启' : '',
-                detail: active.isEmpty
-                    ? ''
-                    : active.length == 1
-                    ? '${active.first.label} · $dated'
-                    : dated,
+                '报价来源',
+                () async {
+                  await _quoteSources();
+                  if (ctx.mounted) refresh();
+                },
+                key: const Key('price-sources'),
+                icon: Icons.language_rounded,
+                value: switch (active.length) {
+                  0 => '未开启',
+                  1 => active.single.networkTitle,
+                  _ => ctx.itemCount(active.length),
+                },
               ),
+              if (active.isNotEmpty)
+                _ServiceRow(
+                  '立即更新报价',
+                  request,
+                  key: const Key('price-refresh'),
+                  icon: Icons.cloud_download_outlined,
+                  busy: waiting,
+                  detail: updates.isEmpty && ctx.english
+                      ? 'Never updated'
+                      : briefDate(updates.lastOrNull),
+                  chevron: false,
+                ),
             ],
             space: 18,
             note: errors.isEmpty ? null : errors.join('\n'),
           ),
-          _sourceLink(
-            ctx,
-            '在线汇率',
-            'ExchangeRate-API',
-            'https://www.exchangerate-api.com/',
-          ),
-          _sourceLink(ctx, '虚拟币价', 'CoinGecko', 'https://www.coingecko.com/'),
-          const SizedBox(height: 6),
-          _Section([
-            for (final code in shown)
-              if (code != book.base && !coinIds.containsKey(code)) row(code),
-          ], title: '1 单位折合${_moneyName(book.base)}'),
-          _Section([
-            for (final code in shown)
-              if (code != book.base && coinIds.containsKey(code)) row(code),
-          ], title: '虚拟币'),
-          _Section([
-            if (others.isNotEmpty)
+          ...priceList(false, '1 单位折合${_moneyName(book.base)}'),
+          ...priceList(true, '虚拟币'),
+          if (others.isNotEmpty)
+            _Section([
               _ServiceRow('更多币种', () async {
                 await preferenceScreen(
                   '更多币种',
@@ -456,15 +551,13 @@ extension _ClassicPrices on _OverviewState {
                           if (m.mounted) again();
                         }, value: LedgerRate(book, code).display()),
                     ], title: '1 单位折合${_moneyName(book.base)}'),
+                    for (final feed in [Online.fiat, Online.coins])
+                      if (suppliedBy(feed, others)) _quoteCredit(m, feed),
                   ],
                 );
                 if (ctx.mounted) refresh();
               }, icon: Icons.currency_exchange_rounded),
-            _ServiceRow('报价来源', () async {
-              await _quoteSources();
-              if (ctx.mounted) refresh();
-            }, icon: Icons.info_outline_rounded),
-          ]),
+            ]),
         ];
       },
       help: const [
@@ -474,56 +567,77 @@ extension _ClassicPrices on _OverviewState {
     );
   }
 
+  Widget _quoteCredit(BuildContext ctx, Online feed) => Padding(
+    padding: const EdgeInsets.only(bottom: 9),
+    child: feed == Online.fiat
+        ? _sourceLink(
+            ctx,
+            '',
+            'Rates By Exchange Rate API',
+            'https://www.exchangerate-api.com/',
+          )
+        : _sourceLink(
+            ctx,
+            '',
+            'Data provided by CoinGecko',
+            'https://www.coingecko.com/en/api',
+          ),
+  );
+
   Future<void> _quoteSources() => _priceScreen('报价来源', (ctx, refresh) {
     return [
-      for (final s in [Online.fiat, Online.coins])
-        _Section([
-          _ServiceRow(
-            s.origin,
-            () async {
-              if (online.enabled(s)) {
-                _applyNetwork([s], false);
-              } else {
-                await allow(s);
-              }
-              if (ctx.mounted) refresh();
-            },
-            icon: Icons.language_rounded,
-            on: online.enabled(s),
-            detail:
-                '${s.label} · ${briefDate(book.options['success.${s.name}'])}',
-          ),
-          _ServiceRow(
-            '手动更新',
-            online.enabled(s)
-                ? () async {
-                    final result = await refreshQuotes(s);
-                    if (ctx.mounted) {
-                      refresh();
-                      if (result != null) notice(result);
-                    }
-                  }
-                : null,
-            busy: updating.contains(s),
-            icon: Icons.refresh_rounded,
-            value: online.enabled(s) ? '' : '已关闭',
-          ),
-          if (s == Online.coins)
+      for (final s in [Online.fiat, Online.coins]) ...[
+        _Section.preferences(
+          [
             _ServiceRow(
-              'CoinGecko 密钥',
-              () => configureToken('coingecko', 'CoinGecko'),
-              icon: Icons.key_outlined,
-              value: '可选',
-              secondary: true,
+              s.networkTitle,
+              () async {
+                if (online.enabled(s)) {
+                  _applyNetwork([s], false);
+                } else {
+                  await allow(s);
+                }
+                if (ctx.mounted) refresh();
+              },
+              key: Key('quote-source-${s.name}'),
+              icon: s == Online.fiat
+                  ? LucideIcons.arrow_right_left
+                  : LucideIcons.coins,
+              on: online.enabled(s),
             ),
-        ], note: book.options['issue.${s.name}'] as String?),
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        child: Text(
-          '更新不覆盖手动报价和已入账金额。',
-          style: type(13, height: 1.55, color: ctx.secondary),
+            if (online.enabled(s))
+              _ServiceRow(
+                '手动更新',
+                () async {
+                  final result = await refreshQuotes(s);
+                  if (ctx.mounted) {
+                    refresh();
+                    if (result != null) notice(result);
+                  }
+                },
+                key: Key('quote-refresh-${s.name}'),
+                busy: updating.contains(s),
+                icon: Icons.refresh_rounded,
+                value: briefDate(book.options['success.${s.name}']),
+                chevron: false,
+              ),
+            if (s == Online.coins)
+              _ServiceRow(
+                'CoinGecko 密钥',
+                () => configureToken('coingecko', 'CoinGecko'),
+                key: const Key('quote-source-key'),
+                icon: Icons.key_outlined,
+                value: '可选',
+                secondary: true,
+              ),
+          ],
+          note: online.enabled(s)
+              ? book.options['issue.${s.name}'] as String?
+              : null,
+          space: 2,
         ),
-      ),
+        _quoteCredit(ctx, s),
+      ],
     ];
   });
 

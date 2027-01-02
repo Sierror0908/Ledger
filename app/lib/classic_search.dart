@@ -79,6 +79,7 @@ class _SearchHits {
       .where(
         (d) =>
             d.title.toLowerCase() == _commandTitle(query) ||
+            ctx.uiLabel(d.label).toLowerCase() == query ||
             ctx.uiLabel(d.title).toLowerCase() == query,
       )
       .firstOrNull;
@@ -225,7 +226,7 @@ class _SearchHits {
     final meta = e.planned
         ? '${e.cycleLabel}  ·  下次 ${shortDate(dateAt(e.day))}'
         : [
-            '$when ${e.time}',
+            e.dated(when),
             if (e.isRefund) "退款",
             book.labelOf(e),
             if (e.occurrence.isNotEmpty)
@@ -312,7 +313,7 @@ class _SearchHits {
         group([
           result(
             Icon(shortcut.icon, color: ctx.link),
-            ctx.uiLabel(shortcut.title),
+            ctx.uiLabel(shortcut.label),
             '功能',
             () => view.launch(shortcut),
             selected: true,

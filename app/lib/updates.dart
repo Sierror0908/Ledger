@@ -6,17 +6,25 @@ const _mirrorCode = '5n00';
 class _ReleaseSession {
   Timer? delay;
   bool presenting = false;
+  int generation = 0;
   final requests = <String, Future<LedgerRelease>>{};
 }
 
 // A reminder is scoped to one published tag in one repository. Browsing a
 // skipped release manually never opts the user back into automatic checks.
 extension _ReleaseUpdates on _OverviewState {
+  bool get _developmentUpdates => switch (prefs['releaseChannel']) {
+    'dev' => true,
+    'stable' => false,
+    _ => developmentRelease(appVersion),
+  };
+
   bool get _automaticUpdates =>
       prefs['updatesAuto'] == true && online.enabled(Online.updates);
 
   void _resetReleaseState() {
     _releaseSession.delay?.cancel();
+    _releaseSession.generation++;
     for (final key in const [
       'releaseVersion',
       'releaseInfo',
@@ -35,14 +43,18 @@ extension _ReleaseUpdates on _OverviewState {
     if (repo is! String ||
         !repositoryName(repo) ||
         tag is! String ||
+        (developmentRelease(tag) && !_developmentUpdates) ||
         !newerVersion(tag, appVersion)) {
       return null;
     }
     final saved = prefs['releaseInfo'];
-    final restored = saved is Json ? LedgerRelease.fromJson(saved) : null;
+    final restored = saved is Json
+        ? LedgerRelease.fromJson(saved, development: _developmentUpdates)
+        : null;
     if (restored != null && restored.repo == repo && restored.version == tag) {
       return restored;
     }
+    if (developmentRelease(tag)) return null;
     // 1.1.1 and earlier saved only a tag. Never infer an APK or its digest.
     return LedgerRelease(
       repo: repo,
@@ -147,11 +159,26 @@ extension _ReleaseUpdates on _OverviewState {
     });
   }
 
-  Future<LedgerRelease> _fetchRelease(String repo, bool once) async {
+  Future<LedgerRelease> _fetchRelease(
+    String repo,
+    bool once,
+    bool development,
+    int generation,
+    String requestKey,
+  ) async {
+    bool current() =>
+        mounted &&
+        prefs['releaseRepo'] == repo &&
+        _releaseSession.generation == generation &&
+        _developmentUpdates == development;
     prefs['attempt.updates'] = online.clock().toIso8601String();
     try {
-      final release = await online.latestRelease(repo, once: once);
-      if (mounted && prefs['releaseRepo'] == repo) {
+      final release = await online.latestRelease(
+        repo,
+        once: once,
+        development: development,
+      );
+      if (current()) {
         prefs['success.updates'] = online.clock().toIso8601String();
         prefs['releaseVersion'] = release.version;
         if (newerVersion(release.version, appVersion)) {
@@ -162,8 +189,8 @@ extension _ReleaseUpdates on _OverviewState {
       }
       return release;
     } finally {
-      _releaseSession.requests.remove(repo);
-      if (mounted && prefs['releaseRepo'] == repo) {
+      _releaseSession.requests.remove(requestKey);
+      if (current()) {
         unawaited(persist(settingsOnly: true));
       }
     }
@@ -171,12 +198,17 @@ extension _ReleaseUpdates on _OverviewState {
 
   Future<String> checkVersion({bool auto = false, BuildContext? origin}) async {
     final repo = prefs['releaseRepo'];
-    if (repo is! String || !repositoryName(repo)) return '先设置 Ledger 的发布仓库';
+    if (repo is! String || !repositoryName(repo)) return '请先选择更新来源';
+    final development = _developmentUpdates;
+    final generation = _releaseSession.generation;
+    final requestKey = '$generation:$repo:$development';
     final en = !auto && context.english;
     final once = !auto && !_automaticUpdates;
     bool current() =>
         mounted &&
         prefs['releaseRepo'] == repo &&
+        generation == _releaseSession.generation &&
+        development == _developmentUpdates &&
         (origin == null ||
             origin.mounted && ModalRoute.isCurrentOf(origin) == true);
     if (once &&
@@ -192,12 +224,15 @@ extension _ReleaseUpdates on _OverviewState {
     if (!current() || (auto && !_automaticUpdates)) return '';
     try {
       final request = _releaseSession.requests.putIfAbsent(
-        repo,
-        () => _fetchRelease(repo, once),
+        requestKey,
+        () => _fetchRelease(repo, once, development, generation, requestKey),
       );
       final release = await request;
       if (!current()) return '';
       if (!newerVersion(release.version, appVersion)) {
+        if (!development && developmentRelease(appVersion)) {
+          return en ? 'Waiting for a newer stable release' : '等待下个正式版';
+        }
         return en ? 'Up to date' : '已是最新版本';
       }
       if (!auto &&
@@ -208,6 +243,7 @@ extension _ReleaseUpdates on _OverviewState {
     } on ServiceCancelled {
       return '';
     } catch (_) {
+      if (!current()) return '';
       if (repo == projectRepo) {
         return en ? 'Check failed. Try the mirror below.' : '检查失败，可用下方国内镜像';
       }

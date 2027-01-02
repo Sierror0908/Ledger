@@ -6,20 +6,50 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart' show OffsetLayer;
-import 'package:flutter/services.dart' show FontLoader, rootBundle;
+import 'package:flutter/services.dart'
+    show FontLoader, SystemChannels, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ledger/book.dart' show sampleDay, setBookDay;
+import 'package:ledger/book.dart' show LedgerBook, sampleDay, setBookDay;
 import 'package:ledger/main.dart' show BrandCache, Ledger, Overview, device;
-import 'package:ledger/storage.dart' show Library;
+import 'package:ledger/services.dart' show paymentCaptureEnabled;
+import 'package:ledger/backup_vault.dart' show BackupVault;
+import 'package:ledger/storage.dart' show Library, BackupPoint;
 import 'package:material_ui/material_ui.dart';
+
+import 'review_targets.dart';
+
+// Preserve device-only settings and the identity check used by payments
+// without racing Windows file handles when switching screenshot profiles.
+class _ReviewLibrary extends Library {
+  _ReviewLibrary()
+    : super(
+        Directory('.'),
+        clock: () => sampleDay,
+        vault: BackupVault(
+          (_, _, _) async => throw StateError('no device vault in visual QA'),
+        ),
+      ) {
+    demo = false;
+    personal = LedgerBook.blank();
+    preferences = {'setup.network.seen': true, if (_english) 'language': 'en'};
+  }
+  @override
+  Future<List<BackupPoint>> points() async => [];
+  @override
+  Future<bool> save({bool prefsOnly = false}) async => true;
+}
 
 const _english = bool.fromEnvironment('LEDGER_REVIEW_ENGLISH');
 const _private = bool.fromEnvironment('LEDGER_REVIEW_HIDDEN');
 const _font = String.fromEnvironment('LEDGER_REVIEW_FONT');
 const _redmi = bool.fromEnvironment('LEDGER_REVIEW_REDMI');
 const _reviewAll = bool.fromEnvironment('LEDGER_REVIEW_ALL');
+const _directory = String.fromEnvironment(
+  'LEDGER_REVIEW_DIR',
+  defaultValue: 'build/layout-review',
+);
 const _output =
-    'build/layout-review/${_english ? "en" : "zh"}-${_private ? "hidden" : "visible"}${_redmi ? "-redmi" : ""}';
+    '$_directory/${_english ? "en" : "zh"}-${_private ? "hidden" : "visible"}${_redmi ? "-redmi" : ""}';
 
 // 1280 × 2772 panel at 520 dpi. Run the same routes at both brightnesses.
 const profiles = _redmi
@@ -71,27 +101,31 @@ const pages = [
   '账单提醒',
   '桌面组件',
   '长按直达',
-  '支付通知记账',
+  if (paymentCaptureEnabled) '自动记账',
   '常用商家',
   '语音整理',
+  '图片整理',
   '待设置项',
-  '电脑助手',
+  '连接电脑',
   '联网',
   '应用锁',
   '语言',
   '助手设置',
   '外观',
-  '界面布置',
-  '记账设置',
+  '页面布局',
+  '管理随手记',
+  '手势与反馈',
+  '预算',
   '版本与来源',
   '全部设置',
   '使用引导',
+  '示例账本',
 ];
 
 // Use the same icon families as the app. The reviewer supplies a local CJK
 // font for screenshots. Without one, the tests still check navigation.
 var _loaded = false;
-Future<void> _loadFonts(WidgetTester tester) async {
+Future<void> loadReviewFonts(WidgetTester tester) async {
   if (_loaded || _font.isEmpty) return;
   await tester.runAsync(() async {
     final data = File(_font).readAsBytesSync().buffer.asByteData();
@@ -111,8 +145,9 @@ Future<void> _loadFonts(WidgetTester tester) async {
   });
 }
 
-Future<void> _inspect(WidgetTester tester, String path) async {
+Future<void> inspectReview(WidgetTester tester, String path) async {
   expect(tester.takeException(), isNull, reason: path);
+  await recordTargets(tester, '$_output/$path');
   if (_font.isEmpty) return;
   final layer = tester.binding.renderViews.single.debugLayer! as OffsetLayer;
   await tester.runAsync(() async {
@@ -145,6 +180,13 @@ void main() {
           device,
           (c) async => switch (c.method) {
             'holdDictation' => recording.future,
+            'pickStatement' =>
+              '日期,时间,收支,商户,金额,币种\n'
+                  '2026-12-28,,支出,地铁,3.00,CNY\n'
+                  '2026-12-28,09:18,收入,工资,12345.00,CNY\n'
+                  '2026-12-28,15:17,支出,海外订阅,14.00,USD\n'
+                  '2026-12-28,15:18,支出,图书,108.20,TRY\n'
+                  '2026-12-28,15:19,转账,转账,70.00,CNY',
             'serviceToken' => false,
             'semanticReady' => false,
             'lockDelay' => -1,
@@ -171,8 +213,10 @@ void main() {
         final shadows = debugDisableShadows;
         debugDisableShadows = false;
         addTearDown(() => debugDisableShadows = shadows);
-        await _loadFonts(t);
+        await loadReviewFonts(t);
         Library? fresh;
+        // Payment status, icon controls and the default release repository
+        // depend on a live library, not just a bare in-memory book.
         if (page == '首次启动') {
           final root = (await t.runAsync(
             () => Directory.systemTemp.createTemp('ledger-setup-preview-'),
@@ -180,11 +224,19 @@ void main() {
           addTearDown(() => root.delete(recursive: true));
           fresh = Library(root, clock: () => sampleDay);
           await t.runAsync(fresh.open);
+        } else if (const ['待设置项', '联网', '版本与来源', '数据与备份'].contains(page)) {
+          fresh = _ReviewLibrary();
         }
         await t.pumpWidget(Ledger(key: UniqueKey(), planG: false));
         await t.pumpAndSettle();
         if (_english) {
           final dynamic app = t.state(find.byType(Ledger));
+          // Keep the synthetic preference in sync with the forced locale,
+          // just as the real language picker does.
+          final dynamic owner = t.state(find.byType(Overview));
+          owner.prefs['language'] = 'en';
+          // For a first launch, only override the application locale. An
+          // existing preference correctly identifies a returning user.
           app.chooseLocale('en');
           await t.pumpAndSettle();
         }
@@ -242,13 +294,18 @@ void main() {
             await Scrollable.ensureVisible(t.element(f), alignment: .5);
             await t.pumpAndSettle();
           }
+          expect(f.hitTestable(), findsOneWidget, reason: name);
           await t.tap(f);
           await t.pumpAndSettle();
         }
 
         Future<void> inspect(String section) =>
-            _inspect(t, '$profile/$page-$section');
-        if (_private && fresh == null) {
+            inspectReview(t, '$profile/$page-$section');
+        if (page == '记支出') {
+          final dynamic owner = t.state(find.byType(Overview));
+          owner.prefs['dateOnlyEntries'] = true;
+        }
+        if (_private && page != '首次启动') {
           final dynamic owner = t.state(find.byType(Overview));
           owner.change(() => owner.hidden = true);
           await t.pumpAndSettle();
@@ -260,6 +317,11 @@ void main() {
           expect(key('net-recommend').hitTestable(), findsOneWidget);
           await t.pumpWidget(const SizedBox());
           return;
+        }
+        if (page == '管理随手记') {
+          final dynamic owner = t.state(find.byType(Overview));
+          owner.change(() => owner.book.templates.clear());
+          await t.pumpAndSettle();
         }
         if (page == '账单缺口') {
           await hit('drawer-grip');
@@ -291,7 +353,7 @@ void main() {
           final grip = await t.startGesture(origin);
           await t.pump(const Duration(milliseconds: 420));
           await t.pump();
-          owner.speechProgress.value = '地铁三块，咖啡十二块五';
+          owner.speechProgress.value = '昨天咖啡十二块五';
           for (var i = 0; i < 6; i++) {
             owner.heldVoice.level(i.isEven ? .32 : .7);
             await t.pump();
@@ -353,6 +415,99 @@ void main() {
           await t.pumpAndSettle();
         }
 
+        if (page == '记支出') {
+          await hit('entry-date');
+          expect(key('date-clock'), findsNothing);
+          await inspect('date-only');
+          await hit('date-keypad');
+          await inspect('date-numbers');
+          await hit('date-keypad');
+          await hit('date-precision');
+          await inspect('with-time');
+          await hit('date-confirm');
+        }
+        if (page == '版本与来源') {
+          for (final option in ['channel', 'repository', 'providers']) {
+            await hit('about-$option');
+            await inspect(option);
+            await pop();
+          }
+        }
+        if (page == '数据与备份') {
+          await hit('backup-append');
+          await inspect('import');
+          messenger.setMockMethodCallHandler(
+            SystemChannels.platform,
+            (_) async => null,
+          );
+          addTearDown(
+            () => messenger.setMockMethodCallHandler(
+              SystemChannels.platform,
+              null,
+            ),
+          );
+          await hit('backup-prompt');
+          expect(key('guide-done'), findsOneWidget);
+          await inspect('prompt');
+          await hit('guide-done');
+          expect(key('import-file'), findsOneWidget);
+          await hit('import-file');
+          for (
+            int i = 0;
+            i < 50 && key('statement-tally').evaluate().isEmpty;
+            i++
+          ) {
+            await t.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 25)),
+            );
+            await t.pumpAndSettle();
+          }
+          expect(key('statement-tally'), findsOneWidget);
+          await inspect('statement');
+          await pop();
+          await hit('backup-local');
+          await inspect('backups');
+          await hit('backup-cycle');
+          await inspect('frequency');
+          await pop();
+          await pop();
+        }
+        if (page == '全部设置') {
+          await hit('date-only-entries');
+          await inspect('date-selected');
+          await hit('speech-settings');
+          expect(key('speech-basic'), findsNothing);
+          expect(key('receipt-basic'), findsNothing);
+          await inspect('cleanup');
+          await hit('cleanup-voice');
+          expect(key('speech-basic'), findsOneWidget);
+          await inspect('voice');
+          await hit('cleanup-voice');
+          expect(key('speech-basic'), findsNothing);
+          await hit('receipt-settings');
+          expect(key('receipt-basic'), findsOneWidget);
+          await hit('receipt-settings');
+          expect(key('receipt-basic'), findsNothing);
+          await pop();
+          await hit('settings-find');
+          await t.enterText(key('settings-filter'), 'OCR');
+          await t.pumpAndSettle();
+          expect(key('receipt-settings').hitTestable(), findsOneWidget);
+          await inspect('search');
+          await hit('receipt-settings');
+          expect(key('receipt-basic'), findsOneWidget);
+          await inspect('images');
+          await pop();
+          await t.state<NavigatorState>(find.byType(Navigator).last).maybePop();
+          await t.pumpAndSettle();
+          expect(key('book-settings'), findsOneWidget);
+        }
+        if (page == '管理随手记') {
+          expect(key('quick-add'), findsOneWidget);
+          await hit('quick-add');
+          await inspect('create-template');
+          await pop();
+        }
         if (page == '钱包') {
           await t.tapAt(t.getTopLeft(key('bank-2')) + const Offset(60, 35));
           await t.pumpAndSettle();

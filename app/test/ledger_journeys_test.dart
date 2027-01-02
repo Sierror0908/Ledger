@@ -79,7 +79,7 @@ Future<Library> _restart(WidgetTester t, Library prior) async {
 }
 
 Future<void> _compose(WidgetTester t) async {
-  await hit(t, find.byIcon(Icons.add_rounded).first);
+  await hit(t, by('tab-2'));
   expect(by('merchant'), findsOneWidget);
 }
 
@@ -656,13 +656,17 @@ void main() {
       await t.pumpAndSettle();
       await hit(t, by('appearance'));
       await hit(t, find.text('深色'));
+      await pop(t);
+      await hit(t, by('gesture-settings'));
       await hit(t, find.text('震动反馈'));
+      await pop(t);
       await hit(t, by('layout'));
       await hit(t, find.text('汇总'));
       await hit(t, find.text('左边小卡'));
       await hit(t, by('metric-net'));
       await hit(t, find.text('今日价签'));
       await pop(t);
+      await hit(t, by('appearance'));
       await hit(t, by('control-style'));
       await hit(t, find.text('金穗'));
       lib = await _restart(t, lib);

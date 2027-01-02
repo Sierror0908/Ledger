@@ -364,6 +364,9 @@ extension _Pocket on _OverviewState {
 typedef _Pose = ({double x, double y, double h, double tilt, double depth});
 
 class _StackedAccounts extends StatefulWidget {
+  static const packetExtent = .978;
+  static double passWidth(double width) => width.clamp(0.0, 460.0);
+
   const _StackedAccounts({
     super.key,
     this.owner,
@@ -673,7 +676,7 @@ class _StackedAccountsState extends State<_StackedAccounts>
     }
     final firstEdge = .788 - .031 * math.min(3, _accounts.length - 2);
     if (e.localPosition.dy >= firstEdge * width &&
-        e.localPosition.dy <= .978 * width) {
+        e.localPosition.dy <= _StackedAccounts.packetExtent * width) {
       _packetPointer = e.pointer;
     }
   }
@@ -972,7 +975,7 @@ class _StackedAccountsState extends State<_StackedAccounts>
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (ctx, box) {
-      final w = box.maxWidth.clamp(0.0, 460.0);
+      final w = _StackedAccounts.passWidth(box.maxWidth);
       return Center(
         child: SizedBox(
           width: w,
@@ -1001,7 +1004,7 @@ class _StackedAccountsState extends State<_StackedAccounts>
                 // Keep the controls below the packet stationary while its
                 // headers pass behind the chosen card.
                 if ((folding || outgoing >= 0) && !controller.isCompleted) {
-                  extent = math.max(extent, .978);
+                  extent = math.max(extent, _StackedAccounts.packetExtent);
                 }
                 final height = extent * w;
                 return SizedBox(

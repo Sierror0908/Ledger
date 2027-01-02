@@ -500,23 +500,34 @@ class _ReportMixState extends State<_ReportMix> with TickerProviderStateMixin {
 
           // Retain static text and controls only for this selection, layout
           // and privacy state. Each frame updates geometry and opacity alone.
+          // Leave the diagonal of the label inside the selected arc, even
+          // when accessibility text scaling makes the two lines much taller.
+          final ring = _MixCurve.layout(1, box.maxWidth, diameter, height);
+          final opening = math.max(1.0, ring.radius * 2 - ring.thickness - 3);
           late final centerLabel = SizedBox(
-            width: diameter * .51,
+            key: const Key('report-donut-label'),
+            width: opening * .74,
+            height: opening * .63,
             child: Column(
-              mainAxisSize: MainAxisSize.min,
               children: [
-                page.text(
-                  data.labels[active],
-                  13,
-                  color: page.quiet,
-                  middle: true,
+                Expanded(
+                  flex: 13,
+                  child: page.text(
+                    data.labels[active],
+                    13,
+                    color: page.quiet,
+                    middle: true,
+                  ),
                 ),
-                const SizedBox(height: 3),
-                page.text(
-                  masked ? '••••' : page.percent(data.now[active], r.total),
-                  20,
-                  weight: strong,
-                  middle: true,
+                const SizedBox(height: 1),
+                Expanded(
+                  flex: 20,
+                  child: page.text(
+                    masked ? '••••' : page.percent(data.now[active], r.total),
+                    20,
+                    weight: strong,
+                    middle: true,
+                  ),
                 ),
               ],
             ),

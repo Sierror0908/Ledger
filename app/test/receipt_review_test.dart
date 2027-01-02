@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:ledger/storage.dart';
@@ -6,7 +7,7 @@ import 'package:ledger/services.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ledger/book.dart';
-import 'package:ledger/main.dart' show device;
+import 'package:ledger/main.dart' show Overview, device, ledgerLocales;
 import 'package:material_ui/material_ui.dart' hide Flow;
 
 import 'bills_test.dart' show by, hit, pop;
@@ -20,7 +21,6 @@ void main() {
   late List<String> images;
   late List<String> calls;
   late Completer<List<String>>? held;
-  late Completer<String>? delayed;
   setUp(() {
     setBookDay(sampleDay);
     book = LedgerBook.blank()
@@ -28,7 +28,6 @@ void main() {
     images = [tea, lunch];
     calls = [];
     held = null;
-    delayed = null;
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(device, (call) async {
@@ -37,7 +36,11 @@ void main() {
         return 'receiptImage';
       }
       calls.add(call.method);
-      if (call.method == 'semanticReceipt') return delayed?.future;
+      if (call.method == 'serviceToken') {
+        return call.arguments['operation'] == 'exists'
+            ? true
+            : 'mock-credential';
+      }
       if (['pickReceipts', 'readReceipts'].contains(call.method)) {
         return held?.future ?? images;
       }
@@ -45,6 +48,54 @@ void main() {
     });
     addTearDown(() => messenger.setMockMethodCallHandler(device, null));
   });
+
+  Future<List<Json>> onlineReview(
+    WidgetTester t,
+    FutureOr<String> reply, {
+    Library? library,
+  }) async {
+    final sent = <Json>[];
+    final prefs = library?.preferences ?? <String, dynamic>{};
+    prefs.addAll({
+      Online.chat.key: true,
+      'model.deepseek': 'deepseek-v4-flash',
+    });
+    final online = OnlineServices(prefs);
+    prefs['receiptCleanup'] = online.receiptScope;
+    expect(online.canCleanReceipt, isTrue);
+    expect(online.canCleanSpeech, isFalse);
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(380, 810);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      MaterialApp(
+        locale: ledgerLocales.first,
+        supportedLocales: ledgerLocales,
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        home: Overview(
+          library: library,
+          memoryBook: library?.book ?? book,
+          memoryPrefs: prefs,
+          transport: (_, _, body) async {
+            sent.add(jsonDecode(body!['messages'].last['content']) as Json);
+            return {
+              'choices': [
+                {
+                  'message': {'content': await reply},
+                },
+              ],
+            };
+          },
+          classic: true,
+          restart: () {},
+          mode: ThemeMode.system,
+          changeMode: (_) {},
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    return sent;
+  }
 
   Future<void> start(
     WidgetTester t, {
@@ -61,18 +112,39 @@ void main() {
     expect(calls.where((v) => v == 'pickReceipts'), hasLength(1));
   }
 
+  Future<void> finishShared(WidgetTester t, Library lib) async {
+    for (var i = 0; i < 60 && by('receipt-save').evaluate().isNotEmpty; i++) {
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 15)),
+      );
+      await t.pumpAndSettle();
+    }
+    expect(by('receipt-save'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+    var flushed = false;
+    lib.flush().then((_) => flushed = true);
+    for (int i = 0; i < 80 && !flushed; i++) {
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 15)),
+      );
+      await t.pump(const Duration(milliseconds: 30));
+    }
+    expect(flushed, isTrue);
+  }
+
+  const coffeeImage =
+      '支付成功\n实付 15.90\n商家：春山小店\n商品说明 生椰拿铁\n支付时间 2025-03-05 10:35:13\n支付方式 测试卡';
+  const coffeeReply =
+      '[{"amount":2,"merchant":"春山小店","flow":"支出","date":5,"method":6,"category":"咖啡"}]';
   testWidgets(
-    'a local category is reviewable and cannot change payment fields',
+    'an online category is reviewable and cannot change payment fields',
     (t) async {
-      images = [
-        '支付成功\n实付 15.90\n商家：春山小店\n商品说明 生椰拿铁\n支付时间 2025-03-05 10:35:13\n支付方式 测试卡',
-      ];
-      delayed = Completer<String>()..complete('咖啡茶饮');
-      await mount(t, book, {'receiptCleanup': 'local-v1'});
+      images = [coffeeImage];
+      final sent = await onlineReview(t, coffeeReply);
       for (final id in ['tab-2', 'entry-screenshot', 'receipt-pick']) {
         await hit(t, by(id));
       }
-      expect(calls.where((s) => s == 'semanticReceipt'), hasLength(1));
+      expect(sent.single, {'账单': ImageStructured.prepare(coffeeImage)});
       expect(book.records, isEmpty);
       await hit(t, by('receipt-check-0'));
       await hit(t, by('receipt-save'));
@@ -86,35 +158,55 @@ void main() {
     },
   );
 
+  testWidgets('one image can return two drafts for explicit review', (t) async {
+    images = ['2025-03-05 10:35 春山小店 -15.90\n2025-03-05 12:03 西街餐厅 -26.50'];
+    final sent = await onlineReview(
+      t,
+      '[{"amount":1,"merchant":"春山小店","flow":"支出","date":1,"method":0,"category":"咖啡"},'
+      '{"amount":2,"merchant":"西街餐厅","flow":"支出","date":2,"method":0,"category":"餐饮"}]',
+    );
+    for (final id in ['tab-2', 'entry-screenshot', 'receipt-pick']) {
+      await hit(t, by(id));
+    }
+    expect(sent.single, {'账单': ImageStructured.prepare(images.single)});
+    expect(by('receipt-check-1'), findsOneWidget);
+    await hit(t, by('receipt-select-ready'));
+    expect(book.records, isEmpty);
+    await hit(t, by('receipt-save'));
+    expect(book.records.values.map((e) => (e.raw, e.time, e.categoryId)), [
+      (1590, '10:35', 'coffee'),
+      (2650, '12:03', 'food'),
+    ]);
+  });
+
   testWidgets('late cleanup cannot alter a checked receipt', (t) async {
-    delayed = Completer<String>();
-    images = [
-      '支付成功\n实付 15.90\n商家：春山小店\n商品说明 生椰拿铁\n支付时间 2025-03-05 10:35:13\n支付方式 测试卡',
-    ];
-    await mount(t, book, {'receiptCleanup': 'local-v1'});
+    final delayed = Completer<String>();
+    images = [coffeeImage];
+    final sent = await onlineReview(t, delayed.future);
     await hit(t, by('tab-2'));
     await hit(t, by('entry-screenshot'));
     await t.tap(by('receipt-pick'));
     await t.pump(const Duration(milliseconds: 250));
     await t.pump(const Duration(milliseconds: 260));
-    expect(calls, contains('semanticReceipt'));
+    expect(sent.single, {'账单': ImageStructured.prepare(coffeeImage)});
     expect(find.text('春山小店'), findsOneWidget);
     await t.tap(by('receipt-check-0'));
     await t.pump(const Duration(milliseconds: 110));
-    delayed!.complete('咖啡茶饮');
+    delayed.complete(coffeeReply);
     await t.pumpAndSettle();
     expect(find.text('春山小店'), findsOneWidget);
     await hit(t, by('receipt-save'));
     final result = book.records.values.single;
     expect((result.raw, result.title, result.time), (1590, '春山小店', '10:35'));
     expect(result.account, 'bank');
+    expect(result.categoryId, isNot('coffee'));
     expect(t.takeException(), isNull);
   });
 
   testWidgets(
     'external images cannot trigger an online request by themselves',
     (t) async {
-      images = ['支付成功\n实付 18.60\n商家：饮品店\n商品说明 生椰拿铁'];
+      images = ['$coffeeImage\n订单号：123456789012345'];
       final dir = (await t.runAsync(
         () => Directory.systemTemp.createTemp('ledger-shared-'),
       ))!;
@@ -123,17 +215,14 @@ void main() {
       addTearDown(() async {
         await dir.delete(recursive: true);
       });
-      lib.preferences.addAll({
-        Online.chat.key: true,
-        'model.deepseek': 'deepseek-v4-flash',
-      });
-      lib.preferences['receiptCleanup'] = OnlineServices(lib.preferences)
-          .receiptDestination
-          .consent;
-      await mount(t, lib.book, lib.preferences, library: lib);
+      final sent = await onlineReview(t, coffeeReply, library: lib);
       expect(calls, contains('readReceipts'));
       expect(by('receipt-share-clean'), findsOneWidget);
-      expect(calls, isNot(contains('semanticReceipt')));
+      expect(sent, isEmpty);
+      await hit(t, by('receipt-share-clean'));
+      expect(sent.single, {'账单': ImageStructured.prepare(images.single)});
+      expect(sent.single['账单'], isNot(contains('123456789012345')));
+      expect(by('receipt-share-clean'), findsNothing);
       expect(lib.book.records, isEmpty);
       await hit(t, by('receipt-close'));
     },
@@ -151,7 +240,7 @@ void main() {
     await hit(t, by('receipt-pick'));
     await hit(t, by('receipt-check-0'));
     await hit(t, by('receipt-mode-edit'));
-    expect(by('receipt-local'), findsOneWidget);
+    expect(by('receipt-online'), findsOneWidget);
     await pop(t);
     expect(by('receipt-save'), findsOneWidget);
     expect(book.records, isEmpty);
@@ -204,6 +293,102 @@ void main() {
       expect(book.records, hasLength(1));
     },
   );
+
+  testWidgets('支付已记入，再手填金额或选取同张截图时可保留原单', (t) async {
+    final now = DateTime.now();
+    final row = PaymentReceipt(
+      'a' * 32,
+      'wx',
+      sampleDay.add(Duration(hours: now.hour, minutes: now.minute)),
+      '茶餐厅',
+      1590,
+      true,
+      'grant',
+      screen: true,
+    ).forAccount('bank');
+    final original = row.post(book);
+    await mount(t, book, {});
+    await hit(t, by('tab-2'));
+    for (final digit in '15.9'.split('')) {
+      await hit(t, by('key-$digit'));
+    }
+    await hit(t, by('key-完成'));
+    expect(book.records.length, 1);
+    expect(find.text('这笔记过吗？'), findsOneWidget);
+    await hit(t, find.text('同一笔'));
+    images = [tea.replaceFirst('2025-03-05 10:35', '2026-12-29 ${row.clock}')];
+    await start(t);
+    expect(find.textContaining('疑似重复'), findsOneWidget);
+    await hit(t, by('receipt-check-0'));
+    await hit(t, by('receipt-save'));
+    await hit(t, find.text('同一笔'));
+    expect(book.records.values.single, original);
+    expect(book.balance('bank'), 48410);
+  });
+
+  testWidgets('从 Android 分享支付截图后收到同笔通知，核对前不会再扣款', (t) async {
+    final dir = (await t.runAsync(
+      () => Directory.systemTemp.createTemp('ledger-shared-duplicate-'),
+    ))!;
+    addTearDown(() => dir.delete(recursive: true));
+    final lib = Library(dir, clock: () => sampleDay);
+    await t.runAsync(() => lib.open(target: false));
+    lib.personal = book;
+    book.options.addAll({
+      'payment.wx': true,
+      'payment.wx.account': 'bank',
+      'payment.auto': true,
+      'payment.grant': 'grant',
+    });
+    images = [tea.replaceFirst('2025-03-05', '2026-12-29')];
+    await mount(t, book, lib.preferences, library: lib);
+    expect(calls, contains('readReceipts'));
+    await hit(t, by('receipt-check-0'));
+    await hit(t, by('receipt-save'));
+    await finishShared(t, lib);
+    final again = Library(dir, clock: () => sampleDay);
+    await t.runAsync(() => again.open(target: false));
+    book = again.book;
+    final row = PaymentReceipt(
+      'a' * 32,
+      'wx',
+      sampleDay.add(const Duration(hours: 10, minutes: 35)),
+      '茶餐厅',
+      1590,
+      true,
+      'grant',
+    );
+    expect(row.match(book)?.entry, book.records.values.single);
+    expect(row.canPost(book), isFalse);
+    expect(row.processed(book), isFalse);
+    expect(book.balance('bank'), 48410);
+  });
+
+  testWidgets('截图遇到对应待扣期次先核对，取消不新增、不推进期次', (t) async {
+    final plan = book.add(
+      const Entry(
+        0,
+        '06:00',
+        '茶餐厅',
+        1590,
+        Kind.food,
+        flow: Flow.planned,
+        repeat: Repeat.monthly,
+        account: 'bank',
+      ),
+    );
+    images = [tea.replaceFirst('2025-03-05', '2026-12-29')];
+    await start(t);
+    expect(find.textContaining('疑似重复'), findsOneWidget);
+    await hit(t, by('receipt-check-0'));
+    await hit(t, by('receipt-save'));
+    expect(find.text('另记一笔支出？'), findsOneWidget);
+    await pop(t);
+    expect(book.records, isEmpty);
+    expect(book.nextDue(plan)?.day, 0);
+    expect(book.balance('bank'), 50000);
+    await hit(t, by('receipt-close'));
+  });
 
   testWidgets(
     'partial failure keeps source indices, corrections are staged and do not overwrite drafts',
@@ -262,23 +447,7 @@ void main() {
       (false, 5500),
       (true, 9900),
     ]);
-    for (var i = 0; i < 60 && by('receipt-save').evaluate().isNotEmpty; i++) {
-      await t.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 15)),
-      );
-      await t.pumpAndSettle();
-    }
-    expect(by('receipt-save'), findsNothing);
-    await t.pumpWidget(const SizedBox());
-    var flushed = false;
-    lib.flush().then((_) => flushed = true);
-    for (int i = 0; i < 80 && !flushed; i++) {
-      await t.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 15)),
-      );
-      await t.pump(const Duration(milliseconds: 30));
-    }
-    expect(flushed, isTrue);
+    await finishShared(t, lib);
     final again = Library(dir);
     await t.runAsync(() => again.open(target: false));
     expect(again.book.records.values.map((e) => (e.income, e.raw)), [

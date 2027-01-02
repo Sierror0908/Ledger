@@ -160,6 +160,85 @@ extension _Catalog on _OverviewState {
     );
   }
 
+  Widget _deleteCategoryButton(BuildContext editor, Category target) => Padding(
+    padding: const EdgeInsets.only(top: 10),
+    child: _Button(
+      '删除分类',
+      () async {
+        if (ModalRoute.of(editor)?.isCurrent != true) return;
+        final ledger = book;
+        var block = ledger.categoryRemovalBlock(target);
+        if (block == null) {
+          final en = editor.english;
+          final confirmed = await confirmAction(
+            en ? 'Delete category?' : '删除分类？',
+            en
+                ? 'Permanently delete “${target.name}”? This cannot be undone.'
+                : '将永久删除「${target.name}」，此操作无法撤销。',
+            action: en ? 'Delete' : '删除',
+            danger: true,
+          );
+          if (!confirmed ||
+              !mounted ||
+              !editor.mounted ||
+              !identical(ledger, book) ||
+              ModalRoute.of(editor)?.isCurrent != true) {
+            return;
+          }
+          change(() {
+            block = ledger.removeUnusedCategory(target);
+          });
+          if (block == null) {
+            // Close without saving the now obsolete form.
+            Navigator.pop(editor);
+            return;
+          }
+        }
+        await _explainCategoryBlock(block!);
+      },
+      key: const Key('delete-category'),
+      icon: Icons.delete_outline_rounded,
+      fill: true,
+      danger: true,
+    ),
+  );
+
+  Future<void> _explainCategoryBlock(CategoryRemovalBlock block) {
+    final message = switch (block) {
+      CategoryRemovalBlock.unavailable => '分类已变更，请重新打开分类管理。',
+      CategoryRemovalBlock.lastVisible => '收入和支出各需保留一个可用的一级分类。',
+      CategoryRemovalBlock.preset => '预设分类只能隐藏。',
+      CategoryRemovalBlock.children => '这个分类还有下级分类。',
+      CategoryRemovalBlock.budget => '这个分类已设置预算。',
+      CategoryRemovalBlock.merchant => '这个分类已关联商家。',
+      CategoryRemovalBlock.draft => '记账草稿正在使用这个分类。',
+      CategoryRemovalBlock.template => '随手记正在使用这个分类。',
+      CategoryRemovalBlock.plan => '周期账单正在使用这个分类。',
+      CategoryRemovalBlock.history => '删除这个分类会影响已有账单。',
+    };
+    final canHide =
+        block != CategoryRemovalBlock.lastVisible &&
+        block != CategoryRemovalBlock.unavailable;
+    return panel<void>(
+      context.uiLabel('无法删除分类'),
+      (ctx) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(ctx.uiLabel(message), style: type(16, color: ctx.text)),
+          if (canHide) ...[
+            const SizedBox(height: 8),
+            Text(
+              ctx.uiLabel('如需隐藏，请关闭「录入时显示」并保存。已有账单不会改变。'),
+              style: type(15, color: ctx.secondary),
+            ),
+          ],
+          const SizedBox(height: 18),
+          _Button('知道了', () => Navigator.pop(ctx), fill: true),
+        ],
+      ),
+    );
+  }
+
   Future<void> changeCategory(
     Category? old, {
     bool income = false,
@@ -182,13 +261,18 @@ extension _Catalog on _OverviewState {
     bool show = old?.hidden != true;
     String? error;
     final result = await panel<bool>(
-      old == null ? '新分类' : '编辑分类',
+      context.uiLabel(old == null ? '新分类' : '编辑分类'),
       (ctx) => StatefulBuilder(
         builder: (ctx, refresh) {
           final tone = color == -1 ? kind.tone : _hues[color % _hues.length];
           return Column(
             children: [
-              _Input('分类名称', (v) => name = v, initial: name, max: 20),
+              _Input(
+                ctx.uiLabel('分类名称'),
+                (v) => name = v,
+                initial: name,
+                max: 20,
+              ),
               const SizedBox(height: 15),
               Row(
                 children: [
@@ -245,9 +329,13 @@ extension _Catalog on _OverviewState {
                   ],
                 ),
               const SizedBox(height: 10),
-              _Option('录入时显示', () => refresh(() => show = !show), flag: show),
+              _Option(
+                ctx.uiLabel('录入时显示'),
+                () => refresh(() => show = !show),
+                flag: show,
+              ),
               if (error != null)
-                Text(error!, style: type(13, color: ctx.accent)),
+                Text(ctx.uiLabel(error!), style: type(13, color: ctx.accent)),
               _Button(
                 '保存',
                 () {
@@ -280,7 +368,9 @@ extension _Catalog on _OverviewState {
                 },
                 primary: true,
                 fill: true,
+                key: const Key('save-category'),
               ),
+              if (old != null) _deleteCategoryButton(ctx, old),
             ],
           );
         },
@@ -303,7 +393,7 @@ extension _Catalog on _OverviewState {
     if (classic) return classicManageCategories();
     bool income = false;
     await panel(
-      '分类管理',
+      context.uiLabel('分类管理'),
       (ctx) => StatefulBuilder(
         builder: (ctx, refresh) {
           Future<void> edit(Category? c, {String parent = ''}) async {
@@ -317,7 +407,8 @@ extension _Catalog on _OverviewState {
           Widget row(Category c) => _Option(
             c.name,
             () => edit(c),
-            value: c.hidden ? '已隐藏' : '',
+            value: c.hidden ? ctx.uiLabel('已隐藏') : '',
+            key: ValueKey('category-${c.id}'),
             leading: _Badge(c, size: 33),
           );
           return Column(
@@ -539,7 +630,7 @@ extension _Catalog on _OverviewState {
           entry.copy(
             id: '',
             day: target,
-            time: clockTime(),
+            time: manualTime,
             fen: value,
             nativeAmount: entry.raw,
           ),
