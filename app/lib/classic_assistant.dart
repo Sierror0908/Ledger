@@ -1368,8 +1368,7 @@ class _CredentialSheetState extends State<_CredentialSheet>
         throw const ServiceFailure('移除失败');
       }
       if (!mounted) return;
-      if (canonical(online.speechDestination.root) == endpoint &&
-          !owner.localSemantics) {
+      if (canonical(online.speechDestination.root) == endpoint) {
         owner.setPreference('speechCleanup', '');
       }
       if (canonical(online.root) == endpoint) {

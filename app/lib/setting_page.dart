@@ -11,6 +11,7 @@ enum SettingPage {
   book('分类', '分类管理 二级分类 子类 类别 Categories'),
   merchants('常用商家', '商户 快捷 排序 添加 删除 商家排序 Merchants'),
   templates('随手记', '模板 快捷模板 常用项目 快捷记账 Quick add', command: '管理随手记'),
+  dateOnly('只记日期', '记账时间 仅日期 不记时间 时分 Date only Time of entry'),
   recurring(
     '周期账单',
     '按月 计划 代扣账单 待扣 代扣 订阅 到期自动记一笔 到期自动记账 开始记账 起始日期 Recurring bills',
@@ -22,12 +23,15 @@ enum SettingPage {
   budget('预算', '预算与账期 概览显示 每月预算 每周预算 分类预算 账期 每周起始日 月报起始日 发薪日'),
   payments(
     '自动记账',
-    '微信支付 转账 支付宝 通知记账 支付通知记账 无障碍 支付成功页 自动入账 待确认 Payment alerts Payment capture',
+    '微信支付 转账 支付宝 云闪付 购物应用 京东 美团 美团外卖 拼多多 淘宝 淘宝闪购 饿了么 通知记账 支付通知记账 无障碍 支付成功页 自动入账 待确认 截图补记 账单补记 最近识别 Payment alerts Payment capture Bill details Add screenshot UnionPay Shopping apps JD Meituan Pinduoduo Taobao Ele.me',
   ),
-  cleanup('语音与图片', '语音和图片 图片与语音 图片和语音 快速整理 在线整理 端侧模型 本地模型 Qwen3'),
+  cleanup('语音与图片', '语音和图片 图片与语音 图片和语音 快速整理 在线整理'),
   speech('语音整理', '语音识别包 语音包 魔搭 录音 听写 语音记账 转写后整理 本机转写 Speech pack Voice'),
   receipt('图片整理', '图片识别设置 截图整理 照片整理 票据整理 OCR Receipt cleanup Images'),
-  reminders('账单提醒', '通知 权限 系统通知 后台运行 默认提前时间 发送测试通知 到期提醒 Notifications'),
+  reminders(
+    '账单提醒',
+    '通知 权限 系统通知 后台运行 默认提前时间 发送测试通知 到期提醒 免打扰 逐笔提醒 同日合并 自动入账通知 Notifications Quiet hours',
+  ),
   rates(
     '汇率',
     '币种与汇率 汇率 币种 外币 折合 本位币 手动报价 报价来源 数字资产 CoinGecko 密钥 ExchangeRate-API 立即更新报价 手动更新 汇率来源 Rate sources Refresh now Crypto',
@@ -104,6 +108,7 @@ const settingSections = <(String, List<SettingPage>)>[
       if (paymentCaptureEnabled) SettingPage.payments,
       SettingPage.cleanup,
       SettingPage.templates,
+      SettingPage.dateOnly,
     ],
   ),
   (
@@ -141,11 +146,14 @@ List<(String, List<SettingPage>)> filteredSettings(
       s.toLowerCase().replaceAll(RegExp(r'[\s·\-]'), '');
   final query = compact(input);
   if (query.isNotEmpty) {
-    final former = previousSettingNames[query];
-    if (former != null && former.enabled) {
-      return [
-        ('', [former]),
-      ];
+    for (final entry in previousSettingNames.entries) {
+      if (!entry.value.enabled) continue;
+      if (compact(entry.key) == query ||
+          compact(translate(entry.key)) == query) {
+        return [
+          ('', [entry.value]),
+        ];
+      }
     }
     for (final page in SettingPage.available) {
       if (page == SettingPage.setup && !allowSetup) continue;

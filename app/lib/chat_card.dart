@@ -36,7 +36,7 @@ class _ChatChange {
       !original.isRefund &&
       _edits.eligible(original);
   String details(Entry e) => [
-    '${stamp(dateAt(e.day))}  ${e.time} · ${book.nameOf(e.account)}',
+    '${e.dated(stamp(dateAt(e.day)), separator: '  ')} · ${book.nameOf(e.account)}',
     book.labelOf(e),
   ].join(' · ');
   String label(Entry row) =>

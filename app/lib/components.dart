@@ -5,6 +5,29 @@ const _segmentHighlight = Color(0xffeeeef2);
 const _segmentInk = Color(0xff19191d);
 const _segmentTrack = Color(0xff2b2b30);
 
+/// Shared timing and curves for switches, disclosures, choices and tap feedback.
+/// Gesture-driven cards, tickets and charts keep their own physics.
+abstract final class _ControlMotion {
+  static const press = Duration(milliseconds: 95);
+  static const choice = Duration(milliseconds: 150);
+  static const toggle = Duration(milliseconds: 195);
+  static const fold = Duration(milliseconds: 205);
+  static const segment = Duration(milliseconds: 235);
+  static const curve = Curves.easeOutCubic;
+  static const foldCurve = Curves.easeInOut;
+
+  static bool reduced(BuildContext context, [bool reduce = false]) =>
+      reduce ||
+      _ControlStyle.of(context)?.reduce == true ||
+      MediaQuery.disableAnimationsOf(context);
+
+  static Duration of(
+    BuildContext context,
+    Duration duration, {
+    bool reduce = false,
+  }) => reduced(context, reduce) ? Duration.zero : duration;
+}
+
 /// Expand the hit area inside a gesture detector without enlarging its ink.
 class _TapArea extends StatelessWidget {
   const _TapArea(this.child);
@@ -41,13 +64,9 @@ class _Segments extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final n = names.length;
-    final style = _ControlStyle.of(context);
-    final still =
-        reduce ||
-        style?.reduce == true ||
-        MediaQuery.disableAnimationsOf(context);
-    final lens = style?.glass ?? false;
-    final duration = Duration(milliseconds: still ? 0 : 235);
+    final still = _ControlMotion.reduced(context, reduce);
+    final lens = _ControlStyle.of(context)?.glass ?? false;
+    final duration = still ? Duration.zero : _ControlMotion.segment;
     final high = MediaQuery.highContrastOf(context);
     final contrast = (glass || context.dark) && !flat;
     final curvature = height * (glass ? .5 : .43);
@@ -71,7 +90,7 @@ class _Segments extends StatelessWidget {
             child: TweenAnimationBuilder<double>(
               duration: duration,
               tween: Tween(end: index.toDouble()),
-              curve: Curves.easeOutCubic,
+              curve: _ControlMotion.curve,
               builder: (ctx, position, _) {
                 final selected = contrast ? _segmentInk : context.text;
                 Color ink(int i) {
@@ -249,6 +268,7 @@ class _ButtonState extends State<_Button> {
             : w.danger
             ? accent
             : context.text);
+    final quiet = _ControlMotion.reduced(context);
     return Semantics(
       button: true,
       enabled: w.tap != null,
@@ -259,8 +279,9 @@ class _ButtonState extends State<_Button> {
         onTapUp: (_) => setState(() => pressed = false),
         onTapCancel: () => setState(() => pressed = false),
         child: AnimatedScale(
-          scale: pressed && w.tap != null ? .97 : 1.0,
-          duration: const Duration(milliseconds: 95),
+          scale: !quiet && pressed && w.tap != null ? .97 : 1.0,
+          duration: _ControlMotion.of(context, _ControlMotion.press),
+          curve: _ControlMotion.curve,
           child: Opacity(
             opacity: w.tap == null ? .4 : 1,
             child: Container(
@@ -316,8 +337,8 @@ class _Fold extends StatelessWidget {
   final Widget child;
   @override
   Widget build(BuildContext context) => TweenAnimationBuilder<double>(
-    duration: Duration(milliseconds: reduce ? 0 : 350),
-    curve: Curves.easeInOutCubicEmphasized,
+    duration: _ControlMotion.of(context, _ControlMotion.fold, reduce: reduce),
+    curve: _ControlMotion.foldCurve,
     tween: Tween(end: open ? 1 : 0),
     onEnd: onEnd,
     child: child,
@@ -329,7 +350,13 @@ class _Fold extends StatelessWidget {
           heightFactor: t,
           child: IgnorePointer(
             ignoring: !open,
-            child: Opacity(opacity: unit(t * 1.35), child: c),
+            child: ExcludeFocus(
+              excluding: !open,
+              child: ExcludeSemantics(
+                excluding: !open,
+                child: Opacity(opacity: unit(t * 1.35), child: c),
+              ),
+            ),
           ),
         ),
       );
@@ -485,35 +512,38 @@ class _Option extends StatelessWidget {
 }
 
 class _Toggle extends StatelessWidget {
-  const _Toggle(this.on);
-  final bool on;
+  const _Toggle(this.on, {this.busy = false});
+  final bool on, busy;
   @override
   Widget build(BuildContext context) {
-    final t = Duration(
-      milliseconds: MediaQuery.disableAnimationsOf(context) ? 0 : 195,
-    );
+    final t = _ControlMotion.of(context, _ControlMotion.toggle);
+    final classic = context.classic;
+    final activeColor = classic ? context.link : context.positive;
+    final thumb = classic ? 25.0 : 22.0;
     return AnimatedContainer(
       duration: t,
-      width: context.classic ? 51 : 44,
-      height: context.classic ? 30 : 27,
+      curve: _ControlMotion.curve,
+      width: classic ? 51 : 44,
+      height: classic ? 30 : 27,
       padding: const EdgeInsets.all(2.4),
       decoration: BoxDecoration(
         color: on
-            ? (context.classic ? context.link : context.positive)
-            : context.secondary.withValues(alpha: context.classic ? .43 : .28),
+            ? activeColor
+            : context.secondary.withValues(alpha: classic ? .43 : .28),
         borderRadius: BorderRadius.circular(15),
       ),
       child: AnimatedAlign(
         duration: t,
-        curve: Curves.easeOutCubic,
+        curve: _ControlMotion.curve,
         alignment: on ? Alignment.centerRight : Alignment.centerLeft,
         child: Container(
-          width: context.classic ? 25 : 22,
-          height: context.classic ? 25 : 22,
-          decoration: BoxDecoration(
+          width: thumb,
+          height: thumb,
+          alignment: Alignment.center,
+          decoration: const BoxDecoration(
             shape: BoxShape.circle,
             color: Colors.white,
-            boxShadow: const [
+            boxShadow: [
               BoxShadow(
                 color: Colors.black12,
                 blurRadius: 4,
@@ -521,6 +551,16 @@ class _Toggle extends StatelessWidget {
               ),
             ],
           ),
+          child: busy
+              ? SizedBox.square(
+                  dimension: classic ? 13 : 12,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.8,
+                    color: on ? activeColor : context.secondary,
+                    semanticsLabel: context.english ? 'Saving' : '保存中',
+                  ),
+                )
+              : null,
         ),
       ),
     );

@@ -3,6 +3,9 @@ package dev.sierror.ledger
 import java.time.Instant
 import java.time.LocalDate
 import java.util.BitSet
+import java.util.Base64
+import java.io.ByteArrayOutputStream
+import java.util.zip.DeflaterOutputStream
 import java.util.TimeZone
 
 /**
@@ -12,17 +15,54 @@ import java.util.TimeZone
  */
 fun main() {
     checkPaymentParser()
+    checkPaymentWindow()
+    checkPaymentChannels()
+    checkPaymentResultScenarios()
     val utc = TimeZone.getTimeZone("UTC")
     fun millis(text: String) = Instant.parse(text).toEpochMilli()
     fun ordinal(text: String) = LocalDate.parse(text).toEpochDay().toInt()
     val today = ordinal("2026-12-29")
     fun schedule(
-        vararg dates: Int, at: Int = 540, zone: TimeZone = utc, anchor: Int = today - 2
+        vararg dates: Int, at: Int = 540, zone: TimeZone = utc, anchor: Int = today - 2,
+        quiet: QuietHours = QuietHours()
     ): BillSchedule {
         val bits = BitSet()
         for (day in dates) bits.set(day - anchor)
-        return BillSchedule(at, anchor, bits.toByteArray(), zone)
+        return BillSchedule(at, anchor, bits.toByteArray(), zone, quiet)
     }
+    val nightly = QuietHours(22 * 60, 7 * 60)
+    val daytime = QuietHours(12 * 60, 13 * 60)
+    val allDay = QuietHours(450, 450)
+    for (minute in 0..1439) {
+        check(!QuietHours().contains(minute))
+        check(nightly.contains(minute) == (minute < 420 || minute >= 1320))
+        check(daytime.contains(minute) == (minute in 720..779))
+        check(allDay.contains(minute))
+    }
+    val midnight = millis("2026-12-29T00:00:00Z")
+    check(nightly.skip(midnight, utc))
+    check(!nightly.skip(midnight, TimeZone.getTimeZone("Asia/Shanghai")))
+    check(!nightly.skip(midnight, utc, test = true))
+    check(!allDay.skip(midnight, utc, test = true))
+
+    fun target(id: String, lead: Int, vararg dates: Int): String {
+        val bits = BitSet()
+        for (date in dates) bits.set(date - today)
+        val bytes = ByteArrayOutputStream()
+        DeflaterOutputStream(bytes).use { it.write(bits.toByteArray()) }
+        return "$id|$lead|${Base64.getEncoder().encodeToString(bytes.toByteArray())}"
+    }
+    val targets = setOf(target("A", 1, today, today + 10), target("B", 7, today, today + 365))
+    fun routes(date: Int, data: Set<String> = targets) = billRoutes(date, today, data) {
+        Base64.getDecoder().decode(it)
+    }
+    check(routes(today, emptySet()).isEmpty()) // Upgrade stays grouped.
+    check(routes(today) == listOf("bill:${today + 1}:A", "bill:${today + 7}:B"))
+    check(routes(today + 1).isEmpty())
+    check(routes(today + 10) == listOf("bill:${today + 11}:A"))
+    check(routes(today + 365) == listOf("bill:${today + 372}:B"))
+    check(routes(today, setOf("invalid")).isEmpty())
+
     val gone = schedule()
     val ordinary = schedule(today, today + 1, today + 2)
     val before = millis("2026-12-29T08:59:59Z")
@@ -35,6 +75,19 @@ fun main() {
     check(ordinary.trigger(today) == due)
     check(ordinary.describe(today).contains("09:00"))
     check(ordinary.advance(before, ordinary, armed, unexpected) == armed)
+
+    // A delayed wake inside quiet hours is consumed, never retried on resume.
+    val delayedWake = schedule(today, today + 1, quiet = QuietHours(550, 600))
+    val muted = delayedWake.advance(after, ordinary, armed, unexpected)
+    check(muted.missed == NO_BILL_DAY && muted.sent == setOf(today))
+    check(ordinary.advance(after + 3600000, ordinary, muted, unexpected) == muted)
+
+    for (quiet in listOf(allDay, QuietHours(540, 610), QuietHours(1300, 600))) {
+        val disabled = schedule(today, today + 1, quiet = quiet)
+        val stopped = disabled.advance(before, ordinary, armed, unexpected)
+        check(stopped == BillHistory())
+        check(ordinary.advance(after, disabled, stopped, unexpected).next == today + 1)
+    }
 
     // A new same-day bill added after the chosen time is not a missed alarm.
     check(ordinary.advance(after, gone, BillHistory(), unexpected).next == today + 1)

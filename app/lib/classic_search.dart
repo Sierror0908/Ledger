@@ -226,7 +226,7 @@ class _SearchHits {
     final meta = e.planned
         ? '${e.cycleLabel}  ·  下次 ${shortDate(dateAt(e.day))}'
         : [
-            '$when ${e.time}',
+            e.dated(when),
             if (e.isRefund) "退款",
             book.labelOf(e),
             if (e.occurrence.isNotEmpty)

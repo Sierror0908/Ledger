@@ -31,6 +31,26 @@ Json _row(String id, {String order = '', bool screen = false}) => {
 
 void main() {
   setUp(() => setBookDay(sampleDay));
+  test('仅日期手记与支付回执前后到达都先核对，不按午夜或不同账户忽略', () {
+    final receipt = PaymentReceipt.read(_row('a'))!;
+    const expense = Entry(
+      0,
+      '',
+      '餐饮',
+      1200,
+      Kind.food,
+      subtype: '餐饮',
+      account: 'b',
+    );
+    final manualFirst = _personal()..add(expense);
+    expect(receipt.canPost(manualFirst), isFalse);
+    expect(receipt.match(manualFirst)?.reason, '同日 · 同额');
+    final receiptFirst = _personal();
+    expect(receipt.canPost(receiptFirst), isTrue);
+    receipt.post(receiptFirst);
+    expect(ReceiptMatch.find(receiptFirst, expense)?.reason, '同日 · 同额');
+    expect(ReceiptMatch.find(receiptFirst, expense.copy(day: -1)), isNull);
+  });
   test('本人转出仅待核对，改金额、换账户均不能隐式归类，订单重放也不再扣款', () {
     final b = _personal()..options['payment.screen'] = true;
     final raw = {..._row('c', screen: true, order: 'd'), 'outgoing': true};

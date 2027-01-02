@@ -5,7 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' hide Flow;
 
 import 'overview_test.dart' show boot;
+import 'classic_ui_test.dart' show openAction;
 import 'posting_test.dart' show tap, press;
+import 'studio_sample.dart' show dateCell;
 
 Future<void> start(WidgetTester t, {bool small = false}) async {
   await boot(
@@ -29,6 +31,75 @@ Future<void> reveal(WidgetTester t, String key) async {
 }
 
 void main() {
+  for (final income in [false, true]) {
+    testWidgets(
+      'home + posts ${income ? "income" : "expenses"} today while reading yesterday',
+      (t) async {
+        await boot(t, classic: true, size: const Size(360, 745));
+        final dynamic host = t.state(find.byType(Overview));
+        final book = host.book as LedgerBook;
+        await t.drag(find.byKey(const Key('deck')), const Offset(160, 0));
+        await t.pumpAndSettle();
+        expect(host.day, -1);
+        await tap(t, 2);
+        if (income) await tap(t, '收入');
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('entry-date')),
+            matching: find.textContaining('今天'),
+          ),
+          findsOneWidget,
+        );
+        await press(t, '19');
+        await tap(t, const Key('key-完成'));
+        final saved = book.records.values.last;
+        expect((saved.day, saved.income, saved.raw), (0, income, 1900));
+        expect(host.day, -1);
+      },
+    );
+  }
+
+  testWidgets('home search starts today and allows an explicit backdate', (
+    t,
+  ) async {
+    await boot(t, classic: true);
+    final dynamic host = t.state(find.byType(Overview));
+    final book = host.book as LedgerBook;
+    await t.drag(find.byKey(const Key('deck')), const Offset(160, 0));
+    await t.pumpAndSettle();
+    expect(host.day, -1);
+    await openAction(t, '记收入');
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('entry-date')),
+        matching: find.textContaining('今天'),
+      ),
+      findsOneWidget,
+    );
+    await tap(t, const Key('entry-date'));
+    await tap(t, const Key('input--2'));
+    await tap(t, const Key('date-confirm'));
+    await press(t, '15');
+    await tap(t, const Key('key-完成'));
+    final saved = book.records.values.last;
+    expect((saved.day, saved.income, saved.raw), (-2, true, 1500));
+  });
+
+  testWidgets('calendar + still honors an explicitly selected date', (t) async {
+    await boot(t, classic: true);
+    final dynamic host = t.state(find.byType(Overview));
+    final book = host.book as LedgerBook;
+    await tap(t, 1);
+    await t.tapAt(dateCell(t, -1));
+    await t.pumpAndSettle();
+    expect(host.calendar.day, -1);
+    await tap(t, 2);
+    await press(t, '16');
+    await tap(t, const Key('key-完成'));
+    final saved = book.records.values.last;
+    expect((saved.day, saved.raw), (-1, 1600));
+  });
+
   testWidgets(
     'category shortcuts keep selection and accessible actions without corner badges',
     (t) async {

@@ -35,7 +35,95 @@ Future<String> decodeImportedPicture(
 
 enum _StatementInput { file, prompt }
 
-enum _StatementIssue { backup, unreadable, invalid, empty }
+enum _StatementIssue {
+  backup,
+  unreadable,
+  encoding,
+  format,
+  size,
+  invalid,
+  empty,
+}
+
+class _StatementTotals extends StatelessWidget {
+  const _StatementTotals(this.totals);
+  final Map<String, ({int paid, int earned})> totals;
+  @override
+  Widget build(BuildContext context) {
+    Widget cell(String value, {bool header = false}) => Expanded(
+      child: fitText(
+        value,
+        type(
+          header ? 13 : 15,
+          weight: header ? semibold : strong,
+          color: header ? context.secondary : context.text,
+        ),
+        alignment: Alignment.centerRight,
+      ),
+    );
+    Widget line(
+      String unit,
+      String out,
+      String incoming, {
+      bool header = false,
+    }) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 44,
+            child: fitText(
+              unit,
+              type(13, color: context.secondary),
+              alignment: Alignment.centerLeft,
+            ),
+          ),
+          cell(out, header: header),
+          const SizedBox(width: 8),
+          cell(incoming, header: header),
+        ],
+      ),
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 11),
+      margin: const EdgeInsets.only(top: 12, bottom: 6),
+      decoration: BoxDecoration(
+        color: context.secondary.withValues(alpha: .08),
+        borderRadius: BorderRadius.circular(13),
+      ),
+      child: Column(
+        children: [
+          line(
+            context.english ? 'Unit' : '币种',
+            context.uiLabel('支出'),
+            context.uiLabel('收入'),
+            header: true,
+          ),
+          for (final row in totals.entries)
+            line(
+              row.key,
+              row.value.paid == 0
+                  ? '—'
+                  : rawUnits(
+                      row.value.paid,
+                      places(row.key),
+                      group: true,
+                      compact: false,
+                    ),
+              row.value.earned == 0
+                  ? '—'
+                  : rawUnits(
+                      row.value.earned,
+                      places(row.key),
+                      group: true,
+                      compact: false,
+                    ),
+            ),
+        ],
+      ),
+    );
+  }
+}
 
 extension _Archive on _OverviewState {
   void checkClock() {
@@ -72,7 +160,7 @@ extension _Archive on _OverviewState {
       if (prefs['ratesAuto'] == true && book.needsBillRate(start, n)) {
         unawaited(refreshQuotes(Online.fiat, manual: false, forBill: true));
       }
-      final posted = book.postDue(start: start, clock: n);
+      final posted = _postRecurring(start: start, clock: n);
       if (posted > 0) {
         unawaited(persist());
         if (mounted) change(() {});
@@ -176,33 +264,31 @@ extension _Archive on _OverviewState {
                         ),
                       ),
                       const SizedBox(height: 16),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
+                      OverflowBar(
+                        alignment: MainAxisAlignment.end,
+                        overflowAlignment: OverflowBarAlignment.end,
+                        spacing: 10,
                         children: [
-                          Flexible(
-                            child: TextButton(
-                              onPressed: () => Navigator.pop(ctx, false),
-                              child: fitText(
-                                cancel,
-                                type(
-                                  15,
-                                  weight: semibold,
-                                  color: ctx.secondary,
-                                ),
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx, false),
+                            child: Text(
+                              cancel,
+                              style: type(
+                                15,
+                                weight: semibold,
+                                color: ctx.secondary,
                               ),
                             ),
                           ),
-                          const SizedBox(width: 10),
-                          Flexible(
-                            child: TextButton(
-                              onPressed: () => Navigator.pop(ctx, true),
-                              child: fitText(
-                                action,
-                                type(
-                                  15,
-                                  weight: strong,
-                                  color: caution ? ctx.accent : ctx.positive,
-                                ),
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx, true),
+                            child: Text(
+                              action,
+                              textAlign: TextAlign.end,
+                              style: type(
+                                15,
+                                weight: strong,
+                                color: caution ? ctx.accent : ctx.positive,
                               ),
                             ),
                           ),
@@ -374,6 +460,7 @@ extension _Archive on _OverviewState {
         )).book;
       }
       done = await lib.replace(next, allowSampleImport: cross);
+      if (done && !lib.book.demo) await _forgetBillNotices();
       if (paymentCaptureEnabled &&
           done &&
           !target &&
@@ -658,7 +745,7 @@ extension _Archive on _OverviewState {
 
   String matchLine(Entry e) {
     final account = e.account.isEmpty ? '' : '\n${book.nameOf(e.account)}';
-    return '${e.title}${e.isRefund ? " · 退款" : ""}  ·  ${visibleCash(e.raw.abs(), e.unit)}\n${stamp(dateAt(e.day))} ${e.time}$account';
+    return '${e.title}${e.isRefund ? " · 退款" : ""}  ·  ${visibleCash(e.raw.abs(), e.unit)}\n${e.dated(stamp(dateAt(e.day)))}$account';
   }
 
   Future<bool?> reviewMatch(Entry row, ReceiptMatch match) =>
@@ -669,10 +756,16 @@ extension _Archive on _OverviewState {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text('这笔记过吗？', style: type(21, weight: strong)),
-                for (final pair in [('已有', match.entry), ('这次', row)]) ...[
+                Text(
+                  ctx.english ? 'Already recorded?' : '这笔记过吗？',
+                  style: type(21, weight: strong),
+                ),
+                for (final pair in [
+                  (ctx.uiLabel('已有'), match.entry),
+                  (ctx.english ? 'This payment' : '这次', row),
+                ]) ...[
                   const SizedBox(height: 16),
-                  Text(pair.$1, style: type(13, color: ctx.secondary)),
+                  Text(pair.$1, style: type(15, color: ctx.secondary)),
                   Text(matchLine(pair.$2), style: type(16, height: 1.55)),
                 ],
                 const SizedBox(height: 18),
@@ -683,6 +776,7 @@ extension _Archive on _OverviewState {
                         '同一笔',
                         () => Navigator.pop(ctx, false),
                         fill: true,
+                        primary: true,
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -691,7 +785,6 @@ extension _Archive on _OverviewState {
                         '两笔都留',
                         () => Navigator.pop(ctx, true),
                         fill: true,
-                        primary: true,
                       ),
                     ),
                   ],
@@ -711,20 +804,26 @@ extension _Archive on _OverviewState {
           mainAxisSize: MainAxisSize.min,
           children: [
             const _ReceiptGrip(dismissible: true),
-            Text(
-              ctx.english
-                  ? 'Review ${list.length} possible matches'
-                  : '核对 ${list.length} 笔相似流水',
-              style: type(19, weight: strong),
-              textAlign: TextAlign.center,
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 22),
+              child: Text(
+                ctx.english
+                    ? (list.length == 1
+                          ? 'Review 1 possible match'
+                          : 'Review ${list.length} possible matches')
+                    : '核对 ${list.length} 笔相似流水',
+                style: type(19, weight: strong),
+                textAlign: TextAlign.center,
+              ),
             ),
             const SizedBox(height: 8),
             Flexible(
               child: ListView.separated(
+                primary: false,
                 shrinkWrap: true,
                 itemCount: list.length,
                 padding: const EdgeInsets.symmetric(horizontal: 22),
-                separatorBuilder: (_, _) => const Divider(),
+                separatorBuilder: (ctx, _) => _rule(ctx),
                 itemBuilder: (ctx, i) {
                   final row = list[i];
                   final reason = row.match.reason;
@@ -742,31 +841,41 @@ extension _Archive on _OverviewState {
                                   : '第 ${row.number} 笔 · $reason',
                               style: type(13, color: ctx.secondary),
                             ),
-                            const SizedBox(height: 7),
-                            Text(
-                              '${ctx.uiLabel('已有')}　${matchLine(row.match.entry)}',
-                              style: type(15, height: 1.45),
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              '${ctx.uiLabel('导入')}　${matchLine(row.incoming)}',
-                              style: type(15, height: 1.45),
-                            ),
+                            for (final pair in [
+                              (ctx.uiLabel('已有'), row.match.entry),
+                              (ctx.uiLabel('导入'), row.incoming),
+                            ]) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                pair.$1,
+                                style: type(
+                                  12.5,
+                                  weight: semibold,
+                                  color: ctx.secondary,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                matchLine(pair.$2),
+                                style: type(15, height: 1.45),
+                              ),
+                            ],
                             const SizedBox(height: 12),
-                            SegmentedButton<bool>(
-                              segments: [
-                                ButtonSegment(
-                                  value: false,
-                                  label: Text(ctx.uiLabel('同一笔')),
-                                ),
-                                ButtonSegment(
-                                  value: true,
-                                  label: Text(ctx.uiLabel('两笔都留')),
-                                ),
-                              ],
-                              selected: {row.keep},
-                              onSelectionChanged: (v) =>
-                                  refresh(() => row.keep = v.first),
+                            _Segments(
+                              const ['同一笔', '两笔都留'],
+                              row.keep ? 1 : 0,
+                              (next) {
+                                final keep = next == 1;
+                                if (row.keep == keep) return;
+                                tick();
+                                refresh(() => row.keep = keep);
+                              },
+                              key: Key('import-conflict-$i'),
+                              reduce: reduce,
+                              touchHeight: 48,
+                              itemKey: (choice) => Key(
+                                'import-conflict-$i-${choice == 1 ? 'keep' : 'match'}',
+                              ),
                             ),
                           ],
                         ),
@@ -778,11 +887,27 @@ extension _Archive on _OverviewState {
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(22, 8, 22, 12),
-              child: _Button(
-                '继续预览',
-                () => Navigator.pop(ctx, true),
-                primary: true,
-                fill: true,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _Button(
+                      '取消',
+                      () => Navigator.pop(ctx, false),
+                      key: const Key('import-review-cancel'),
+                      fill: true,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _Button(
+                      '继续预览',
+                      () => Navigator.pop(ctx, true),
+                      key: const Key('import-review-continue'),
+                      primary: true,
+                      fill: true,
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -794,63 +919,92 @@ extension _Archive on _OverviewState {
     return true;
   }
 
-  Future<_StatementInput?> _chooseStatement(_StatementIssue? issue) =>
-      serviceSheet<_StatementInput>((ctx) {
-        final title = switch (issue) {
-          null => '导入数据',
-          _StatementIssue.backup => '这是完整账本备份',
-          _StatementIssue.unreadable => '无法读取文件',
-          _StatementIssue.invalid => '文件格式不匹配',
-          _StatementIssue.empty => '没有可导入的流水',
-        };
-        final summary = switch (issue) {
-          null => '保留已有流水，预览查重后再导入。',
-          _StatementIssue.backup => '未更改账本。要替换当前账本，请返回选择「从备份恢复」。',
-          _StatementIssue.unreadable => '未更改账本。请确认文件可读且不超过 8 MB。',
-          _StatementIssue.invalid => '未更改账本。请选择兼容的流水文件，每次最多 10000 笔。',
-          _StatementIssue.empty => '未更改账本。请核对日期、时间、名称、收支方向和人民币金额。',
-        };
-        void select(_StatementInput input) {
-          if (ModalRoute.isCurrentOf(ctx) == true) Navigator.pop(ctx, input);
-        }
+  String _skipDetails(StatementPreview batch, bool en) => batch.skipped.entries
+      .map((item) => '${en ? item.key.en : item.key.zh} ${item.value}')
+      .join(' · ');
 
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            serviceTitle(ctx.uiLabel(title)),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-              child: Text(
-                ctx.uiLabel(summary),
-                textAlign: TextAlign.center,
-                style: type(14, height: 1.4, color: ctx.secondary),
-              ),
-            ),
-            _ServiceRow(
-              '选择流水文件',
-              () => select(_StatementInput.file),
-              key: const Key('import-file'),
-              icon: LucideIcons.file_input,
-              detail: ctx.uiLabel('CSV 或 JSON · 人民币收支'),
-            ),
-            if (issue != _StatementIssue.backup)
-              _ServiceRow(
-                '复制整理提示词',
-                () => select(_StatementInput.prompt),
-                key: const Key('backup-prompt'),
-                icon: LucideIcons.clipboard_list,
-                detail: ctx.uiLabel('其他格式可用自己的 Agent 转为 JSON'),
-              ),
-          ],
-        );
-      });
+  Future<_StatementInput?> _chooseStatement(
+    _StatementIssue? issue,
+    String skipped,
+  ) => serviceSheet<_StatementInput>((ctx) {
+    final title = switch (issue) {
+      null => '导入数据',
+      _StatementIssue.backup => '这是完整账本备份',
+      _StatementIssue.unreadable => '无法读取文件',
+      _StatementIssue.encoding => ctx.english ? 'Unknown encoding' : '无法识别编码',
+      _StatementIssue.format => ctx.english ? 'Unsupported file' : '暂不支持此文件',
+      _StatementIssue.size => ctx.english ? 'Check file size' : '请检查文件大小',
+      _StatementIssue.invalid => '文件格式不匹配',
+      _StatementIssue.empty => '没有可导入的流水',
+    };
+    final summary = switch (issue) {
+      null =>
+        ctx.english
+            ? 'Keeps existing entries. Preview duplicates first.'
+            : '保留已有流水，先预览查重。',
+      _StatementIssue.backup =>
+        ctx.english
+            ? 'No changes made. Go back to Restore from backup to replace.'
+            : '未更改账本。如需替换，请返回选择「从备份恢复」。',
+      _StatementIssue.unreadable => '未更改账本。请确认文件可读且不超过 8 MB。',
+      _StatementIssue.encoding =>
+        ctx.english ? 'Save a copy as UTF-8 and try again.' : '请另存为 UTF-8 后重试。',
+      _StatementIssue.format =>
+        ctx.english
+            ? 'Extract archives first. Save spreadsheets as CSV.'
+            : '压缩包请先解压，Excel 请另存为 CSV。',
+      _StatementIssue.size =>
+        ctx.english ? 'Select a nonempty file up to 8 MB.' : '文件不能为空或超过 8 MB。',
+      _StatementIssue.invalid => '未更改账本。请选择兼容的流水文件，每次最多 10000 笔。',
+      _StatementIssue.empty =>
+        ctx.english
+            ? 'No changes made. ${skipped.isEmpty ? "Check dates, names, direction and amounts." : skipped}'
+            : '未更改账本。${skipped.isEmpty ? "请核对日期、名称、方向和金额。" : skipped}',
+    };
+    void select(_StatementInput input) {
+      if (ModalRoute.isCurrentOf(ctx) == true) Navigator.pop(ctx, input);
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        serviceTitle(ctx.uiLabel(title)),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+          child: Text(
+            ctx.uiLabel(summary),
+            textAlign: TextAlign.center,
+            style: type(14, height: 1.4, color: ctx.secondary),
+          ),
+        ),
+        _ServiceRow(
+          '选择流水文件',
+          () => select(_StatementInput.file),
+          key: const Key('import-file'),
+          icon: LucideIcons.file_input,
+          detail: ctx.english
+              ? 'CSV, JSON or plain Cungen v4'
+              : 'CSV、JSON 或存根 v4 明文备份',
+        ),
+        if (issue != _StatementIssue.backup)
+          _ServiceRow(
+            '复制整理提示词',
+            () => select(_StatementInput.prompt),
+            key: const Key('backup-prompt'),
+            icon: LucideIcons.clipboard_list,
+            detail: ctx.uiLabel('其他格式可用自己的 Agent 转为 JSON'),
+          ),
+      ],
+    );
+  });
 
   Future<void> importStatement() async {
     final source = book;
     _StatementIssue? issue;
+    var skipped = '';
     while (mounted && identical(source, book)) {
-      final input = await _chooseStatement(issue);
+      final input = await _chooseStatement(issue, skipped);
       if (!mounted || !identical(source, book) || input == null) return;
       if (input == _StatementInput.prompt) {
         await _copyGuide();
@@ -862,8 +1016,13 @@ extension _Archive on _OverviewState {
       final String? text;
       try {
         text = await device.invokeMethod<String>('pickStatement');
-      } on PlatformException {
-        issue = _StatementIssue.unreadable;
+      } on PlatformException catch (error) {
+        issue = switch (error.code) {
+          'encoding' => _StatementIssue.encoding,
+          'format' => _StatementIssue.format,
+          'size' => _StatementIssue.size,
+          _ => _StatementIssue.unreadable,
+        };
         continue;
       } on MissingPluginException {
         issue = _StatementIssue.unreadable;
@@ -893,6 +1052,7 @@ extension _Archive on _OverviewState {
           batch.duplicates == 0 &&
           batch.conflicts.isEmpty) {
         issue = _StatementIssue.empty;
+        skipped = _skipDetails(batch, context.english);
         continue;
       }
       await _confirmStatement(lib, source, revision, batch);
@@ -916,46 +1076,89 @@ extension _Archive on _OverviewState {
       }
       final en = context.english;
       final n = batch.entries.length;
+      final reasons = _skipDetails(batch, en);
       if (n == 0 && !reviewed) {
         notice(
           en
-              ? 'No new entries · ${batch.duplicates} duplicates · ${batch.rejected} skipped'
-              : '没有新流水 · 重复 ${batch.duplicates} · 跳过 ${batch.rejected}',
+              ? 'No new entries · ${batch.duplicates} duplicates${reasons.isEmpty ? "" : " · $reasons"}'
+              : '没有新流水 · 重复 ${batch.duplicates}${reasons.isEmpty ? "" : " · $reasons"}',
         );
         return;
       }
       final target = en
           ? (book.demo ? 'sample ledger' : 'personal ledger')
           : (book.demo ? '示例账本' : '个人账本');
+      final cross = batch.fromSample == true && !book.demo;
+      final totals = <String, ({int paid, int earned})>{};
+      for (final e in batch.entries) {
+        final prior = totals[e.unit] ?? (paid: 0, earned: 0);
+        totals[e.unit] = (
+          paid: prior.paid + (e.income ? 0 : e.raw),
+          earned: prior.earned + (e.income ? e.raw : 0),
+        );
+      }
+      final tally = [
+        if (n > 0) en ? '$n new' : '新增 $n 笔',
+        if (batch.duplicates > 0)
+          en ? '${batch.duplicates} duplicates' : '重复 ${batch.duplicates} 笔',
+        if (batch.rejected > 0)
+          en ? '${batch.rejected} skipped' : '跳过 ${batch.rejected} 笔',
+      ].join(' · ');
+      final details = [
+        if (n == 0)
+          en
+              ? 'No entries added. Skip these matches next time.'
+              : '未新增流水。再次导入时跳过已核对的记录。',
+        if (reasons.isNotEmpty) reasons,
+        if (batch.fromSample != null)
+          en
+              ? 'To keep linked transactions, restore the full backup instead.'
+              : '要保留关联流水和计划，请从备份恢复。',
+        if (n > batch.unbound && !cross)
+          en
+              ? '${n - batch.unbound} entries affect matching account balances.'
+              : '${n - batch.unbound} 笔会更新同名同币种账户余额。',
+        if (batch.unbound > 0 && !cross)
+          en
+              ? '${batch.unbound} entries have no account.'
+              : '${batch.unbound} 笔未绑定账户。',
+        if (batch.unpriced > 0)
+          en
+              ? '${batch.unpriced} without rates retain their original currency.'
+              : '${batch.unpriced} 笔缺少报价，仅保留原币金额。',
+      ].join('\n');
       final ok = await archiveConfirm(
         n == 0
             ? (en ? 'Remember this review?' : '记住本次核对？')
             : (en ? 'Import into the $target?' : '导入到$target？'),
-        n == 0
-            ? (en
-                  ? 'No entries added. Skip these matches next time.'
-                  : '未新增流水。再次导入时跳过已核对的记录。')
-            : en
-            ? '$n new · ${batch.duplicates} duplicates · ${batch.rejected} skipped\n'
-                  'Matching CNY account balances will change. ${batch.unbound} unlinked. A local backup lets you undo this.'
-            : '新增 $n 笔 · 已跳过重复 ${batch.duplicates} · 跳过 ${batch.rejected}\n'
-                  '同名人民币账户会更新余额，${batch.unbound} 笔未绑定。可从本机备份撤回。',
+        details,
         n == 0 ? (en ? 'Save' : '保存') : (en ? 'Import' : '导入'),
+        caution: cross,
         summary: n == 0
             ? null
             : watchPrivacy(
                 (ctx) => Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (!hidden)
-                      Text(
-                        '${ctx.uiLabel('支出')} ¥${decimal(batch.entries.sum(Flow.expense))} · '
-                        '${ctx.uiLabel('收入')} ¥${decimal(batch.entries.sum(Flow.income))}',
-                        style: type(14, weight: strong),
+                    Text(
+                      tally,
+                      key: const Key('statement-tally'),
+                      style: type(14, weight: semibold),
+                    ),
+                    if (cross)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          en
+                              ? 'Sample data will be added without linking your accounts.'
+                              : '这是示例数据，导入后不关联个人账户。',
+                          style: type(14, color: ctx.accent, weight: semibold),
+                        ),
                       ),
+                    if (!hidden) _StatementTotals(totals),
                     const SizedBox(height: 6),
                     ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 210),
+                      constraints: const BoxConstraints(maxHeight: 216),
                       child: ListView.builder(
                         primary: false,
                         shrinkWrap: true,
@@ -963,34 +1166,44 @@ extension _Archive on _OverviewState {
                         itemBuilder: (ctx, i) {
                           final e = batch.entries[i];
                           return Container(
-                            constraints: const BoxConstraints(minHeight: 60),
-                            padding: const EdgeInsets.symmetric(vertical: 6),
+                            constraints: const BoxConstraints(minHeight: 54),
+                            padding: const EdgeInsets.symmetric(vertical: 7),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
                                 Text(
-                                  '${stamp(dateAt(e.day))}  ${e.time} · ${batch.book.nameOf(e.account)}',
+                                  [
+                                    e.dated(
+                                      stamp(dateAt(e.day)),
+                                      separator: '  ',
+                                    ),
+                                    if (e.account.isNotEmpty)
+                                      batch.book.nameOf(e.account),
+                                  ].join(' · '),
                                   style: type(12, color: ctx.secondary),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                 ),
-                                OverflowBar(
-                                  alignment: MainAxisAlignment.spaceBetween,
-                                  overflowAlignment: OverflowBarAlignment.end,
-                                  spacing: 8,
+                                Row(
                                   children: [
-                                    Text(
-                                      e.title,
-                                      style: type(14),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
+                                    Expanded(
+                                      child: Text(
+                                        e.title,
+                                        style: type(14),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
                                     ),
-                                    fitText(
-                                      hidden
-                                          ? '***'
-                                          : '${e.income ? '+' : '−'}¥${decimal(e.fen)}',
-                                      type(14, weight: strong),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: fitText(
+                                        hidden
+                                            ? '***'
+                                            : '${e.income ? '+' : '−'}${cash(e.raw, e.unit)}',
+                                        type(14, weight: strong),
+                                        alignment: Alignment.centerRight,
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -1000,6 +1213,7 @@ extension _Archive on _OverviewState {
                         },
                       ),
                     ),
+                    const SizedBox(height: 10),
                   ],
                 ),
               ),

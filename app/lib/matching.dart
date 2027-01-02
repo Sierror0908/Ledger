@@ -11,7 +11,7 @@ class ReceiptMatch {
   }
 
   static final _suffix = RegExp(r'[\(（][^\)）]*[\)）]$');
-  static final _channel = RegExp(r'^(?:微信支付|支付宝|财付通)[-－—·*：:]+');
+  static final _channel = RegExp(r'^(?:微信支付|支付宝|财付通|云闪付)[-－—·*：:]+');
   static final _space = RegExp(r'\s+');
   static String merchant(String title) => title
       .replaceAll(_space, '')
@@ -27,6 +27,7 @@ class ReceiptMatch {
       row.title == row.subtype ||
       row.title == row.kind.label ||
       row.title == '微信支付' ||
+      row.title == '云闪付' ||
       row.title == '支付宝';
   static Iterable<int> _days(int day) => [day, day - 1, day + 1];
 
@@ -57,7 +58,7 @@ class ReceiptMatch {
         continue;
       }
       for (final due in book.occurrences(plan, row.day - 1, row.day + 1)) {
-        final close = (_clock(due) - clock).abs() <= _near;
+        final close = !row.dateOnly && (_clock(due) - clock).abs() <= _near;
         if (same && row.day == due.day && !_differentAccounts(row, due)) {
           return due;
         }
@@ -73,6 +74,7 @@ class ReceiptMatch {
     bool cautious = false,
     Iterable<Entry>? candidates,
     PaymentReceipt? payment,
+    bool statement = false,
   }) {
     if (!row.counts) return null;
     final clock = _clock(row), name = _name(row), direction = _direction(row);
@@ -83,7 +85,9 @@ class ReceiptMatch {
           item.flow == Flow.transfer &&
           item.unit == row.unit &&
           item.raw.abs() == row.raw.abs() &&
-          (_clock(item) - clock).abs() <= _near &&
+          (item.dateOnly
+              ? item.day == row.day
+              : (_clock(item) - clock).abs() <= _near) &&
           !_differentAccounts(item, row)) {
         return ReceiptMatch(item, '已有同额账户转账');
       }
@@ -94,7 +98,15 @@ class ReceiptMatch {
           payment?._distinctOrder(book, item) == true) {
         continue;
       }
-      final gap = (clock - _clock(item)).abs();
+      final unknownTime = row.dateOnly || item.dateOnly;
+      // Missing clock information is never evidence of midnight proximity.
+      // Two manual entries on the same day can be intentional repeats.
+      if (unknownTime &&
+          (row.day != item.day ||
+              !cautious && !statement && !PaymentReceipt.posted(book, item))) {
+        continue;
+      }
+      final gap = unknownTime ? 0 : (clock - _clock(item)).abs();
       // A manual "record again" can intentionally copy a paid bill. Only
       // broaden the time window when reconciling an external receipt.
       final bill = item.occurrence.isNotEmpty && item.day == row.day;
@@ -106,12 +118,30 @@ class ReceiptMatch {
           (name == merchant(item.title) ||
               (item.incomeLabels != null && name == _name(item)));
       final different = _differentAccounts(item, row);
+      if (unknownTime) {
+        // A receipt can name the shop while a date-only manual entry
+        // only names the category. Never auto-debit this ambiguity.
+        if (!same &&
+            (!external || different && !_unnamed(item) && !_unnamed(row))) {
+          continue;
+        }
+        best ??= ReceiptMatch(item, '同日 · 同额');
+        continue;
+      }
       // Receipts and manual records may label one purchase differently.
       // A category chosen for an amount-only manual posting isn't evidence
       // of a different merchant, even if the default account disagrees.
       if (!same) {
-        if (!external || gap > 2) continue;
-        if (different && !_unnamed(item) && !_unnamed(row)) continue;
+        final weak = gap <= 3 && payment?._weakDelivery(book, item) == true;
+        final cross =
+            gap <= _near && payment?._crossDelivery(book, item) == true;
+        if (!weak &&
+            !cross &&
+            (!external ||
+                gap > 2 ||
+                different && !_unnamed(item) && !_unnamed(row))) {
+          continue;
+        }
       }
       if (different && gap > _near) continue;
       // Prefer a matching merchant and account over the first row in the
@@ -138,30 +168,47 @@ class ReceiptMatch {
 /// Batch imports reuse the same comparison rules as a single receipt, but
 /// narrow candidates once instead of repeatedly reading every row on a day.
 class ReceiptIndex {
-  final _rows = <(int, int, Flow), Entries>{};
-  final _bills = <(int, int, Flow), Entries>{};
+  final _rows = <(int, int, Flow, String), Entries>{};
+  final _days = <(int, int, Flow, String), Entries>{};
   int _slot(Entry e) => ReceiptMatch._clock(e) ~/ ReceiptMatch._near;
-  void add(Entry item) {
-    if (item.unit != 'CNY' || !item.counts) return;
+  void add(Entry item, {bool sameBatch = false}) {
+    if (!item.counts) return;
     final direction = ReceiptMatch._direction(item), raw = item.raw.abs();
-    (_rows[(_slot(item), raw, direction)] ??= []).add(item);
-    if (item.occurrence.isNotEmpty) {
-      (_bills[(item.day, raw, direction)] ??= []).add(item);
+    if (!sameBatch) {
+      (_days[(item.day, raw, direction, item.unit)] ??= []).add(item);
+    }
+    if (!item.dateOnly) {
+      (_rows[(_slot(item), raw, direction, item.unit)] ??= []).add(item);
     }
   }
 
   ReceiptMatch? match(LedgerBook book, Entry row) {
     final direction = ReceiptMatch._direction(row), raw = row.raw.abs();
+    final sameDay = _days[(row.day, raw, direction, row.unit)];
+    if (row.dateOnly) {
+      if (sameDay == null) return null;
+      return ReceiptMatch.find(book, row, candidates: sameDay, statement: true);
+    }
     final slot = _slot(row);
     Iterable<Entry> nearby() sync* {
       for (var i = slot - 1; i <= slot + 1; i++) {
-        yield* _rows[(i, raw, direction)] ?? const <Entry>[];
+        yield* _rows[(i, raw, direction, row.unit)] ?? const <Entry>[];
       }
     }
 
     final match = ReceiptMatch.find(book, row, candidates: nearby());
-    final bills = _bills[(row.day, raw, direction)];
-    if (match != null || bills == null) return match;
-    return ReceiptMatch.find(book, row, candidates: bills, cautious: true);
+    if (match != null || sameDay == null) return match;
+    return ReceiptMatch.find(
+          book,
+          row,
+          candidates: sameDay.where((e) => e.dateOnly),
+          statement: true,
+        ) ??
+        ReceiptMatch.find(
+          book,
+          row,
+          candidates: sameDay.where((e) => e.occurrence.isNotEmpty),
+          cautious: true,
+        );
   }
 }

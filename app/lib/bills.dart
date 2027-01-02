@@ -1,5 +1,37 @@
 part of 'main.dart';
 
+class _EditableBillAmount extends StatelessWidget {
+  const _EditableBillAmount(this.amount, this.unit, {this.hidden = false});
+  final int amount;
+  final String unit;
+  final bool hidden;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    label: context.english ? 'Edit amount' : '修改金额',
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 48),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: Amount(
+              amount,
+              unit: unit,
+              size: 44,
+              hidden: hidden,
+              color: Colors.white,
+            ),
+          ),
+          const SizedBox(width: 9),
+          const Icon(LucideIcons.pencil, size: 16, color: Colors.white70),
+        ],
+      ),
+    ),
+  );
+}
+
 // Shared chrome for a scheduled item and an outstanding balance. The paper
 // keeps one size across both routes so the cutout sits above the amount.
 class _BillPage extends StatelessWidget {
@@ -1271,7 +1303,7 @@ extension _BillRoutes on _OverviewState {
     mutate(() {
       book.options['postDue'] = true;
       book.options['autoFrom'] = stamp(dateAt(result.$1));
-      if (!book.demo) book.postDue(start: result.$1);
+      if (!book.demo) _postRecurring(start: result.$1);
     });
   }
 
@@ -2733,20 +2765,16 @@ extension _BillEditing on _OverviewState {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Amount(
+                          _EditableBillAmount(
                             amount,
-                            unit: code,
-                            size: 44,
+                            code,
                             hidden: hidden && existing,
-                            color: Colors.white,
                           ),
-                          const SizedBox(height: 3),
-                          fitText(
-                            converted == null || existing && hidden
-                                ? '点按修改金额'
-                                : '≈ ${cash(converted, 'CNY')} · 点按修改',
-                            type(13, color: Colors.white70),
-                          ),
+                          if (converted != null && !(existing && hidden))
+                            fitText(
+                              '≈ ${cash(converted, 'CNY')}',
+                              type(14, color: Colors.white70),
+                            ),
                         ],
                       ),
                     ),

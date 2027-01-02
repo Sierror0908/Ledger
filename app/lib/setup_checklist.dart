@@ -119,9 +119,13 @@ extension _SetupChecklist on _OverviewState {
                   children: [
                     Icon(LucideIcons.circle_check, color: ctx.link, size: 20),
                     const SizedBox(width: 8),
-                    Text(
-                      ctx.uiLabel('暂无待设置项'),
-                      style: type(16, color: ctx.text, weight: semibold),
+                    Flexible(
+                      child: Text(
+                        ctx.uiLabel('暂无待设置项'),
+                        textAlign: TextAlign.center,
+                        softWrap: true,
+                        style: type(16, color: ctx.text, weight: semibold),
+                      ),
                     ),
                   ],
                 )
@@ -265,10 +269,12 @@ class _SetupPanelState extends State<_SetupPanel> {
         alignmentPolicy: height > scroll.viewportDimension
             ? ScrollPositionAlignmentPolicy.explicit
             : ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-        duration: widget.reduce
-            ? Duration.zero
-            : const Duration(milliseconds: 200),
-        curve: Curves.easeOutCubic,
+        duration: _ControlMotion.of(
+          context,
+          _ControlMotion.fold,
+          reduce: widget.reduce,
+        ),
+        curve: _ControlMotion.curve,
       );
     });
   }
@@ -357,8 +363,12 @@ class _SetupPanelState extends State<_SetupPanel> {
                     const SizedBox(width: 4),
                     AnimatedRotation(
                       turns: open ? .25 : 0,
-                      duration: Duration(milliseconds: reduce ? 0 : 220),
-                      curve: Curves.easeOutCubic,
+                      duration: _ControlMotion.of(
+                        ctx,
+                        _ControlMotion.fold,
+                        reduce: reduce,
+                      ),
+                      curve: _ControlMotion.foldCurve,
                       child: Icon(
                         Icons.chevron_right_rounded,
                         color: ctx.secondary,

@@ -15,6 +15,17 @@ Future<void> tomorrow(WidgetTester t) async {
   expect(ownerOf(t).day, 1);
 }
 
+Future<void> selectTomorrow(WidgetTester t) async {
+  await go(t, 2);
+  expect(
+    find.descendant(of: id('entry-date'), matching: find.textContaining('今天')),
+    findsOneWidget,
+  );
+  await hit(t, 'entry-date');
+  await hit(t, 'input-1');
+  await hit(t, 'date-confirm');
+}
+
 void main() {
   testWidgets(
     'G receipt back, deletion, undo and adding stay on the live day sheet',
@@ -52,14 +63,14 @@ void main() {
     },
   );
   testWidgets(
-    'the future ticket starts as a one-off plan, explicit immediate posting retains the chosen date',
+    'a future ticket still starts today and explicitly choosing tomorrow supports a plan or immediate posting',
     (t) async {
       await bootStudio(t);
       final o = ownerOf(t);
       final b = o.book as LedgerBook;
       final records = b.records.length, plans = b.plans.length;
       await tomorrow(t);
-      await go(t, 2);
+      await selectTomorrow(t);
       expect(id('g-post-when'), findsOneWidget);
       expect(find.text('保存计划'), findsOneWidget);
       await press(t, '12.30');
@@ -69,7 +80,7 @@ void main() {
       expect(b.plans.values.last.day, 1);
       expect(b.plans.values.last.raw, 1230);
       expect(b.plans.values.last.repeat, Repeat.once);
-      await go(t, 2);
+      await selectTomorrow(t);
       await press(t, '7.50');
       await segment(t, 'g-post-when', '立即入账');
       await tap(t, '确认入账');
@@ -121,7 +132,7 @@ void main() {
       final b = ownerOf(t).book as LedgerBook;
       final records = b.records.length, plans = b.plans.length;
       await tomorrow(t);
-      await go(t, 2);
+      await selectTomorrow(t);
       await segment(t, 'g-post-when', '立即入账');
       await tap(t, '转账');
       await press(t, '20');

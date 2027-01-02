@@ -4,7 +4,7 @@ extension _CaptureReceipts on _OverviewState {
   Future<bool> scanReceipt({bool shared = false}) async {
     final target = book;
     final saved = await receiptPanel<Entries>(
-      (_) => _ReceiptReview(this, shared),
+      (_) => _BatchReview(this, shared),
     );
     if (saved == null || !mounted || !identical(book, target)) return false;
     final en = context.english;
@@ -24,13 +24,38 @@ extension _CaptureReceipts on _OverviewState {
 }
 
 class _ScanRow {
-  _ScanRow(this.image, this.scan, this.entry, [this.snippet = '']);
-  final String snippet;
-  Object? organizedFor;
+  _ScanRow(this.image, this.scan, this.entry);
   final int image;
   final ReceiptScan? scan;
   Entry entry;
   bool corrected = false, selected = false, similar = false, touched = false;
+
+  static Entry seed(LedgerBook ledger, IntakeDraft? input) {
+    final income = input?.income == true;
+    final options = _receiptCategories(ledger, income);
+    final suggested = input?.category;
+    final cat =
+        (suggested != null &&
+                suggested.income == income &&
+                PostingEdits(ledger).visible(suggested)
+            ? suggested
+            : null) ??
+        options.where((c) => c.id == (income ? 'cash' : 'misc')).firstOrNull ??
+        options.firstOrNull;
+    final account = input?.account ?? '';
+    return Entry(
+      input?.day ?? 0,
+      input?.clock ?? clockTime(),
+      input?.title ?? '',
+      input?.amount ?? 0,
+      cat?.icon ?? Kind.market,
+      note: input?.note ?? '',
+      categoryId: cat?.id ?? '',
+      subtype: cat?.name ?? '',
+      flow: income ? Flow.income : Flow.expense,
+      account: PaymentReceipt.usable(ledger.card(account)) ? account : '',
+    );
+  }
 
   bool get needsReview =>
       !corrected &&
@@ -68,24 +93,26 @@ class _ScanRow {
   }
 }
 
-class _ReceiptReview extends StatefulWidget {
-  const _ReceiptReview(this.owner, this.shared);
+class _BatchReview extends StatefulWidget {
+  const _BatchReview(this.owner, this.shared);
   final _OverviewState owner;
   final bool shared;
   @override
-  State<_ReceiptReview> createState() => _ReceiptReviewState();
+  State<_BatchReview> createState() => _BatchReviewState();
 }
 
-class _ReceiptReviewState extends State<_ReceiptReview> {
+class _BatchReviewState extends State<_BatchReview> {
   _OverviewState get host => widget.owner;
   late final ledger = host.book;
   late final epoch = host.privacyEpoch.value;
   final rows = <_ScanRow>[];
+  final inputs = <int, ReceiptInput>{};
+  final organized = <int, Object?>{};
+  late final request = StructuredIntake(ledger, host.online);
   int images = 0;
   bool reading = false, busy = false, organizing = false;
   int generation = 0;
   bool pendingOnline = false, external = false;
-  bool get local => host.localReceiptSemantics;
   bool get online => host.online.canCleanReceipt;
   String? error;
   bool get current =>
@@ -109,6 +136,7 @@ class _ReceiptReviewState extends State<_ReceiptReview> {
 
   @override
   void dispose() {
+    request.cancel();
     if (reading) unawaited(cancel());
     super.dispose();
   }
@@ -121,65 +149,54 @@ class _ReceiptReviewState extends State<_ReceiptReview> {
     }
   }
 
-  Entry seed(IntakeDraft? input) {
-    final income = input?.income == true;
-    final options = _receiptCategories(ledger, income);
-    final suggested = input?.category;
-    final cat =
-        (suggested != null &&
-                suggested.income == income &&
-                PostingEdits(ledger).visible(suggested)
-            ? suggested
-            : null) ??
-        options.where((c) => c.id == (income ? 'cash' : 'misc')).firstOrNull ??
-        options.firstOrNull;
-    final account = input?.account ?? '';
-    return Entry(
-      input?.day ?? 0,
-      input?.clock ?? clockTime(),
-      input?.title ?? '',
-      input?.amount ?? 0,
-      cat?.icon ?? Kind.market,
-      categoryId: cat?.id ?? '',
-      subtype: cat?.name ?? '',
-      flow: income ? Flow.income : Flow.expense,
-      account: PaymentReceipt.usable(ledger.card(account)) ? account : '',
-    );
+  Entry seed(IntakeDraft? input) => _ScanRow.seed(ledger, input);
+
+  bool untouched(int number) =>
+      !rows.any((row) => row.image == number && row.touched);
+
+  List<_ScanRow> forImage(int number, List<ReceiptScan> scans) => [
+    if (scans.isEmpty) _ScanRow(number, null, seed(null)),
+    for (final scan in scans) _ScanRow(number, scan, seed(scan.draft)),
+  ];
+
+  void replaceImage(int number, List<ReceiptScan> scans) {
+    final start = rows.indexWhere((row) => row.image == number);
+    final count = rows.where((row) => row.image == number).length;
+    rows.replaceRange(start, start + count, forImage(number, scans));
   }
 
   Future<void> configure() async {
     if (!ready || busy || reading) return;
     final previous = host.prefs['receiptCleanup'];
     ++generation;
+    request.cancel();
     setState(() => organizing = false);
     await host.receiptSettings(fromDraft: true);
     if (!ready) return;
     final changed = previous != host.prefs['receiptCleanup'];
-    setState(() {
-      if (!changed) return;
-      error = null;
-      pendingOnline = false;
-      for (final row in rows) {
-        if (!row.touched) {
-          row.organizedFor = null;
-          row.entry = seed(row.scan?.draft);
+    if (changed) {
+      setState(() {
+        error = null;
+        pendingOnline = false;
+        organized.clear();
+        for (final item in inputs.entries) {
+          if (untouched(item.key)) replaceImage(item.key, item.value.quick);
         }
-      }
-      flagMatches();
-    });
-    if (changed) await organize();
+        flagMatches();
+      });
+    }
+    await organize();
   }
 
   Future<void> organize() async {
-    if (!ready || busy || (!local && !online)) return;
+    if (!ready || busy || !online) return;
     final stamp = host.prefs['receiptCleanup'];
     final pending = [
-      for (final row in rows)
-        if (!row.touched &&
-            row.organizedFor != stamp &&
-            row.scan != null &&
-            row.snippet.isNotEmpty)
-          row,
+      for (final item in inputs.entries)
+        if (organized[item.key] != stamp &&
+            item.value.evidence.lines.isNotEmpty &&
+            untouched(item.key))
+          item,
     ];
     if (pending.isEmpty) return;
     // An external intent may open a preview, never initiate a network request.
@@ -187,62 +204,52 @@ class _ReceiptReviewState extends State<_ReceiptReview> {
       setState(() => pendingOnline = true);
       return;
     }
-    final epoch = ++generation;
+    final token = ++generation;
+    final revision = ledger.revision;
     bool permitted() =>
         ready &&
         !busy &&
-        generation == epoch &&
+        generation == token &&
+        ledger.revision == revision &&
         host.prefs['receiptCleanup'] == stamp &&
-        (local || online);
+        online;
     setState(() {
       organizing = true;
       error = null;
     });
     try {
-      final result = await host.cleanReceipts(
-        [for (final row in pending) row.snippet],
-        [for (final row in pending) row.scan!],
-        permitted: permitted,
-      );
-      if (!permitted()) return;
-      if (result == null || result.length != pending.length) {
-        error = en ? 'Using on-device results' : '整理未完成，已保留本机识别结果';
-        return;
-      }
-      for (final (i, row) in pending.indexed) {
-        if (row.touched) continue;
-        row.organizedFor = stamp;
-        final suggestion = result[i].draft;
-        final original = row.scan!.draft;
-        if (suggestion.title == original.title &&
-            suggestion.category == original.category) {
+      // One image per call. If a user edits or checks even a single row,
+      // freeze that entire image so no late result can move their selection.
+      for (final item in pending) {
+        if (!permitted()) return;
+        if (!untouched(item.key)) continue;
+        final proposal = await request.image(
+          item.value.evidence,
+          permitted: () => permitted() && untouched(item.key),
+        );
+        if (!permitted()) return;
+        if (!untouched(item.key)) continue;
+        final reviewed = item.value.reconcile(proposal);
+        if (reviewed == null) {
+          error = en
+              ? 'Kept quick results for unverified images'
+              : '未能核实的图片已保留快速整理结果';
           continue;
         }
-        // Use only a title/category from this row. No model may write or
-        // change an amount, direction, date, currency, payment source or time.
-        final update = row.scan!.withTitle(
-          ledger,
-          suggestion.title,
-          category: suggestion.category,
-        );
-        final proposal = seed(update.draft);
-        row.entry = row.entry.copy(
-          title: proposal.title,
-          categoryId: proposal.categoryId,
-          subtype: proposal.subtype,
-          kind: proposal.kind,
-        );
+        setState(() {
+          organized[item.key] = stamp;
+          replaceImage(item.key, reviewed);
+          flagMatches();
+        });
       }
-      flagMatches();
-    } on Exception {
-      if (permitted()) error = en ? 'Using on-device results' : '已保留本机识别结果';
     } finally {
-      if (mounted && epoch == generation) setState(() => organizing = false);
+      if (mounted && token == generation) setState(() => organizing = false);
     }
   }
 
   Future<void> read({bool shared = false}) async {
     if (reading || busy || !ready) return;
+    request.cancel();
     setState(() {
       ++generation;
       organizing = false;
@@ -255,31 +262,20 @@ class _ReceiptReviewState extends State<_ReceiptReview> {
       );
       if (!ready || results == null || results.isEmpty) return;
       if (results.length > 12) throw PlatformException(code: 'receipt-limit');
-      final incoming = <_ScanRow>[];
+      final incoming = <int, ReceiptInput>{};
       for (final (i, text) in results.indexed) {
         if (!ready) return;
         final number = images + i + 1;
-        final scans = ReceiptScan.blocks(ledger, text).toList();
-        if (scans.isEmpty) {
-          incoming.add(_ScanRow(number, null, seed(null)));
-        } else {
-          for (final hit in scans) {
-            incoming.add(
-              _ScanRow(
-                number,
-                hit.scan,
-                seed(hit.scan.draft),
-                ReceiptCleanup.shortList(hit.text),
-              ),
-            );
-          }
-        }
+        incoming[number] = ReceiptInput(ledger, text);
         // Yield between images. Only the extracted fields survive this call.
         if (results.length > 1) await WidgetsBinding.instance.endOfFrame;
       }
       if (!ready) return;
       images += results.length;
-      rows.addAll(incoming);
+      inputs.addAll(incoming);
+      for (final item in incoming.entries) {
+        rows.addAll(forImage(item.key, item.value.quick));
+      }
       flagMatches();
       external = external || shared;
       unawaited(organize());
@@ -350,6 +346,7 @@ class _ReceiptReviewState extends State<_ReceiptReview> {
     if (!ready || busy || reading) return;
     final selected = rows.where((r) => r.selected && !r.needsReview).toList();
     if (selected.isEmpty) return;
+    request.cancel();
     setState(() {
       ++generation;
       organizing = false;
@@ -747,7 +744,8 @@ class _ReceiptReviewState extends State<_ReceiptReview> {
     final details = [
       if (images > 1) en ? 'Image ${row.image}' : '图 ${row.image}',
       if (row.corrected || row.scan?.hasDate == true) stamp(dateAt(e.day)),
-      if (row.corrected || row.scan?.hasTime == true) e.time,
+      if ((row.corrected || row.scan?.hasTime == true) && e.time.isNotEmpty)
+        e.time,
       if (e.subtype.isNotEmpty && e.subtype != e.title)
         context.uiLabel(e.subtype),
       if (row.scan != null || row.corrected)

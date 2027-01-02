@@ -267,7 +267,11 @@ class _VoucherState extends State<_Voucher>
                                       SizedBox(
                                         height: 18 * textScale,
                                         child: fitText(
-                                          '${item.time}   ·   ${widget.owner.nameOf(item.account)}',
+                                          item.dateOnly
+                                              ? widget.owner.nameOf(
+                                                  item.account,
+                                                )
+                                              : '${item.time}   ·   ${widget.owner.nameOf(item.account)}',
                                           type(12.5, color: context.secondary),
                                           alignment: Alignment.centerLeft,
                                         ),
@@ -655,9 +659,13 @@ class _LedgerLine extends StatelessWidget {
                         ? '逾期 ${-e.day} 天'
                         : '${e.day} 天后'}')
             : e.transfer
-            ? '$day ${e.time}'
+            ? e.dated(day)
             : page == 3
             ? shortDate(date)
+            : e.dateOnly
+            ? (page == 1
+                  ? (memo.isEmpty ? owner.nameOf(e.account) : memo)
+                  : (memo.isEmpty ? day : '$day  ·  $memo'))
             : stamped
             ? e.time
             : '${page == 1 ? '' : '$day '}${e.time}${memo.isEmpty ? '' : '  ·  $memo'}');

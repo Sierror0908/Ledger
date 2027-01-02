@@ -50,7 +50,7 @@ extension _ClassicReceipts on _OverviewState {
     final available = purchase.raw - book.refunded(purchase.id);
     var amount = available,
         day = 0,
-        time = clockTime(),
+        time = manualTime,
         account = purchase.account;
     final credits = source.existingCredits(purchase).toList();
     Entry? credit;
@@ -74,7 +74,7 @@ extension _ClassicReceipts on _OverviewState {
                     item.title,
                     () => Navigator.pop(ctx, item),
                     detail:
-                        '${stamp(dateAt(item.day))} ${item.time} · ${_refundAccount(ctx, item.account)}',
+                        '${item.dated(stamp(dateAt(item.day)))} · ${_refundAccount(ctx, item.account)}',
                     value: visibleCash(item.raw, item.unit),
                   );
                 },
@@ -143,11 +143,11 @@ extension _ClassicReceipts on _OverviewState {
                       });
                     }
                   }, value: book.nameOf(account)),
-                  _ServiceRow('退款时间', () async {
+                  _ServiceRow(time.isEmpty ? '退款日期' : '退款时间', () async {
                     final result = await classicDay(
                       day,
                       time,
-                      ctx.uiLabel('退款时间'),
+                      ctx.uiLabel(time.isEmpty ? '退款日期' : '退款时间'),
                     );
                     if (ctx.mounted && result != null) {
                       refresh(() {
@@ -156,7 +156,7 @@ extension _ClassicReceipts on _OverviewState {
                         error = null;
                       });
                     }
-                  }, value: '${stamp(dateAt(day))} $time'),
+                  }, value: '${stamp(dateAt(day))} $time'.trimRight()),
                 ]),
                 if (credits.isNotEmpty)
                   _ServiceRow('关联已有收入', () async {
@@ -247,7 +247,7 @@ extension _ClassicReceipts on _OverviewState {
               : '支出';
           final label = book.labelOf(e);
           final date = dateAt(e.day);
-          final dateCaption = '${shortDate(date)} ${week(date)} ${e.time}';
+          final dateCaption = e.dated('${shortDate(date)} ${week(date)}');
           final direction = '${book.nameOf(e.account)} → ${book.nameOf(e.to)}';
           final price = visibleCash(e.raw.abs(), e.unit);
           final foreign = e.unit != book.base;
@@ -501,7 +501,10 @@ extension _ClassicReceipts on _OverviewState {
                   ),
                 if (e.billPrice case final price?)
                   _BillLine('账单原价', visibleCash(price.raw, price.unit)),
-                _BillLine('时间', '${date.year}年$dateCaption'),
+                _BillLine(
+                  e.dateOnly ? '日期' : '时间',
+                  '${date.year}年$dateCaption',
+                ),
                 if (e.note.isNotEmpty) _BillLine('备注', e.note),
                 if (e.occurrence.isNotEmpty)
                   _BillLine('计划日期', e.occurrence.split('@').last),
@@ -568,7 +571,11 @@ extension _ClassicReceipts on _OverviewState {
                                   ),
                                   const SizedBox(height: 4),
                                   fitText(
-                                    selected ? '这一笔' : item.time,
+                                    selected
+                                        ? '这一笔'
+                                        : item.dateOnly
+                                        ? item.title
+                                        : item.time,
                                     type(12, color: ctx.secondary),
                                   ),
                                   const SizedBox(height: 13),

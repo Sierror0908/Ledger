@@ -205,15 +205,15 @@ void main() {
       await t.binding.handlePopRoute();
       await t.pumpAndSettle();
       expect(find.text('漏记了怎么办？'), findsNothing);
-      expect(find.textContaining('识别中 · 支付成功页'), findsOneWidget);
+      expect(find.textContaining('支付成功页已连接'), findsOneWidget);
       env.failRead = true;
       await _paymentChanged(t);
       expect(find.textContaining('暂时无法读取支付记录'), findsOneWidget);
-      expect(find.textContaining('识别中'), findsNothing);
+      expect(find.textContaining('已连接'), findsNothing);
       env.failRead = false;
       await tapPayment(t, find.byIcon(Icons.refresh_rounded).last);
       expect(find.textContaining('暂时无法读取支付记录'), findsNothing);
-      expect(find.textContaining('识别中 · 支付成功页'), findsOneWidget);
+      expect(find.textContaining('支付成功页已连接'), findsOneWidget);
       expect(env.calls, everyElement('paymentRead'));
       expect(t.takeException(), isNull);
     },
@@ -255,6 +255,146 @@ void main() {
   }
 
   testWidgets(
+    'system accessibility alone is not consent; a result-only setup can recover in place',
+    (t) async {
+      final env = PaymentFixture()..screenEnabled = true;
+      await env.start(t);
+      await _openPaymentSettings(t);
+      await tapPayment(t, id('payment-notices'));
+      String status() => t.widget<Text>(id('payment-status')).data!;
+      expect(status(), '未开启');
+      await tapPayment(t, id('notice-wx'));
+      expect(status(), '已授权，未启用');
+      expect(env.settings['screen'], isFalse);
+      expect(env.settings['notifications'], isFalse);
+      await tapPayment(t, id('payment-next'));
+      expect(find.textContaining('无障碍服务可读取屏幕'), findsOneWidget);
+      await tapPayment(t, find.text('同意并开启').last);
+      expect(status(), '支付成功页未连接');
+      expect(env.settings['screen'], isTrue);
+      expect(env.settings['notifications'], isFalse);
+      expect(id('payment-auto'), findsNothing);
+      expect(id('payment-recent'), findsNothing);
+      expect(env.calls, isNot(contains('paymentScreenSettings')));
+      final grant = env.settings['grant'];
+      await tapPayment(t, id('payment-next'));
+      expect(env.calls.last, 'paymentScreenSettings');
+      env.screen = true;
+      await _paymentChanged(t);
+      expect(status(), '支付成功页已连接');
+      expect(find.text('暂无回执'), findsOneWidget);
+      await tapPayment(t, id('payment-recent'));
+      expect(find.textContaining('近一小时没收到回执'), findsOneWidget);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      env.queue.add({...env.row('e'), 'grant': grant});
+      await _paymentChanged(t);
+      expect(id('payment-inbox'), findsOneWidget);
+      await tapPayment(t, id('payment-inbox'));
+      expect(find.text('小满食堂'), findsOneWidget);
+      expect(env.ledger.book.records, isEmpty);
+      expect(env.calls, isNot(contains('paymentSettings')));
+      expect(env.settings['grant'], grant);
+    },
+  );
+  testWidgets(
+    'image fallback is opt-in, survives system access repair and does not grant auto posting',
+    (t) async {
+      final env = PaymentFixture()..screen = true;
+      env.ledger.book.accounts.add(Account('c', '午餐卡', 9000));
+      await env.start(t);
+      await _openPaymentSettings(t);
+      await tapPayment(t, id('payment-notices'));
+      await tapPayment(t, id('notice-wx'));
+      await tapPayment(t, id('payment.screen'));
+      await tapPayment(t, find.text('同意并开启'));
+      expect(env.settings['notifications'], isFalse);
+      final grant = env.settings['grant'];
+      await tapPayment(t, id('payment-pictures'));
+      await tapPayment(t, find.text('取消').last);
+      expect(env.settings['grant'], grant);
+      expect(env.settings['pictures'], isFalse);
+      await tapPayment(t, id('payment-pictures'));
+      await tapPayment(t, find.text('同意并开启'));
+      expect(env.settings['pictures'], isTrue);
+      env.screen = false;
+      await _paymentChanged(t);
+      expect(find.text('支付成功页未授权'), findsOneWidget);
+      expect(find.text('已暂停'), findsOneWidget);
+      await tapPayment(t, id('payment.screen.access'));
+      expect(env.calls.last, 'paymentScreenSettings');
+      env.screen = true;
+      await _paymentChanged(t);
+      expect(find.text('支付成功页已连接'), findsOneWidget);
+      expect(find.text('已暂停'), findsNothing);
+      expect(find.text('绑定付款账户'), findsOneWidget);
+      await tapPayment(t, id('payment-auto'));
+      await tapPayment(t, find.text('午餐卡').last);
+      expect(env.ledger.book.options['payment.wx.account'], 'c');
+      expect(env.ledger.book.options['payment.auto'], isFalse);
+      expect(env.settings['pictures'], isTrue);
+      expect(env.settings['notifications'], isFalse);
+      expect(env.ledger.book.balance('c'), 9000);
+      expect(env.calls, isNot(contains('paymentSettings')));
+    },
+  );
+  testWidgets(
+    'a checkout that closed early offers a local screenshot once without recording',
+    (t) async {
+      final env = PaymentFixture()..screen = true;
+      await env.start(t, configured: true);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      env.recent = 'unreadable';
+      await _paymentChanged(t);
+      expect(find.text('未读到付款结果'), findsNothing);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpAndSettle();
+      expect(find.text('未读到付款结果'), findsOneWidget);
+      await tapPayment(t, find.text('截图补记'));
+      await _paymentChanged(t);
+      expect(find.text('未读到付款结果'), findsNothing);
+      expect(env.ledger.book.balance('c'), 9000);
+      expect(env.ledger.book.records, isEmpty);
+      expect(env.calls, everyElement('paymentRead'));
+      await _openPaymentSettings(t);
+      await tapPayment(t, id('payment-notices'));
+      for (final (code, text) in [
+        ('unsupportedResult', '暂不支持此页面'),
+        ('unverifiedNotification', '通知未确认付款'),
+        ('unverifiedTransfer', '未确认转出'),
+        ('incomplete', '回执不完整'),
+      ]) {
+        env.recent = code;
+        await _paymentChanged(t);
+        expect(
+          find.descendant(of: id('payment-recent'), matching: find.text(text)),
+          findsOneWidget,
+        );
+      }
+    },
+  );
+  testWidgets(
+    'reconnecting a mismatched grant leaves capture off until approved again',
+    (t) async {
+      final env = PaymentFixture()..screen = true;
+      await env.start(t, configured: true);
+      env.settings['grant'] = 'f' * 32;
+      env.queue.add(env.row('a'));
+      await _paymentChanged(t);
+      await _openPaymentSettings(t);
+      await tapPayment(t, id('payment-notices'));
+      expect(find.text('重新绑定本机'), findsOneWidget);
+      expect(id('payment-inbox'), findsOneWidget);
+      await tapPayment(t, id('payment-next'));
+      expect(env.settings['screen'], isFalse);
+      expect(env.settings['notifications'], isFalse);
+      expect(env.ledger.book.options['payment.auto'], isFalse);
+      expect(env.ledger.book.options['payment.wx.account'], 'c');
+      expect(env.ledger.book.records, isEmpty);
+      expect(env.queue, hasLength(1));
+    },
+  );
+  testWidgets(
     'granted and disconnected waits without opening settings or changing consent',
     (t) async {
       final env = PaymentFixture()
@@ -268,20 +408,26 @@ void main() {
         findsOneWidget,
       );
       await tapPayment(t, id('payment-notices'));
-      expect(find.textContaining('支付通知已授权，等待连接'), findsOneWidget);
-      expect(find.textContaining('识别中'), findsNothing);
-      expect(find.textContaining('支付通知尚未授权'), findsNothing);
+      expect(find.text('未连接，重新开启'), findsOneWidget);
+      expect(find.textContaining('已连接'), findsNothing);
+      expect(
+        find.descendant(
+          of: id('payment.notifications.access'),
+          matching: find.text('去授权'),
+        ),
+        findsNothing,
+      );
       expect(id('payment.notifications.access'), findsOneWidget);
       expect(env.calls, everyElement('paymentRead'));
       await tapPayment(t, id('payment.notifications.access'));
       expect(env.calls.where((m) => m == 'paymentSettings'), hasLength(1));
       env.notificationConnected = true;
       await _paymentChanged(t);
-      expect(find.textContaining('识别中 · 支付通知 · 自动入账'), findsOneWidget);
+      expect(find.textContaining('支付通知已连接'), findsOneWidget);
       expect(id('payment.notifications.access'), findsNothing);
       env.notificationConnected = false;
       await _paymentChanged(t);
-      expect(find.textContaining('支付通知已授权，等待连接'), findsOneWidget);
+      expect(find.text('未连接，重新开启'), findsOneWidget);
       expect(env.calls.where((m) => m == 'paymentSettings'), hasLength(1));
       expect(env.calls, isNot(contains('paymentConfig')));
       expect(env.ledger.book.options['payment.grant'], grant);
@@ -305,13 +451,13 @@ void main() {
         findsOneWidget,
       );
       await tapPayment(t, id('payment-notices'));
-      expect(find.textContaining('识别中 · 支付成功页 · 自动入账'), findsOneWidget);
-      expect(find.textContaining('支付通知已授权，等待连接'), findsOneWidget);
+      expect(find.textContaining('支付成功页已连接'), findsOneWidget);
+      expect(find.text('未连接，重新开启'), findsOneWidget);
       await tapPayment(t, id('payment.notifications'));
       expect(env.settings['notifications'], isFalse);
       expect(env.settings['screen'], isTrue);
-      expect(find.textContaining('等待连接'), findsNothing);
-      expect(find.textContaining('识别中 · 支付成功页 · 先核对'), findsOneWidget);
+      expect(find.text('未连接，重新开启'), findsNothing);
+      expect(find.textContaining('支付成功页已连接'), findsOneWidget);
       expect(find.text('可撤销'), findsOneWidget);
       await tapPayment(t, id('payment.notifications'));
       expect(find.textContaining('读取所有通知'), findsOneWidget);
@@ -330,11 +476,11 @@ void main() {
       await env.start(t, configured: true);
       await _openPaymentSettings(t);
       await tapPayment(t, id('payment-notices'));
-      expect(find.textContaining('识别中 · 支付通知 · 自动入账'), findsOneWidget);
+      expect(find.textContaining('支付通知已连接'), findsOneWidget);
       env.notificationConnected = false;
       env.queue.add({...env.row('9', page: false), 'outgoing': true});
       await _paymentChanged(t);
-      expect(find.textContaining('支付通知已授权，等待连接'), findsOneWidget);
+      expect(find.text('未连接，重新开启'), findsOneWidget);
       expect(id('payment-inbox'), findsOneWidget);
       expect(env.queue, hasLength(1));
       expect(env.ledger.book.records, isEmpty);
@@ -357,8 +503,14 @@ void main() {
       await t.pumpAndSettle();
       await tapPayment(t, id('action-自动记账'));
       expect(find.textContaining('转账待对方收款'), findsOneWidget);
-      expect(find.textContaining('识别中 · 支付成功页'), findsOneWidget);
-      expect(find.textContaining('支付通知尚未授权'), findsOneWidget);
+      expect(find.textContaining('支付成功页已连接'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: id('payment.notifications.access'),
+          matching: find.text('去授权'),
+        ),
+        findsOneWidget,
+      );
       expect(env.ledger.book.records, isEmpty);
       expect(env.ledger.book.balance('c'), 9000);
       expect(env.calls, isNot(contains('paymentConsume')));
@@ -457,7 +609,7 @@ void main() {
       await tapPayment(t, id('payment.screen'));
       expect(env.settings['screen'], isFalse);
       expect(env.settings['pictures'], isFalse);
-      expect(find.textContaining('无障碍已连接，请在下方开启'), findsOneWidget);
+      expect(find.text('开启支付成功页'), findsOneWidget);
       expect(env.calls, isNot(contains('paymentSettings')));
       expect(env.ledger.book.records, isEmpty);
     },

@@ -739,12 +739,7 @@ extension _ClassicComposer on _ComposerState {
       } else {
         await owner.changeCategory(c);
       }
-      if (!mounted) return;
-      refresh(() {
-        if (cat.hidden || book.category(cat.parent)?.hidden == true) {
-          cat = options.firstOrNull ?? cat;
-        }
-      });
+      refreshCategorySelection();
     }
 
     final body = owner.studio
@@ -1575,7 +1570,7 @@ extension _ClassicComposer on _ComposerState {
                   flex: day.abs() > 1 && !narrow ? 14 : 11,
                   child: pill(
                     'date',
-                    '${dayName(day)} $time',
+                    dateCaption,
                     editTime,
                     hold: reviewing ? null : configure,
                     glyph: narrow && !plan && !transfer

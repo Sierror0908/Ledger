@@ -10,6 +10,7 @@ import 'bills_test.dart' show hit, by;
 
 import 'package:ledger/period.dart';
 import 'package:ledger/storage.dart';
+import 'package:ledger/statement_import.dart';
 
 import 'recovery_test.dart' show isolated, personal, expense;
 
@@ -263,6 +264,107 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => setBookDay(DateTime(2028, 2, 1)));
   tearDown(() => setBookDay(sampleDay));
+
+  test(
+    'v4 with no source ID retains quotes and separates restore from append',
+    () async {
+      final data = _fixture()..['isDemo'] = true;
+      data['cungen4'].remove('book');
+      data['txns'].add(_row('credit', 'income', 'refund', 2.75));
+      final text = '\ufeff${jsonEncode(data)}';
+      final restored = await Library.importPreview(text);
+      expect(restored.book.demo, isTrue);
+      expect(restored.book.records, hasLength(5));
+      expect(restored.counts?.transfers, 2);
+      final b = LedgerBook.blank()..accounts.add(Account('a', '北门测试卡', 10000));
+      final batch = await previewStatement(b, text);
+      expect(batch.fromSample, true);
+      expect(batch.book.demo, false);
+      expect(batch.book.balance('a'), 10000);
+      expect(batch.book.plans, isEmpty);
+      expect(
+        batch.book.records.values.every((e) => e.occurrence.isEmpty),
+        true,
+      );
+      expect(batch.skipped, {
+        StatementSkip.debt: 1,
+        StatementSkip.transfer: 1,
+        StatementSkip.refund: 1,
+      });
+      expect(batch.entries, hasLength(2));
+      expect(batch.unbound, 2);
+      final foreign = batch.entries.singleWhere((e) => e.unit == 'USD');
+      expect((foreign.raw, foreign.fen), (123, 876));
+      expect(foreign.bookedRates, isNotNull);
+      expect(foreign.exactCny, isNotNull);
+      final persisted = decodeBook(encodeBook(batch.book));
+      expect(StatementPreview.read(persisted, text).duplicates, 2);
+      expect(b.records, isEmpty);
+      data['cungen4']['book'] = false;
+      await expectLater(_load(data), throwsA(isA<MigrationError>()));
+    },
+  );
+
+  test('common CSV and JSON variants preserve civil dates, minor units and direction', () {
+    final b = LedgerBook.blank();
+    const csv =
+        '\ufeffpreamble,export\r\n"Date";"Type";"Amount";"Currency";"Title";"Budgeted"\r\n'
+        '2027/1/2;Expense;"1,230.05";USD;Museum;No\r\n'
+        '2027/1/2;Expense;"1,230.05";USD;Museum;No\r\n'
+        '2027-01-03T00:00:00.123456+08:00;Income;230;JPY;Tip;Yes\r\n'
+        '2027-01-04;Transfer;10.00;USD;Fund;No\r\n'
+        '2027-01-04;Refund;10.00;USD;Return;No\r\n'
+        '2027-01-04;Expense;2.05;JPY;Food;Yes\r\n'
+        '2027-02-29;Income;10.00;CNY;Other;Yes';
+    final batch = StatementPreview.read(b, csv);
+    expect(batch.entries, hasLength(3));
+    expect(batch.entries.first.dateOnly, true);
+    expect(batch.entries.first.excludeBudget, true);
+    expect(batch.entries.first.raw, 123005);
+    expect(batch.entries.last.raw, 230);
+    expect(batch.entries.last.time, '00:00');
+    expect(batch.entries.last.income, true);
+    expect(batch.skipped, {
+      StatementSkip.date: 1,
+      StatementSkip.amount: 1,
+      StatementSkip.transfer: 1,
+      StatementSkip.refund: 1,
+    });
+    final persisted = decodeBook(encodeBook(batch.book));
+    expect(persisted.records.values.where((e) => e.dateOnly), hasLength(2));
+    expect(StatementPreview.read(persisted, csv).duplicates, 3);
+    final tsv = StatementPreview.read(
+      b,
+      '日期\t时间\t商户名称\t收支类型\t交易金额(元)\n2027年1月2日\t7:08\t测试食堂\t支出\t-8.90',
+    );
+    expect((tsv.entries.single.time, tsv.entries.single.fen), ('07:08', 890));
+    final data = {
+      'date': '2027-1-2',
+      'type': 'expense',
+      'amount': 12.3,
+      'title': '测试',
+      'currency': 'CNY',
+    };
+    final json = StatementPreview.read(
+      b,
+      jsonEncode({
+        'records': [
+          data,
+          {...data, 'category': '还款'},
+          {...data, 'status': '待支付'},
+          {...data, 'time': '24:09'},
+          {...data, 'currency': 'UNKNOWN'},
+        ],
+      }),
+    );
+    expect(json.entries.single.fen, 1230);
+    expect(json.skipped, {
+      StatementSkip.debt: 1,
+      StatementSkip.pending: 1,
+      StatementSkip.date: 1,
+      StatementSkip.currency: 1,
+    });
+  });
 
   test('explicit import recognizes v4 and leaves recovery and native export strict', () async {
     final data = _fixture();
@@ -914,6 +1016,176 @@ void main() {
       }
       expect(lib.replacements, 1);
       expect(lib.book.records.length, 4);
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'import conflict review switches each row independently and cancels without writing',
+    (t) async {
+      final lib = _PreviewLibrary();
+      lib.book.accounts.add(Account('a', '卡甲', 10000));
+      lib.book.add(
+        Entry(
+          0,
+          '12:30',
+          '咖啡店',
+          1800,
+          Kind.food,
+          account: 'a',
+          categoryId: 'food',
+        ),
+      );
+      const csv =
+          '交易时间,交易对方,收/支,金额,账户\n'
+          '2028-02-01 10:20:00,午餐,支出,4.00,\n'
+          '2028-02-01 12:30:00,咖啡店,支出,18.00,卡甲';
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        device,
+        (call) async => call.method == 'pickStatement' ? csv : null,
+      );
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 646);
+      t.platformDispatcher.textScaleFactorTestValue = 1.2;
+      addTearDown(() {
+        t.view.reset();
+        t.platformDispatcher.clearAllTestValues();
+        messenger.setMockMethodCallHandler(device, null);
+        device.setMethodCallHandler(null);
+      });
+      bool selected(String key) =>
+          t
+              .widget<Semantics>(
+                find
+                    .ancestor(of: by(key), matching: find.byType(Semantics))
+                    .first,
+              )
+              .properties
+              .selected ==
+          true;
+      await t.pumpWidget(Ledger(library: lib));
+      await t.pumpAndSettle();
+      await hit(t, by('dock-search'));
+      await hit(t, find.text('全部设置'));
+      await hit(t, find.text('数据与备份'));
+
+      await hit(t, by('backup-append'));
+      expect(find.text('保留已有流水，先预览查重。'), findsOneWidget);
+      expect(find.text('CSV、JSON 或存根 v4 明文备份'), findsOneWidget);
+      await hit(t, by('import-file'));
+      await _waitForPreview(t, find.text('核对 2 笔相似流水'));
+      expect(find.byType(SegmentedButton<bool>), findsNothing);
+      expect(selected('import-conflict-0-match'), isTrue);
+      expect(selected('import-conflict-1-match'), isTrue);
+      await hit(t, by('import-conflict-0-keep'));
+      expect(selected('import-conflict-0-keep'), isTrue);
+      expect(selected('import-conflict-1-match'), isTrue);
+      await hit(t, by('import-review-cancel'));
+      expect(find.text('导入到示例账本？'), findsNothing);
+      expect(lib.replacements, 0);
+      expect(lib.book.records, hasLength(2));
+      expect(lib.book.balance('a'), 8200);
+      expect(t.takeException(), isNull);
+
+      await hit(t, by('backup-append'));
+      await hit(t, by('import-file'));
+      await _waitForPreview(t, find.text('核对 2 笔相似流水'));
+      expect(selected('import-conflict-0-match'), isTrue);
+      expect(selected('import-conflict-1-match'), isTrue);
+      await hit(t, by('import-conflict-0-keep'));
+      expect(selected('import-conflict-0-keep'), isTrue);
+      expect(selected('import-conflict-1-match'), isTrue);
+      await hit(t, by('import-conflict-1-keep'));
+      expect(selected('import-conflict-0-keep'), isTrue);
+      expect(selected('import-conflict-1-keep'), isTrue);
+      await hit(t, by('import-conflict-0-match'));
+      expect(selected('import-conflict-0-match'), isTrue);
+      expect(selected('import-conflict-0-keep'), isFalse);
+      expect(selected('import-conflict-1-keep'), isTrue);
+      expect(selected('import-conflict-1-match'), isFalse);
+      await hit(t, by('import-review-continue'));
+      await _waitForPreview(t, find.text('导入到示例账本？'));
+      expect(find.text('新增 1 笔 · 重复 1 笔'), findsOneWidget);
+      expect(lib.replacements, 0);
+      expect(lib.book.records, hasLength(2));
+      expect(lib.book.balance('a'), 8200);
+      await hit(t, find.text('导入'));
+      expect(lib.replacements, 1);
+      expect(lib.book.records, hasLength(3));
+      expect(
+        lib.book.records.values.where((e) => e.title == '午餐'),
+        hasLength(1),
+      );
+      expect(
+        lib.book.records.values.where((e) => e.title == '咖啡店'),
+        hasLength(2),
+      );
+      expect(lib.book.balance('a'), 6400);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'import conflict review fits English narrow screen without overflow',
+    (t) async {
+      final lib = _PreviewLibrary();
+      lib.preferences['language'] = 'en';
+      lib.book.accounts.add(Account('a', 'Card A', 10000));
+      lib.book.add(
+        Entry(
+          0,
+          '12:30',
+          'Coffee',
+          1800,
+          Kind.food,
+          account: 'a',
+          categoryId: 'food',
+        ),
+      );
+      const csv =
+          'Date,Title,Type,Amount,Account\n'
+          '2028-02-01 10:20:00,午餐,Expense,4.00,\n'
+          '2028-02-01 12:30:00,Coffee,Expense,18.00,Card A';
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        device,
+        (call) async => call.method == 'pickStatement' ? csv : null,
+      );
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 646);
+      t.platformDispatcher.textScaleFactorTestValue = 1.2;
+      addTearDown(() {
+        t.view.reset();
+        t.platformDispatcher.clearAllTestValues();
+        messenger.setMockMethodCallHandler(device, null);
+        device.setMethodCallHandler(null);
+      });
+      await t.pumpWidget(Ledger(library: lib));
+      await t.pumpAndSettle();
+      await hit(t, by('dock-search'));
+      await hit(t, find.text('All settings'));
+      await hit(t, find.text('Data & backups'));
+      await hit(t, by('backup-append'));
+      expect(
+        find.text('Keeps existing entries. Preview duplicates first.'),
+        findsOneWidget,
+      );
+      expect(find.text('CSV, JSON or plain Cungen v4'), findsOneWidget);
+      await hit(t, by('import-file'));
+      await _waitForPreview(t, find.text('Review 2 possible matches'));
+      expect(find.byType(SegmentedButton<bool>), findsNothing);
+      expect(find.text('Match'), findsNWidgets(2));
+      expect(find.text('Keep both'), findsNWidgets(2));
+      await hit(t, by('import-conflict-0-keep'));
+      await hit(t, by('import-conflict-0-match'));
+      await hit(t, by('import-review-cancel'));
+      expect(lib.replacements, 0);
+      expect(lib.book.records, hasLength(2));
+      expect(t.takeException(), isNull);
       await t.pumpWidget(const SizedBox.shrink());
       await t.pumpAndSettle();
     },

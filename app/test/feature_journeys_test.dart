@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ledger/book.dart';
 import 'package:ledger/main.dart' show Ledger, Overview, device;
+import 'package:ledger/services.dart' show Online, OnlineServices;
 import 'package:material_ui/material_ui.dart' hide Flow;
 
 import 'overview_test.dart' show boot;
@@ -29,6 +30,46 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(finder.last);
     await t.pumpAndSettle();
+  }
+
+  Future<List<Json>> speechSession(
+    WidgetTester t,
+    String transcript,
+    FutureOr<String> reply, {
+    bool grantSpeech = true,
+  }) async {
+    final sent = <Json>[];
+    deviceMock(
+      (call) async => switch (call.method) {
+        'dictate' => transcript,
+        'serviceToken' =>
+          call.arguments['operation'] == 'exists' ? true : 'mock-credential',
+        _ => null,
+      },
+    );
+    await boot(
+      t,
+      classic: true,
+      size: const Size(360, 735),
+      transport: (_, _, body) async {
+        sent.add(jsonDecode(body!['messages'].last['content']) as Json);
+        return {
+          'choices': [
+            {
+              'message': {'content': await reply},
+            },
+          ],
+        };
+      },
+    );
+    final dynamic host = t.state(find.byType(Overview));
+    final online = host.online as OnlineServices;
+    online.prefs['model.deepseek'] = 'deepseek-v4-flash';
+    online.setAllowed(Online.chat, true);
+    online.selectVoice(null);
+    if (grantSpeech) online.prefs['speechCleanup'] = online.speechScope;
+    expect(online.canCleanSpeech, grantSpeech);
+    return sent;
   }
 
   testWidgets('quick dictation and the entry mic share an editable draft', (
@@ -103,61 +144,94 @@ void main() {
       expect(b.records, hasLength(n + 1));
     },
   );
-  for (final photo in [false, true]) {
-    testWidgets(
-      'uncertain ${photo ? "screenshot" : "voice"} retains a blank, correctable amount',
-      (t) async {
-        deviceMock(
-          (call) async => switch (call.method) {
-            'dictate' => '昨天午饭三十八块地铁六元',
-            'pickReceipts' => ['支付成功\n商家：西门餐厅\n¥38.00\n¥6.00'],
-            _ => null,
-          },
-        );
-        await boot(t, classic: true, size: const Size(360, 680));
-        final b = book(t), n = b.records.length;
-        for (final k in ['tab-2', photo ? 'entry-screenshot' : 'entry-voice']) {
-          await press(t, find.byKey(Key(k)));
-        }
-        if (photo) {
-          await press(t, find.byKey(const Key('receipt-pick')));
-          await press(t, find.byKey(const Key('receipt-edit-0')));
-        }
-        expect(find.byKey(const Key('intake-price-3800')), findsOneWidget);
-        await press(t, find.byKey(const Key('key-完成')));
-        expect(b.records, hasLength(n));
-        await press(t, find.byKey(const Key('intake-price-600')));
-        await press(t, find.byKey(const Key('key-完成')));
-        if (photo) {
-          expect(b.records, hasLength(n));
-          await press(t, find.byKey(const Key('receipt-save')));
-        }
-        expect(b.records, hasLength(n + 1));
-        expect(b.records.values.last.raw, 600);
-        expect(b.records.values.last.day, photo ? 0 : -1);
-        expect(b.records.values.last.title, photo ? '西门餐厅' : '地铁');
-        if (!photo) expect(b.records.values.last.categoryId, 'train');
-        expect(t.takeException(), isNull);
-      },
+  testWidgets('an uncertain screenshot retains a blank, correctable amount', (
+    t,
+  ) async {
+    deviceMock(
+      (call) async => call.method == 'pickReceipts'
+          ? ['支付成功\n商家：西门餐厅\n¥38.00\n¥6.00']
+          : null,
     );
-  }
+    await boot(t, classic: true, size: const Size(360, 680));
+    final b = book(t), n = b.records.length;
+    for (final k in [
+      'tab-2',
+      'entry-screenshot',
+      'receipt-pick',
+      'receipt-edit-0',
+    ]) {
+      await press(t, find.byKey(Key(k)));
+    }
+    expect(find.byKey(const Key('intake-price-3800')), findsOneWidget);
+    await press(t, find.byKey(const Key('key-完成')));
+    expect(b.records, hasLength(n));
+    await press(t, find.byKey(const Key('intake-price-600')));
+    await press(t, find.byKey(const Key('key-完成')));
+    expect(b.records, hasLength(n));
+    await press(t, find.byKey(const Key('receipt-save')));
+    final saved = b.records.values.skip(n).single;
+    expect((saved.raw, saved.day, saved.title), (600, 0, '西门餐厅'));
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('multi-entry dictation stops before any online request', (
+    t,
+  ) async {
+    const transcript = '昨天早餐八块，今天地铁三块';
+    final sent = await speechSession(t, transcript, '[]');
+    final b = book(t), n = b.records.length;
+    for (final k in ['tab-2', 'entry-voice']) {
+      await press(t, find.byKey(Key(k)));
+    }
+    expect(sent, isEmpty);
+    expect(find.text('多笔账单请分开说'), findsOneWidget);
+    expect(find.text('重说'), findsNothing);
+    expect(find.text('改文字'), findsNothing);
+    await press(t, find.text('知道了'));
+    expect(find.byKey(const Key('key-完成')), findsNothing);
+    expect(find.byKey(const Key('tab-2')).hitTestable(), findsOneWidget);
+    expect(find.byKey(const Key('receipt-save')), findsNothing);
+    expect(b.records, hasLength(n));
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('a multi-row response never replaces the quick single entry', (
+    t,
+  ) async {
+    const transcript = '昨天早餐八块';
+    final sent = await speechSession(
+      t,
+      transcript,
+      '[{"title":"早餐","amount":"八块","date":"昨天","account":"","category":"餐饮","flow":"支出"},'
+      '{"title":"地铁","amount":"三块","date":"今天","account":"","category":"交通","flow":"支出"}]',
+    );
+    final b = book(t), n = b.records.length;
+    for (final k in ['tab-2', 'entry-voice']) {
+      await press(t, find.byKey(Key(k)));
+    }
+    expect(sent.single, {'转写': transcript});
+    expect(find.byKey(const Key('intake-suggest')), findsNothing);
+    expect(find.byKey(const Key('receipt-save')), findsNothing);
+    expect(b.records, hasLength(n));
+    await press(t, find.byKey(const Key('key-完成')));
+    final saved = b.records.values.skip(n).single;
+    expect((saved.raw, saved.day, saved.income), (800, -1, false));
+  });
+
   testWidgets(
-    'an offline suggestion is optional and cannot modify money or date',
+    'an online speech suggestion is optional and preserves money and date',
     (t) async {
-      deviceMock(
-        (call) async => switch (call.method) {
-          'dictate' => '前天在学校门口那家吃了碗荞麦凉面十八块五',
-          'semanticSuggest' => '荞麦凉面',
-          _ => null,
-        },
+      const transcript = '前天在学校门口那家吃了碗荞麦凉面十八块五';
+      final sent = await speechSession(
+        t,
+        transcript,
+        '[{"title":"荞麦凉面","amount":"十八块五","date":"前天","account":"","category":"餐饮","flow":"支出"}]',
       );
-      await boot(t, classic: true, size: const Size(360, 735));
-      final dynamic host = t.state(find.byType(Overview));
-      host.prefs['speechCleanup'] = 'local-v1';
       final b = book(t), n = b.records.length;
       for (final k in ['tab-2', 'entry-voice', 'intake-suggest']) {
         await press(t, find.byKey(Key(k)));
       }
+      expect(sent.single, {'转写': transcript});
       expect(b.records, hasLength(n));
       await press(t, find.byKey(const Key('key-完成')));
       final e = b.records.values.last;
@@ -169,27 +243,19 @@ void main() {
     t,
   ) async {
     final later = Completer<String>();
-    var sent = 0;
-    deviceMock((call) async {
-      if (call.method == 'dictate') return '学校附近那家荞麦凉面十八块';
-      if (call.method == 'semanticSuggest') {
-        sent++;
-        return await later.future;
-      }
-      return null;
-    });
-    await boot(t, classic: true, size: const Size(360, 730));
-    final dynamic host = t.state(find.byType(Overview));
-    host.prefs['speechCleanup'] = 'local-v1';
+    const transcript = '学校附近那家荞麦凉面十八块';
+    final sent = await speechSession(t, transcript, later.future);
     for (final k in ['tab-2', 'entry-voice']) {
       await t.tap(find.byKey(Key(k)));
       await t.pump();
       await t.pump(const Duration(milliseconds: 550));
     }
     await t.pump(const Duration(milliseconds: 550));
-    expect(sent, 1);
+    expect(sent.single, {'转写': transcript});
     await t.tap(find.byKey(const Key('key-7')));
-    later.complete('荞麦凉面');
+    later.complete(
+      '[{"title":"荞麦凉面","amount":"十八块","date":"","account":"","category":"餐饮","flow":"支出"}]',
+    );
     await t.pumpAndSettle();
     expect(find.byKey(const Key('intake-suggest')), findsNothing);
     await press(t, find.byKey(const Key('key-完成')));
@@ -197,34 +263,34 @@ void main() {
   });
 
   testWidgets(
-    'missing amount can enable the optional model through a checked file',
+    'a missing amount stays editable and sending requires a separate speech grant',
     (t) async {
-      final events = <String>[];
-      deviceMock((call) async {
-        events.add(call.method);
-        return switch (call.method) {
-          'dictate' => '昨天想记一下荞麦凉面',
-          'semanticReady' => false,
-          'pickSemantic' => true,
-          'semanticSuggest' => '荞麦凉面',
-          _ => null,
-        };
-      });
-      await boot(t, classic: true, size: const Size(360, 735));
+      const transcript = '昨天想记一下荞麦凉面';
+      final sent = await speechSession(
+        t,
+        transcript,
+        '[{"title":"荞麦凉面","amount":"十八块","date":"昨天","account":"","category":"餐饮","flow":"支出"}]',
+        grantSpeech: false,
+      );
       final dynamic host = t.state(find.byType(Overview));
-      for (final key in [
-        'tab-2',
-        'entry-voice',
-        'entry-cleanup',
-        'speech-local',
-        'semantic-file',
-      ]) {
+      final online = host.online as OnlineServices;
+      online.prefs['receiptCleanup'] = online.receiptScope;
+      final b = book(t), count = b.records.length;
+      for (final key in ['tab-2', 'entry-voice', 'entry-cleanup']) {
         await press(t, find.byKey(Key(key)));
       }
-      expect(events, contains('pickSemantic'));
-      expect(events, isNot(contains('semanticInstall')));
-      expect(host.prefs['speechCleanup'], 'local-v1');
-      expect(find.byKey(const Key('key-完成')), findsOneWidget);
+      expect(sent, isEmpty);
+      expect(online.canCleanSpeech, isFalse);
+      await press(t, find.byKey(const Key('speech-online')));
+      expect(online.canCleanSpeech, isTrue);
+      expect(sent.single, {'转写': transcript});
+      expect(find.byKey(const Key('intake-suggest')), findsNothing);
+      await press(t, find.byKey(const Key('key-完成')));
+      expect(b.records, hasLength(count));
+      await press(t, find.byKey(const Key('key-7')));
+      await press(t, find.byKey(const Key('key-完成')));
+      expect(b.records, hasLength(count + 1));
+      expect(b.records.values.last.raw, 700);
     },
   );
   testWidgets('purchase details record, open and reverse a refund', (t) async {

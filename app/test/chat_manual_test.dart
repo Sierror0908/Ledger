@@ -14,6 +14,16 @@ import 'package:material_ui/material_ui.dart';
 import 'overview_test.dart' show boot;
 
 void main() {
+  test(
+    'bill alerts route to reminder settings independently of payment access',
+    () {
+      for (final label in ['免打扰', '同日合并', '逐笔提醒', '自动入账通知']) {
+        expect(searchLedgerHelp(label), 'reminder');
+        expect(localGuide('怎么开启$label？'), 'reminder');
+      }
+    },
+  );
+
   test('every search command is documented, with navigation only', () {
     // Commands are declared by a private UI extension. Catch renamed targets
     // and new commands without publishing that extension or opening each one.
@@ -62,7 +72,7 @@ void main() {
       expect(help.$2, contains('按住底部加号'));
     }
     expect(localGuide('如何使用语音快速整理'), 'speech');
-    expect(localGuide('怎么安装 Qwen3 端侧模型'), 'speech');
+    expect(localGuide('怎么设置语音整理'), 'speech');
   });
 
   test(
@@ -77,6 +87,7 @@ void main() {
         'transferFee': '跨币种转账手续费',
         'note': '填写备注',
         'date': '补记昨天',
+        'dateOnly': '只记日期',
         'draft': '找回草稿',
         'edit': '编辑流水',
         'delete': '删除一笔记录',
@@ -90,11 +101,13 @@ void main() {
         'correction': '语音草稿改错字',
         'speechPack': '下载语音识别包',
         'capture': '语音与图片',
-        'speech': '下载端侧模型',
+        'speech': '语音整理怎么开',
         'speechOnline': '语音整理用独立的 API',
         'receiptCleanup': '图片识别怎么改成在线整理',
         'screenshot': '导入支付截图',
         if (paymentCaptureEnabled) 'automatic': '微信支付通知记账',
+        if (paymentCaptureEnabled) 'paymentMissed': '京东微信支付没触发',
+        if (paymentCaptureEnabled) 'paymentSupplement': '截图补记',
         if (paymentCaptureEnabled) 'paymentConnection': '支付通知一直等待连接',
         'stopBilling': '关闭自动续费',
         if (paymentCaptureEnabled) 'paymentPictures': '图片补识别',
@@ -234,6 +247,10 @@ void main() {
       ('替换账本', SettingPage.data, '完整 JSON'),
       ('语音与图片', SettingPage.cleanup, '语音整理'),
       if (paymentCaptureEnabled) ('支付自动记账', SettingPage.payments, '人民币消费'),
+      if (paymentCaptureEnabled) ('云闪付自动记账', SettingPage.payments, '逐笔核对'),
+      if (paymentCaptureEnabled) ('云闪付为什么逐笔核对', SettingPage.payments, '实际扣款卡'),
+      if (paymentCaptureEnabled) ('购物应用怎么识别', SettingPage.payments, '选择应用'),
+      if (paymentCaptureEnabled) ('美团外卖付款重复', SettingPage.payments, '已记过'),
       if (paymentCaptureEnabled) ('微信转账没反应', SettingPage.payments, '待对方收款不入账'),
       ('周期账单没有自动扣', SettingPage.recurring, '不会发起扣款'),
     ]) {
@@ -250,7 +267,6 @@ void main() {
       for (final (term, topic) in [
         ('自动记账', 'automatic'),
         ('支付自动记账', 'automatic'),
-        ('微信转账没反应', 'automatic'),
         ('支付成功页', 'automatic'),
         ('支付通知等待连接', 'paymentConnection'),
         ('图片补识别', 'paymentPictures'),
@@ -268,13 +284,58 @@ void main() {
     },
   );
 
+  test(
+    'payment problems and missing receipts lead to available entry points',
+    () {
+      for (final (term, topic) in [
+        ('京东微信支付没触发', 'paymentMissed'),
+        ('转账怎么没识别', 'paymentMissed'),
+        ('微信转账没反应', 'paymentMissed'),
+        ('截图补记', 'paymentSupplement'),
+        ('账单补记', 'paymentSupplement'),
+        ('支付成功页截图补记在哪里', 'paymentSupplement'),
+      ]) {
+        final expected = paymentCaptureEnabled ? topic : 'screenshot';
+        expect(searchLedgerHelp(term), expected, reason: term);
+        expect(localGuide(term), expected, reason: term);
+        final reply = ledgerHelp[expected]!;
+        if (paymentCaptureEnabled) {
+          expect(reply.$1, SettingPage.payments.command);
+          expect(reply.$2, contains('截图补记'));
+          expect(reply.$2, contains('个人账本'));
+          expect(reply.$2, contains('最近流水'));
+        } else {
+          expect(reply.$1, '图片识别');
+          expect(reply.$2, isNot(contains('自动记账')));
+        }
+      }
+      for (final term in ['怎么用截图记账', '支付通知截图在哪里导入', '支付成功页截图怎么记账']) {
+        expect(localGuide(term), 'screenshot', reason: term);
+      }
+      expect(localGuide('周期账单到期自动记账没触发'), 'billing');
+      expect(localGuide('怎么打开账单提醒'), 'reminder');
+      expect(localGuide('怎么转账'), 'transfer');
+      expect(localGuide('京东微信支付没触发，帮我记 40 元'), isNull);
+    },
+  );
+
   test('permission and transfer guidance spells out the limits', () {
     for (final (query, expected) in [
       ('语音会上传什么？', ['转写全文', '金额', '不发送录音或账本']),
-      ('图片在线整理会发送什么？', ['本机识别', '3 个', '候选词', '不上传图片、识别全文、金额或账本']),
-      ('语音和图片会上传什么？', ['转写全文', '含金额', '3 个', '不发送原图、录音或账本']),
+      (
+        '图片在线整理会发送什么？',
+        ['本机识别', '筛选后的账单文字', '金额、日期、消费对象、付款方式和个人信息', '不上传原图和账本'],
+      ),
+      ('语音和图片会上传什么？', ['转写全文', '含金额', '筛选后的账单文字', '不发送原图、录音或账本']),
+      ('语音怎么一次记多笔？', ['本机规则', '在线整理', '一次记一笔', '多笔请分开说']),
+      ('语音在线整理可以一次记多笔吗？', ['一次记一笔', '多笔请分开说', '确认后才入账']),
+      ('如何用语音记账', ['一次说一笔', '多笔请分开说', '上滑取消']),
+      ('截图怎么拆分多笔？', ['一笔或多笔草稿', '核对后再入账']),
+      ('其他应用分享的图片会上传吗？', ['核对页点「在线整理」才会发送文字', '快速整理']),
       if (paymentCaptureEnabled)
-        ('微信转账没反应', ['设置 → 自动记账', '支付成功页', '需核对', '仅显示在聊天中', '手动记']),
+        ('微信转账没反应', ['设置 → 自动记账', '跳回商家', '聊天里', '待对方收款不入账', '核对']),
+      if (paymentCaptureEnabled)
+        ('截图补记', ['设置 → 自动记账 → 截图补记', '本机识别', '无需开启自动识别']),
       if (paymentCaptureEnabled) ('支付通知显示等待连接是什么意思？', ['已授权', '通知使用权', '避免重复']),
       ('怎么关闭订阅自动扣款？', ['支付渠道', '无法代办', '暂停']),
       ('周期账单没有自动扣', ['周期账单', '起始日期', '更多设置', '到期自动记一笔', '不会发起扣款']),
@@ -330,6 +391,8 @@ void main() {
     ('怎么调整报告布局？', 'layout-report'),
     if (paymentCaptureEnabled) ('如何开启支付成功页？', 'payment-personal'),
     if (paymentCaptureEnabled) ('微信转账没反应', 'payment-personal'),
+    if (paymentCaptureEnabled) ('京东微信支付没触发', 'payment-personal'),
+    if (paymentCaptureEnabled) ('截图补记', 'payment-personal'),
     ('如何编辑随手记？', 'quick-add'),
     ('分类在哪里？', 'add-category'),
     ('周期账单没有自动扣', 'bill-auto'),

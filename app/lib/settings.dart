@@ -8,6 +8,11 @@ extension _ClassicSettings on _OverviewState {
     SettingPage page,
   ) => switch (page) {
     SettingPage.setup => (LucideIcons.list_checks, 'setup-settings', setupPage),
+    SettingPage.dateOnly => (
+      Icons.calendar_today_outlined,
+      'date-only-entries',
+      _chooseEntryPrecision,
+    ),
     SettingPage.book => (
       LucideIcons.layout_grid,
       'book-settings',
@@ -93,6 +98,43 @@ extension _ClassicSettings on _OverviewState {
     SettingPage.about => (LucideIcons.info, 'about-settings', aboutPage),
   };
 
+  Future<bool> _savePreference(String name, dynamic value) async {
+    if (!mounted) return false;
+    final had = prefs.containsKey(name);
+    final prior = prefs[name];
+    final ledger = book;
+    change(() => prefs[name] = value, local: true);
+    final saving = persist(settingsOnly: true);
+    final request = writeNumber;
+    final ok = await saving;
+    if (!mounted || !identical(book, ledger)) return false;
+    if (ok ||
+        request != writeNumber ||
+        widget.library?.failedStage == WriteStage.backup) {
+      return true;
+    }
+    change(() {
+      if (had) {
+        prefs[name] = prior;
+      } else {
+        prefs.remove(name);
+      }
+    }, local: true);
+    notice(context.uiLabel('保存失败，请重试'));
+    return false;
+  }
+
+  // Search and assistant links may open a choice, never flip a switch.
+  Future<void> _chooseEntryPrecision() async {
+    final selected = await choice<bool>(context.uiLabel('记账时间'), [
+      (false, context.uiLabel('日期与时间')),
+      (true, context.uiLabel('只记日期')),
+    ], current: dateOnlyEntries);
+    if (mounted && selected != null && selected != dateOnlyEntries) {
+      await _savePreference('dateOnlyEntries', selected);
+    }
+  }
+
   // All entry points reuse the same destination. Visiting a preference
   // dismisses its suggestion, never turns on the feature.
   Future<void> visitSetting(SettingPage page) async {
@@ -138,6 +180,8 @@ extension _ClassicSettings on _OverviewState {
         : null;
     var api = onlineReply();
     var filter = '';
+    bool? pendingDateOnly;
+    VoidCallback? redrawDateOnly;
     await preferenceScreen('设置', (ctx, refresh) {
       Widget destination(SettingPage page) {
         Widget row({String value = '', Widget? trailing}) => settingRow(
@@ -160,6 +204,63 @@ extension _ClassicSettings on _OverviewState {
           trailing: trailing,
         );
         switch (page) {
+          case SettingPage.dateOnly:
+            final (icon, key, _) = _setting(page);
+            final helpLabel = ctx.english ? 'About Date only' : '只记日期说明';
+            final helpText = ctx.english
+                ? 'When on, new entries only pick a date without a time. Tap the date to add a time for one entry. Existing entries stay as they are.'
+                : '开启后，记账只选日期，无需填写具体时间。需要时，点日期可为这一笔添加时间。已有流水不变。';
+            final helpAction = Tooltip(
+              message: helpLabel,
+              excludeFromSemantics: true,
+              child: IconButton(
+                key: const Key('date-only-help'),
+                constraints: const BoxConstraints.tightFor(
+                  width: 48,
+                  height: 48,
+                ),
+                icon: Icon(
+                  Icons.info_outline_rounded,
+                  size: 18,
+                  color: ctx.secondary,
+                  semanticLabel: helpLabel,
+                ),
+                onPressed: () => _showPageHelp(page.title, [
+                  (ctx.english ? 'New manual entries' : '手动记账', helpText),
+                ]),
+              ),
+            );
+            return StatefulBuilder(
+              builder: (rowCtx, redraw) {
+                redrawDateOnly = () {
+                  if (rowCtx.mounted) redraw(() {});
+                };
+                return _ServiceRow(
+                  page.title,
+                  () async {
+                    if (pendingDateOnly != null ||
+                        !mounted ||
+                        !rowCtx.mounted) {
+                      return;
+                    }
+                    final before = dateOnlyEntries;
+                    pendingDateOnly = before;
+                    redrawDateOnly?.call();
+                    try {
+                      await _savePreference('dateOnlyEntries', !before);
+                    } finally {
+                      pendingDateOnly = null;
+                      redrawDateOnly?.call();
+                    }
+                  },
+                  key: Key(key),
+                  icon: icon,
+                  on: pendingDateOnly ?? dateOnlyEntries,
+                  busy: pendingDateOnly != null,
+                  titleAction: helpAction,
+                );
+              },
+            );
           case SettingPage.setup:
             final pending = _setupReminders.length;
             return pending == 0 ? row() : row(trailing: _PendingCount(pending));
