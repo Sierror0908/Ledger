@@ -1,0 +1,30 @@
+name: 实现线索与交接
+description: 有原型、未完成的实现或需要别人接手的 PR。已有 Issue 请直接在原讨论中补充。
+title: "[交接] "
+labels: ["help wanted"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        仅分享思路也欢迎。请先确认可公开，不要上传安装包、真实账本、签名材料或未脱敏日志。安全问题按[安全说明](https://github.com/Sierror0908/Ledger/blob/main/SECURITY.md)处理。
+  - type: textarea
+    id: progress
+    attributes:
+      label: 目标、当前进度与已有工作
+      description: 说明用户场景、对应版本和涉及模块。有公开的 Issue、PR、分支或提交请附链接。没有代码也可写思路。
+    validations:
+      required: true
+  - type: textarea
+    id: checks
+    attributes:
+      label: 已验证和未验证的部分
+      description: 写明实际跑过的命令、结果和已知问题。没跑过请写未测试。
+    validations:
+      required: true
+  - type: textarea
+    id: remaining
+    attributes:
+      label: 下一步与验收条件
+      description: 哪些工作需要接手？原分支是否仍会改动？如何确认做完？
+    validations:
+      required: true

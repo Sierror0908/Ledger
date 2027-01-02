@@ -1,0 +1,35 @@
+name: 功能建议或使用疑问
+description: 说明想完成的事情。找不到某个功能也可以问。
+title: "[反馈] "
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 反馈类型
+      options:
+        - 希望增加或改善功能
+        - 找不到入口或需要使用说明
+        - 文档或翻译改进
+    validations:
+      required: true
+  - type: textarea
+    id: task
+    attributes:
+      label: 想完成什么，现在哪一步不方便
+      description: 写一个具体场景。可补充版本、渠道、入口和出现频率。只用虚构数据。
+      placeholder: 例如同一家店买过早餐和文具，翻看小票时很难区分。
+    validations:
+      required: true
+  - type: textarea
+    id: desired
+    attributes:
+      label: 什么结果对你有帮助
+      description: 有设想就写，也可以只提供问题。请不要上传真实账目。
+  - type: dropdown
+    id: involvement
+    attributes:
+      label: 希望怎么参与
+      options:
+        - 只提供反馈
+        - 可以帮助复测
+        - 想认领开发，先讨论范围

@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Sierror0908/Ledger/releases/download/v1.1.2/Ledger-1.1.2.apk"><strong>下载 APK · ARM64</strong></a>　·　<a href="https://sierror.lanzout.com/b0j25q14d">国内镜像</a>（5n00）　·　<a href="CHANGELOG.md">更新记录</a>　·　<a href="PRIVACY.md">隐私说明</a>　·　<a href="docs/build.md">参与开发</a>
+  <a href="https://github.com/Sierror0908/Ledger/releases/download/v1.1.2/Ledger-1.1.2.apk"><strong>下载 APK · ARM64</strong></a>　·　<a href="https://sierror.lanzout.com/b0j25q14d">国内镜像</a>（5n00）　·　<a href="CHANGELOG.md">更新记录</a>　·　<a href="PRIVACY.md">隐私说明</a>　·　<a href="CONTRIBUTING.md">参与开发</a>
 </p>
 
 <p align="center">
@@ -103,7 +103,9 @@ Excel 默认按自然月分表，也可按年或合并。点「汇总」中的�
 
 ## 开发与许可
 
-欢迎[提交 Issue](https://github.com/Sierror0908/Ledger/issues) 反馈问题或建议。如果愿意跟进评审和修改，请先阅读[贡献指南](CONTRIBUTING.md)，完成自查后再提交 PR。
+有问题、建议或只做了一半的尝试？先[查找已有讨论](https://github.com/Sierror0908/Ledger/issues)或[新建 Issue](https://github.com/Sierror0908/Ledger/issues/new/choose)。准备提交代码时，先读[贡献指南](CONTRIBUTING.md)。日常开发从 `dev` 开分支，PR 也选 `dev`。`main` 面向稳定版用户。
+
+[现状与计划](docs/roadmap.md) · [产品设计](DESIGN.md) · [代码地图](ARCHITECTURE.md) · [维护与发布](docs/maintainers.md)
 
 [构建与测试](docs/build.md) · [Android CI](.github/workflows/ci.yml) · [安全问题](SECURITY.md) · [第三方声明](NOTICE.md)
 
