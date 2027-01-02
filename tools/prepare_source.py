@@ -19,6 +19,11 @@ NATIVE_NOTICES = ('Apache-2.0.txt', 'ocr/NOTICE.txt',
                   'ONNXRuntime-LICENSE.txt', 'ONNXRuntime-ThirdPartyNotices.txt')
 FILES = {
     'LICENSE', '.gitignore', '.gitattributes', '.github/workflows/ci.yml',
+    'AGENTS.md', 'ARCHITECTURE.md', 'CONTRIBUTING.md', 'DESIGN.md',
+    'docs/roadmap.md', 'docs/maintainers.md', 'docs/review-1.0.2.md',
+    '.github/pull_request_template.md',
+    '.github/ISSUE_TEMPLATE/config.yml', '.github/ISSUE_TEMPLATE/01-bug.yml',
+    '.github/ISSUE_TEMPLATE/02-idea.yml', '.github/ISSUE_TEMPLATE/03-handoff.yml',
     'docs/build.md', 'docs/images/ledger.svg', 'docs/images/version.svg',
     'docs/images/android.svg', 'docs/images/flutter.svg', 'docs/images/license.svg',
     'docs/images/overview.png', 'docs/images/calendar.png', 'docs/images/report.png',
