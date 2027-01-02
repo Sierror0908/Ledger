@@ -1077,4 +1077,136 @@ void main() {
       expect(b.plans, isEmpty);
     },
   );
+
+  testWidgets(
+    'group ignore button hits on padded edges without collapsing and header taps collapse without ignoring',
+    (t) async {
+      final prefs = onlyPending({'budget', 'accounts', 'week', 'month'});
+      final book = LedgerBook.blank();
+      await mount(t, book, prefs);
+      await hit(t, by('setup-list'));
+
+      await hit(t, by('setup-budget'));
+      await pop(t);
+      checked('budget');
+      remaining('ledger', 1);
+      remaining('period', 2);
+
+      // Tapping the header title collapses the group without skipping pending items.
+      final ledgerHeader = by('setup-group-ledger');
+      final ledgerIgnore = by('setup-ignore-ledger');
+      final ledgerTitle = find.descendant(
+        of: ledgerHeader,
+        matching: find.text('记账'),
+      );
+      expect(ledgerTitle, findsOneWidget);
+      await t.tap(ledgerTitle);
+      await t.pumpAndSettle();
+      expect(by('setup-budget'), findsNothing);
+      expect(by('setup-accounts'), findsNothing);
+      expect(prefs['setup.skip.accounts'], isNot(true));
+
+      // Tapping the disclosure chevron re-expands without skipping pending items.
+      final chevron = find.descendant(
+        of: ledgerHeader,
+        matching: find.byIcon(Icons.chevron_right_rounded),
+      );
+      expect(chevron, findsOneWidget);
+      await t.tap(chevron);
+      await t.pumpAndSettle();
+      checked('budget');
+      expect(by('setup-accounts'), findsOneWidget);
+      expect(prefs['setup.skip.accounts'], isNot(true));
+
+      // Effective hit target is >= 48x48 while keeping the compact visual pill.
+      final ignoreRect = t.getRect(ledgerIgnore);
+      expect(ignoreRect.width, greaterThanOrEqualTo(48));
+      expect(ignoreRect.height, greaterThanOrEqualTo(48));
+      final pill = find.descendant(
+        of: ledgerIgnore,
+        matching: find.byType(Material),
+      );
+      expect(pill, findsOneWidget);
+      final pillRect = t.getRect(pill);
+      expect(pillRect.height, lessThan(ignoreRect.height));
+      expect(pillRect.top - ignoreRect.top, greaterThanOrEqualTo(4));
+
+      // Tap inside the top padded margin: fires ignore without collapsing the group.
+      await t.tapAt(Offset(ignoreRect.center.dx, ignoreRect.top + 2));
+      await t.pumpAndSettle();
+      expect(prefs['setup.skip.accounts'], isTrue);
+      expect(by('setup-accounts'), findsNothing);
+      checked('budget');
+      _completedGroup('ledger');
+      remaining('period', 2);
+      expect(prefs['setup.skip.week'], isNot(true));
+      expect(prefs['setup.skip.month'], isNot(true));
+
+      // Tap inside the bottom padded margin on the next group.
+      final periodIgnore = by('setup-ignore-period');
+      await Scrollable.ensureVisible(t.element(periodIgnore), alignment: .5);
+      await t.pumpAndSettle();
+      final periodRect = t.getRect(periodIgnore);
+      expect(periodRect.width, greaterThanOrEqualTo(48));
+      expect(periodRect.height, greaterThanOrEqualTo(48));
+      await t.tapAt(Offset(periodRect.center.dx, periodRect.bottom - 2));
+      await t.pumpAndSettle();
+      expect(prefs['setup.skip.week'], isTrue);
+      expect(prefs['setup.skip.month'], isTrue);
+      expect(by('setup-group-period'), findsNothing);
+      checked('budget');
+      expect(find.text('暂无待设置项'), findsOneWidget);
+      await pop(t);
+      expect(by('setup-list'), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'narrow English checklist keeps ignore edges reachable and isolated from group collapse',
+    (t) async {
+      final prefs = onlyPending({'budget', 'accounts', 'week', 'month'});
+      final book = LedgerBook.blank();
+      await mount(t, book, prefs, narrow: true, english: true);
+      await hit(t, by('setup-list'));
+
+      await hit(t, by('setup-budget'));
+      await pop(t);
+      checked('budget');
+      remaining('ledger', 1);
+      remaining('period', 2);
+
+      final ledgerIgnore = by('setup-ignore-ledger');
+      await Scrollable.ensureVisible(t.element(ledgerIgnore), alignment: .5);
+      await t.pumpAndSettle();
+      final ledgerRect = t.getRect(ledgerIgnore);
+      expect(ledgerRect.width, greaterThanOrEqualTo(48));
+      expect(ledgerRect.height, greaterThanOrEqualTo(48));
+
+      // Left edge tap (closest to group title) ignores without collapsing ledger.
+      await t.tapAt(Offset(ledgerRect.left + 2, ledgerRect.center.dy));
+      await t.pumpAndSettle();
+      expect(prefs['setup.skip.accounts'], isTrue);
+      expect(by('setup-accounts'), findsNothing);
+      checked('budget');
+      _completedGroup('ledger');
+      remaining('period', 2);
+
+      // Right edge tap (closest to count & chevron) ignores period without affecting ledger.
+      final periodIgnore = by('setup-ignore-period');
+      await Scrollable.ensureVisible(t.element(periodIgnore), alignment: .5);
+      await t.pumpAndSettle();
+      final periodRect = t.getRect(periodIgnore);
+      expect(periodRect.width, greaterThanOrEqualTo(48));
+      expect(periodRect.height, greaterThanOrEqualTo(48));
+      await t.tapAt(Offset(periodRect.right - 2, periodRect.center.dy));
+      await t.pumpAndSettle();
+      expect(prefs['setup.skip.week'], isTrue);
+      expect(prefs['setup.skip.month'], isTrue);
+      expect(by('setup-group-period'), findsNothing);
+      checked('budget');
+      expect(find.text('Nothing pending'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
 }

@@ -32,7 +32,7 @@ class _Face extends StatelessWidget {
         : '${rows.first.title} 等 ${rows.length} 笔';
     final date = dateAt(day);
     final subtitle =
-        '${shortDate(date)}   ${rows.length == 1 ? rows.first.time : week(date)}';
+        '${shortDate(date)}   ${rows.length == 1 && !rows.first.dateOnly ? rows.first.time : week(date)}';
     final single = rows.length == 1 ? rows.first : null;
     final neutral = !empty && !pending && rows.every((e) => !e.counts);
     final amount = single != null

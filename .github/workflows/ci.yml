@@ -57,6 +57,28 @@ jobs:
       - name: Compile Android ARM64 with a disposable test key
         working-directory: app
         run: flutter build apk --release --no-pub --target-platform android-arm64
+      - name: Check the normal build excludes payment services
+        working-directory: app
+        run: |
+          python3 -B - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          # Check AGP's final package input after all manifest overlays.
+          root = Path('build/app/intermediates/packaged_manifests/release')
+          manifests = list(root.rglob('AndroidManifest.xml'))
+          if not manifests:
+              raise SystemExit('Missing packaged release manifest')
+          android = '{http://schemas.android.com/apk/res/android}'
+          for manifest in manifests:
+              for service in ElementTree.parse(manifest).iter('service'):
+                  name = service.get(android + 'name', '')
+                  if (name.split('.')[-1] in {'PaymentListener', 'PaymentResultService'} or
+                          service.get(android + 'permission') in {
+                              'android.permission.BIND_NOTIFICATION_LISTENER_SERVICE',
+                              'android.permission.BIND_ACCESSIBILITY_SERVICE'}):
+                      raise SystemExit(f'Unexpected capture service in {manifest}: {name}')
+          PY
       - name: Check payment parsing and reminders
         shell: pwsh
         run: ./app/mobile.ps1 schedule -Offline

@@ -63,7 +63,9 @@ Json encodeEntry(
   'date':
       dates?.putIfAbsent(e.day, () => stamp(dateAt(e.day))) ??
       stamp(dateAt(e.day)),
-  'time': e.time,
+  // Keep HH:mm for older readers. Only the explicit marker omits the clock.
+  'time': e.dateOnly ? '00:00' : e.time,
+  if (e.dateOnly) 'dateOnly': true,
   'title': e.title,
   'fen': e.fen,
   if (e.exactCny != null) 'exactCny': e.exactCny!._encoded,
@@ -137,6 +139,12 @@ Entry decodeEntry(
     throw const FormatException('报价状态无效');
   }
   final planned = flow == Flow.planned;
+  final time = _str(j, 'time');
+  if (time.isEmpty ||
+      j.containsKey('dateOnly') && j['dateOnly'] is! bool ||
+      j['dateOnly'] == true && (planned || time != '00:00')) {
+    throw const FormatException('时间不正确');
+  }
   final intent = planned ? Flow.values.byName(_str(j, 'intent')) : flow;
   final transfer = intent == Flow.transfer;
   if ([
@@ -169,7 +177,7 @@ Entry decodeEntry(
   }
   final result = Entry(
     date,
-    _str(j, 'time'),
+    j['dateOnly'] == true ? '' : time,
     _str(j, 'title'),
     fen,
     Kind.values.byName(_str(j, 'kind')),

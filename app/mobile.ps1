@@ -36,6 +36,15 @@ function Test-LedgerSchedule {
     $tests = @('android/app/src/test/kotlin/dev/sierror/ledger/BillScheduleTest.kt','android/app/src/test/kotlin/dev/sierror/ledger/PaymentParserTest.kt')
     $production += 'android/app/src/main/kotlin/dev/sierror/ledger/SpeechArchive.kt'
     $production += 'android/app/src/main/kotlin/dev/sierror/ledger/PaymentResult.kt'
+    $production += 'android/app/src/main/kotlin/dev/sierror/ledger/ImportText.kt'
+    $tests += 'android/app/src/test/kotlin/dev/sierror/ledger/ImportTextTest.kt'
+    $production += 'android/app/src/main/kotlin/dev/sierror/ledger/ExportGate.kt'
+    $production += 'android/app/src/main/kotlin/dev/sierror/ledger/BillNotices.kt'
+    $tests += 'android/app/src/test/kotlin/dev/sierror/ledger/LockExportNoticeTest.kt'
+    $production += 'android/app/src/main/kotlin/dev/sierror/ledger/PaymentWindow.kt'
+    $tests += 'android/app/src/test/kotlin/dev/sierror/ledger/PaymentWindowTest.kt'
+    $tests += 'android/app/src/test/kotlin/dev/sierror/ledger/PaymentChannelsTest.kt'
+    $tests += 'android/app/src/test/kotlin/dev/sierror/ledger/PaymentResultScenariosTest.kt'
     $production += 'android/app/src/main/kotlin/dev/sierror/ledger/SpeechSources.kt'
     $production += 'android/app/src/main/kotlin/dev/sierror/ledger/SpeechDownload.kt'
     $tests += 'android/app/src/test/kotlin/dev/sierror/ledger/SpeechSourcesTest.kt'
@@ -72,6 +81,10 @@ function Test-LedgerSchedule {
     $runtimePath += "$([IO.Path]::PathSeparator)$speechPath"
     java -cp $runtimePath dev.sierror.ledger.BillScheduleTestKt
     if ($LASTEXITCODE -ne 0) { throw 'Schedule checks failed.' }
+    java -cp $runtimePath dev.sierror.ledger.ImportTextTestKt
+    if ($LASTEXITCODE -ne 0) { throw 'Statement text decoding checks failed.' }
+    java -cp $runtimePath dev.sierror.ledger.LockExportNoticeTestKt
+    if ($LASTEXITCODE -ne 0) { throw 'Export authorization and notification checks failed.' }
     $packOptions = @()
     if ($SpeechPack) { $packOptions += (Resolve-Path -LiteralPath $SpeechPack).Path }
     if ($ModelScopePack) {

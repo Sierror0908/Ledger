@@ -481,9 +481,9 @@ class _PracticeTourState extends State<_PracticeTour> {
       en
           ? (
               'The + button',
-              'After the tour, tap to add or hold to speak with the voice pack installed.',
+              'Tap to add an entry. With the voice pack, hold to speak.',
             )
-          : ('底部的「＋」', '引导结束后，轻点记一笔。装好语音包后可长按说话'),
+          : ('底部的「＋」', '轻点记一笔，装好语音包后可长按说话'),
     _Lesson.calendar when owner.calendar.level == 0 =>
       en
           ? ('Pick a month', 'Tap a month or spread two fingers to zoom in.')
@@ -509,11 +509,8 @@ class _PracticeTourState extends State<_PracticeTour> {
           : ('这期花了多少', '沿曲线左右拖，比较两期累计支出'),
     _Lesson.wallet =>
       en
-          ? (
-              'Add an account',
-              'After the tour, tap + at the top right of Wallet.',
-            )
-          : ('添加账户', '引导结束后，点钱包右上角的「＋」'),
+          ? ('Add an account', 'Tap + at the top right of Wallet.')
+          : ('添加账户', '点钱包右上角的「＋」'),
     _Lesson.assistant =>
       en
           ? (

@@ -1,4 +1,4 @@
 <resources>
     <string name="ledger_payment_result">Ledger · Payment results</string>
-    <string name="ledger_payment_result_detail">Reads supported WeChat Pay and Alipay results for the sources you enable. Optional image recognition uses the payment result window on supported devices. Processed locally, without saving images or controlling your screen.</string>
+    <string name="ledger_payment_result_detail">Checks payment results in the payment and shopping apps you select. Optional image recognition captures supported payment result windows. Processing stays on this device. No images are saved and the service never controls the screen.</string>
 </resources>

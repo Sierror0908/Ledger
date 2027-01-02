@@ -34,6 +34,8 @@ class Overview extends StatefulWidget {
 class _OverviewState extends State<Overview>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   bool get classic => widget.classic;
+  bool get dateOnlyEntries => prefs['dateOnlyEntries'] == true;
+  String get manualTime => dateOnlyEntries ? '' : clockTime();
   bool get studio => widget.studio;
   late LedgerBook book =
       widget.library?.book ??
@@ -87,14 +89,16 @@ class _OverviewState extends State<Overview>
       }
       return;
     }
-    if (!const {
-      'home',
-      'add',
-      'plans',
-      'report',
-      'budget',
-      'receiptImage',
-    }.contains(next)) {
+    final billNotice = next?.startsWith('notice:') == true;
+    if (!billNotice &&
+        !const {
+          'home',
+          'add',
+          'plans',
+          'report',
+          'budget',
+          'receiptImage',
+        }.contains(next)) {
       return;
     }
     // Only discard read-only navigation. An unnamed form, confirmation or
@@ -125,6 +129,10 @@ class _OverviewState extends State<Overview>
     if (atPlans) return;
     if (!root) {
       notice('请先完成当前操作');
+      return;
+    }
+    if (billNotice) {
+      await _openBillNotice(next!.substring('notice:'.length));
       return;
     }
     if (next == 'receiptImage') {
@@ -164,29 +172,71 @@ class _OverviewState extends State<Overview>
   bool _diskIssue = false;
   bool get diskIssue => _diskIssue;
   set diskIssue(bool failed) {
+    if (failed) {
+      _writes.recordFailure(
+        ledger: book,
+        stage: widget.library?.failedStage ?? WriteStage.book,
+      );
+    } else {
+      _writes.clearFailures();
+    }
+    _setDiskIssue(failed);
+  }
+
+  void _setDiskIssue(bool failed, [WriteStage? stage]) {
     _diskIssue = failed;
     message?.markNeedsBuild();
     widget.writeStatus?.value = failed
-        ? widget.library?.failedStage ?? WriteStage.book
+        ? stage ?? widget.library?.failedStage ?? WriteStage.book
         : null;
   }
 
-  int writeNumber = 0;
-  Future<bool> persist({bool settingsOnly = false}) async {
+  final _writes = WriteCoordinator();
+  int get writeNumber => _writes.writeNumber;
+  Future<bool> persist({bool settingsOnly = false, bool sync = true}) async =>
+      await _persistStage(settingsOnly: settingsOnly, sync: sync) == null;
+
+  Future<WriteStage?> _persistStage({
+    bool settingsOnly = false,
+    bool sync = true,
+  }) async {
     final lib = widget.library;
-    if (lib == null) return true;
-    final request = ++writeNumber;
-    bool ok = false;
+    if (lib == null) return null;
+    final ledger = book;
+    final ticket = _writes.begin(
+      ledger: ledger,
+      settingsOnly: !lib.willSaveFull(prefsOnly: settingsOnly),
+      sync: sync,
+      diskIssue: diskIssue,
+      hasPosted: _delivery.posted.isNotEmpty,
+    );
+    final posted = ticket.claimPosted ? _delivery.posted.toList() : null;
+    if (posted != null) _delivery.posted.clear();
+    WriteStage? failure;
     try {
-      ok = await lib.save(prefsOnly: settingsOnly && !diskIssue);
+      if (!await lib.save(prefsOnly: ticket.prefsOnly)) {
+        failure = lib.failedStage ?? WriteStage.book;
+      }
     } catch (_) {
-      ok = false;
+      failure = WriteStage.book;
     }
-    if (mounted && request == writeNumber && (diskIssue || !ok)) {
-      diskIssue = !ok;
+    final outcome = _writes.finish(
+      ticket,
+      failure: failure,
+      mounted: mounted,
+      currentLedger: book,
+      libraryLedger: lib.book,
+      currentDiskIssue: diskIssue,
+    );
+    if (outcome.diskIssue case final update?) {
+      _setDiskIssue(update.failed, update.stage);
     }
-    if (ok && request == writeNumber) syncPlatform(afterSave: true);
-    return ok;
+    if (outcome.syncPlatform) syncPlatform(afterSave: true);
+    if (posted != null && outcome.notifyRecurring) {
+      if (outcome.syncRemindersForPosted) unawaited(syncReminders());
+      unawaited(_notifyRecurring(posted, failure));
+    }
+    return failure;
   }
 
   // Drafts live beside the book, never in its journal. All removal paths
@@ -464,7 +514,11 @@ class _OverviewState extends State<Overview>
   DateTime get presentMonth =>
       studio ? monthOf(book.statement(0).start) : book.currentSummary;
   late DateTime month = presentMonth;
-  bool hidden = false, reduced = false, haptics = true;
+  final _hapticsState = ValueNotifier<bool>(true);
+  final _hapticsWrites = _PreferenceCommits();
+  bool get haptics => _hapticsState.value;
+  set haptics(bool value) => _hapticsState.value = value;
+  bool hidden = false, reduced = false;
   final unveiled = <String>{};
   double hero = 0;
   bool interrupted = false;
@@ -512,7 +566,9 @@ class _OverviewState extends State<Overview>
       if (old.$1 != hidden) prefs['hidden'] = hidden;
       if (old.$2 != reduced) prefs['reduced'] = reduced;
       if (old.$3 != haptics) prefs['haptics'] = haptics;
-      if (widget.library != null) device.invokeMethod<void>('privacy', hidden);
+      if (old.$1 != hidden && widget.library != null) {
+        device.invokeMethod<void>('privacy', hidden);
+      }
     }
     if (revision != book.revision || changed) {
       final write = persist(settingsOnly: revision == book.revision);
@@ -647,6 +703,7 @@ class _OverviewState extends State<Overview>
     _releaseSession.delay?.cancel();
     updateProgress.dispose();
     privacyEpoch.dispose();
+    _hapticsState.dispose();
     _chatRetention.dispose();
     detailDay.dispose();
     currentDay.dispose();
@@ -1935,7 +1992,7 @@ class _OverviewState extends State<Overview>
               style: type(15, weight: semibold),
             ),
             subtitle: Text(
-              '${shortDate(dateAt(item.day))}  ·  ${item.time}',
+              item.dated(shortDate(dateAt(item.day)), separator: '  ·  '),
               style: type(12, color: context.secondary),
               overflow: TextOverflow.ellipsis,
             ),

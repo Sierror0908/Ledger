@@ -1,11 +1,34 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart' show PlatformException;
+import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ledger/book.dart';
 import 'package:ledger/main.dart' show device;
 import 'package:ledger/services.dart';
+import 'package:ledger/storage.dart';
 import 'package:material_ui/material_ui.dart' hide Flow;
 
 import 'bills_test.dart' show by, hit, pop;
 import 'setup_checklist_test.dart' show mount, onlyPending;
+
+class _ControlledLibrary extends Library {
+  _ControlledLibrary(LedgerBook personalBook, Json initialPrefs)
+    : super(Directory('.')) {
+    sample = LedgerBook.showcase();
+    personal = personalBook;
+    demo = false;
+    preferences = initialPrefs;
+  }
+
+  Future<bool> Function({bool prefsOnly}) onSave = ({
+    bool prefsOnly = false,
+  }) async => true;
+
+  @override
+  Future<bool> save({bool prefsOnly = false}) => onSave(prefsOnly: prefsOnly);
+}
 
 Future<void> _open(WidgetTester t, String command) async {
   await hit(t, by('dock-search'));
@@ -106,6 +129,330 @@ void main() {
       expect(book.records, isEmpty);
     });
   });
+
+  testWidgets(
+    'one pending expansion, no optimistic selection or extra key reads',
+    (t) async {
+      await mount(t, book, prefs);
+      await _open(t, '语音与图片');
+      final pending = <Completer<bool>>[];
+      var reads = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(device, (call) async {
+            if (call.method == 'semanticReady') return true;
+            if (call.method != 'serviceToken') return null;
+            reads++;
+            final completer = Completer<bool>();
+            pending.add(completer);
+            return completer.future;
+          });
+      final voice = by('cleanup-voice');
+      final receipt = by('receipt-settings');
+      await t.tap(voice);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 220));
+      expect(reads, 1);
+      expect(by('speech-basic'), findsOneWidget);
+      expect(by('receipt-basic'), findsNothing);
+      expect(
+        find.descendant(of: voice, matching: find.byIcon(LucideIcons.mic)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: voice,
+          matching: find.byIcon(Icons.expand_more_rounded),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: receipt, matching: find.byIcon(LucideIcons.image)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: receipt,
+          matching: find.byIcon(Icons.expand_more_rounded),
+        ),
+        findsOneWidget,
+      );
+      final voiceOnline = by('speech-online');
+      expect(
+        find.descendant(
+          of: voiceOnline,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: voiceOnline,
+          matching: find.byIcon(LucideIcons.globe),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: voiceOnline,
+          matching: find.byIcon(Icons.check_rounded),
+        ),
+        findsNothing,
+      );
+
+      // Switching to the other group collapses voice immediately and ignores
+      // its late key result.
+      await t.tap(receipt);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 220));
+      expect(reads, 2);
+      expect(by('speech-basic'), findsNothing);
+      expect(by('receipt-basic'), findsOneWidget);
+      final receiptOnline = by('receipt-online');
+      expect(
+        find.descendant(
+          of: receiptOnline,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsOneWidget,
+      );
+      pending.first.complete(true);
+      await t.pump();
+      expect(
+        find.descendant(
+          of: receiptOnline,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: receiptOnline,
+          matching: find.byIcon(Icons.check_rounded),
+        ),
+        findsNothing,
+      );
+      pending.last.complete(false);
+      await t.pumpAndSettle();
+      _active('receipt-basic');
+      expect(by('speech-basic'), findsNothing);
+      await hit(t, by('receipt-local'));
+      _active('receipt-local');
+      expect(reads, 2);
+      expect(prefs['speechCleanup'], isNull);
+      expect(prefs['receiptCleanup'], 'local-v1');
+      await hit(t, receipt);
+      expect(by('receipt-local'), findsNothing);
+      expect(reads, 2);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'slow key read handles rapid collapse, back exit, and read failure retry',
+    (t) async {
+      prefs['model.deepseek'] = 'deepseek-v4-flash';
+      await mount(t, book, prefs);
+      await _open(t, '语音与图片');
+      final first = Completer<bool>();
+      final second = Completer<bool>();
+      var reads = 0;
+      var failRead = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(device, (call) async {
+            if (call.method == 'semanticReady') return false;
+            if (call.method != 'serviceToken') return null;
+            reads++;
+            if (failRead) throw PlatformException(code: 'keystore');
+            if (reads == 1) return first.future;
+            if (reads == 2) return second.future;
+            return true;
+          });
+
+      // Rapid expand then collapse invalidates the pending key read.
+      final voice = by('cleanup-voice');
+      await t.tap(voice);
+      await t.pump();
+      await t.tap(voice);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 220));
+      expect(by('speech-basic'), findsNothing);
+      first.complete(true);
+      await t.pumpAndSettle();
+      expect(by('speech-basic'), findsNothing);
+      expect(reads, 1);
+
+      // Popping the route while a key read is pending ignores the late result.
+      await t.tap(voice);
+      await t.pump();
+      await t.binding.handlePopRoute();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 320));
+      second.complete(true);
+      await t.pumpAndSettle();
+      expect(reads, 2);
+      expect(prefs['speechCleanup'], isNull);
+
+      // Key read failure shows retry state without marking online selected.
+      failRead = true;
+      await _open(t, '语音与图片');
+      await hit(t, by('cleanup-voice'));
+      expect(reads, 3);
+      final onlineRow = by('speech-online');
+      expect(
+        find.descendant(
+          of: onlineRow,
+          matching: find.textContaining('暂时无法读取密钥'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: onlineRow,
+          matching: find.byIcon(LucideIcons.globe),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: onlineRow,
+          matching: find.byIcon(Icons.check_rounded),
+        ),
+        findsNothing,
+      );
+      failRead = false;
+      await hit(t, onlineRow);
+      expect(reads, 4);
+      expect(
+        find.descendant(
+          of: onlineRow,
+          matching: find.textContaining('deepseek-v4-flash'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: onlineRow,
+          matching: find.byIcon(Icons.check_rounded),
+        ),
+        findsNothing,
+      );
+      expect(prefs[Online.chat.key], isNot(true));
+      expect(prefs['speechCleanup'], isNull);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'cleanup choice save failure rolls back and keeps other rows in place',
+    (t) async {
+      installed = true;
+      final lib = _ControlledLibrary(book, prefs);
+      var reads = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(device, (call) async {
+            if (call.method == 'semanticReady') return installed;
+            if (call.method == 'serviceToken') {
+              reads++;
+              return false;
+            }
+            return null;
+          });
+      await mount(t, lib.book, lib.preferences, library: lib);
+      await _open(t, '语音与图片');
+      await hit(t, by('cleanup-voice'));
+      expect(reads, 1);
+      final voiceRect = t.getRect(by('cleanup-voice'));
+      final basicRect = t.getRect(by('speech-basic'));
+      final onlineRect = t.getRect(by('speech-online'));
+      final receiptRect = t.getRect(by('receipt-settings'));
+
+      final pendingSave = Completer<bool>();
+      lib.onSave = ({bool prefsOnly = false}) => pendingSave.future;
+      await t.tap(by('speech-local'));
+      await t.pump();
+      expect(
+        find.descendant(
+          of: by('speech-local'),
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: by('speech-local'),
+          matching: find.byIcon(LucideIcons.sparkles),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: by('speech-basic'),
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsNothing,
+      );
+      _active('speech-basic');
+      expect(t.getRect(by('cleanup-voice')), voiceRect);
+      expect(t.getRect(by('speech-basic')), basicRect);
+      expect(t.getRect(by('speech-online')), onlineRect);
+      expect(t.getRect(by('receipt-settings')), receiptRect);
+      expect(reads, 1);
+
+      lib.failedStage = WriteStage.settings;
+      pendingSave.complete(false);
+      await t.pumpAndSettle();
+      expect(prefs['speechCleanup'], isNull);
+      _active('speech-basic');
+      expect(find.text('保存失败，请重试'), findsOneWidget);
+      await hit(t, find.text('保存失败，请重试'));
+      expect(reads, 1);
+
+      lib.failedStage = null;
+      lib.onSave = ({bool prefsOnly = false}) async => true;
+      await hit(t, by('speech-local'));
+      expect(prefs['speechCleanup'], 'local-v1');
+      _active('speech-local');
+      expect(reads, 1);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'short screen reduced motion expands cleanup visibly without extra scroll',
+    (t) async {
+      installed = true;
+      prefs['reduced'] = true;
+      await mount(t, book, prefs, dark: true);
+      t.view.physicalSize = const Size(320, 520);
+      await t.pumpAndSettle();
+      await _open(t, '语音与图片');
+      double scrollOffset() {
+        final scrollable = find.byType(SingleChildScrollView).last;
+        return t
+            .state<ScrollableState>(
+              find.descendant(
+                of: scrollable,
+                matching: find.byType(Scrollable),
+              ),
+            )
+            .position
+            .pixels;
+      }
+
+      expect(scrollOffset(), 0);
+      await hit(t, by('cleanup-voice'));
+      expect(by('speech-basic').hitTestable(), findsOneWidget);
+      expect(scrollOffset(), 0);
+      await hit(t, by('receipt-settings'));
+      expect(by('speech-basic'), findsNothing);
+      expect(by('receipt-basic').hitTestable(), findsOneWidget);
+      expect(t.getRect(by('receipt-basic')).bottom, lessThanOrEqualTo(520));
+      expect(scrollOffset(), 0);
+      await hit(t, by('receipt-settings'));
+      expect(by('receipt-basic'), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
 
   for (final dark in [false, true]) {
     testWidgets(
@@ -209,7 +556,8 @@ void main() {
             for (final entry in before.entries) {
               expect(
                 _rowLayout(t, '$item-${entry.key}'),
-                entry.value,
+                // Subtracting the scroll origin can differ by a rounding bit.
+                orderedEquals(entry.value.map(rectMoreOrLessEquals)),
                 reason: '$item-${entry.key}',
               );
             }
@@ -231,7 +579,7 @@ void main() {
       await _open(t, '语音整理');
       _active('speech-basic');
       expect(find.textContaining('转写全文'), findsOneWidget);
-      expect(find.textContaining('录音和账本不上传'), findsOneWidget);
+      expect(find.textContaining('仅发送转写全文（含金额）'), findsOneWidget);
       expect(by('speech-pack'), findsOneWidget);
       expect(by('receipt-basic'), findsNothing);
       await pop(t);
@@ -482,7 +830,7 @@ void main() {
       _active('receipt-basic');
       await hit(t, by('receipt-online'));
       expect(find.textContaining('api.deepseek.com'), findsWidgets);
-      expect(find.textContaining('原图、全文、金额和账本不上传'), findsNWidgets(2));
+      expect(find.textContaining('原图、全文、金额和账本不上传'), findsOneWidget);
       await hit(t, find.text('取消'));
       expect(online.canCleanReceipt, isFalse);
       expect(online.canCleanSpeech, isTrue);

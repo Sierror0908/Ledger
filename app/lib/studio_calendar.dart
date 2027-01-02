@@ -845,7 +845,7 @@ extension _StudioCalendar on _CalendarLedgerState {
           );
     return _StudioDayLine(
       time: bill ? '预计' : item.time,
-      detailed: detailed,
+      detailed: detailed && !item.dateOnly,
       last: last,
       sliver: paper,
       planned: bill,

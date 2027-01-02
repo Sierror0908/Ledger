@@ -3,6 +3,7 @@ package dev.sierror.ledger
 import android.accessibilityservice.AccessibilityService
 import androidx.annotation.RequiresApi
 import android.app.KeyguardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -26,14 +27,25 @@ class PaymentResultService : AccessibilityService() {
         fun settings(c: Context): Boolean = runCatching {
             c.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }.isSuccess
+
+        fun enabled(c: Context): Boolean = connected || runCatching {
+            val component = ComponentName(c, PaymentResultService::class.java)
+            Settings.Secure.getString(c.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                ?.split(':')?.any { ComponentName.unflattenFromString(it) == component } == true
+        }.getOrDefault(false)
     }
 
-    private class Visit(val pkg: String, val window: Int, val grant: String, val remittance: Boolean) {
-        var attempts = 0
+    private class Visit(val page: PaymentWindow, val grant: String) {
+        val pkg get() = page.pkg
+        val window get() = page.id
+        val reads = PaymentReads(page.container)
+        val failure = PaymentFailure()
         var checkedAt = 0L
+        var changedDuringRead = false
         var delivered = false
         var inspectedImage = false
         var waiting = false
+        @Volatile var ready: PaymentEvent? = null
     }
     private val main = Handler(Looper.getMainLooper())
     private val reader = Executors.newSingleThreadExecutor()
@@ -43,86 +55,151 @@ class PaymentResultService : AccessibilityService() {
 
     override fun onServiceConnected() {
         connected = true
-        configurationChanged = { cancel() }
+        configurationChanged = {
+            cancel()
+            updateSources()
+        }
+        updateSources()
         PaymentBuffer.changed?.invoke()
+    }
+
+    private fun updateSources() {
+        // Limit Android's event stream too. The per-read grant check remains
+        // authoritative if a device refuses dynamic service configuration.
+        val sources = listOf(PaymentParser.WX, PaymentParser.ALI, PaymentParser.UNION) +
+            PaymentParser.SHOPS.keys
+        val selected = sources.filter { PaymentBuffer.pageGrant(this, it) != null }
+        val info = serviceInfo ?: return
+        // An empty package filter would subscribe to every app.
+        info.packageNames = selected.ifEmpty { listOf(packageName) }.toTypedArray()
+        info.eventTypes = if (selected.isEmpty()) 0 else
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        runCatching { serviceInfo = info }
     }
 
     override fun onInterrupt() = cancel()
 
-    override fun onDestroy() {
+    private fun disconnect() {
+        if (!connected) return
         connected = false
         configurationChanged = null
         cancel()
-        reader.shutdown()
         PaymentBuffer.changed?.invoke()
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        disconnect()
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        disconnect()
+        reader.shutdown()
         super.onDestroy()
     }
 
-    private fun cancel() {
+    private fun cancel(ended: Boolean = false) {
+        // The main thread may receive a window change ahead of an already
+        // parsed result. Take only the complete, validated structured event,
+        // never a partial tree. Interrupts and grant changes discard both.
+        if (ended) visit?.let { v ->
+            if (current(v) && !accept(v, v.ready)) failure(v, "unreadable")
+        }
         visit = null
-        scheduled = false
+        scheduledAt = null
         main.removeCallbacks(inspect)
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        val pkg = event.packageName?.toString() ?: return
-        val grant = PaymentBuffer.pageGrant(this, pkg) ?: return
-        if (event.windowId < 0) return
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            val name = event.className?.toString() ?: return
-            if (!PaymentResults.supports(pkg, name)) {
-                if (event.windowId != visit?.window || !name.startsWith("android.")) cancel()
-                return
-            }
-            val remittance = PaymentResults.transferPage(pkg, name)
-            if (event.windowId != visit?.window || pkg != visit?.pkg || remittance != visit?.remittance) {
-                cancel()
-                visit = Visit(pkg, event.windowId, grant, remittance)
-            }
-        }
-        val v = visit ?: return
-        if (v.pkg != pkg || v.window != event.windowId || v.delivered || reading || scheduled) return
-        // Some checkout containers present the receipt in the same window
-        // after authentication. Throttle later content events, don't poll.
-        val elapsed = SystemClock.uptimeMillis() - v.checkedAt
-        schedule(if (v.attempts < 3) 210L else maxOf(210L, 1200L - elapsed))
+    private fun failure(v: Visit, code: String? = null) {
+        if (v.waiting || v.delivered) return
+        if (code != null) v.failure.observe(code)
+        v.failure.pending()?.let { PaymentBuffer.report(this, it) }
     }
 
-    private var scheduled = false
-    private fun schedule(delay: Long = 210L) {
-        if (scheduled) return
-        scheduled = true
-        main.postDelayed(inspect, delay)
+    override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        if (!connected) return
+        val pkg = event.packageName?.toString() ?: return
+        if (event.windowId < 0) return
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val grant = PaymentBuffer.pageGrant(this, pkg) ?: return
+            val name = event.className?.toString() ?: return
+            val page = PaymentWindow.open(pkg, event.windowId, name)
+            if (page == null) {
+                if (visit?.page?.isChild(pkg, event.windowId, name) == true) {
+                    refresh(pkg, event.windowId)
+                    return
+                }
+                cancel(ended = true)
+                if (PaymentResults.unsupportedResult(pkg, name) &&
+                    !getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
+                    PaymentBuffer.report(this, "unsupportedResult")
+                }
+                return
+            }
+            if (page != visit?.page || grant != visit?.grant) {
+                cancel(ended = true)
+                visit = Visit(page, grant)
+            }
+        }
+        refresh(pkg, event.windowId)
+    }
+
+    private fun refresh(pkg: String, window: Int) {
+        val v = visit ?: return
+        if (!v.page.sameSurface(pkg, window) || v.delivered || v.waiting) return
+        if (reading) {
+            v.changedDuringRead = true
+            return
+        }
+        schedule(v, changed = true)
+    }
+
+    private var scheduledAt: Long? = null
+    private fun schedule(v: Visit, changed: Boolean = false): Boolean {
+        val now = SystemClock.uptimeMillis()
+        val elapsed = now - v.checkedAt
+        val delay = v.reads.delay(elapsed, changed) ?: return false
+        val at = now + delay
+        if ((scheduledAt ?: Long.MAX_VALUE) <= at) return true
+        main.removeCallbacks(inspect)
+        scheduledAt = at
+        return main.postAtTime(inspect, at)
     }
     private fun current(v: Visit): Boolean = visit === v &&
         !getSystemService(KeyguardManager::class.java).isKeyguardLocked &&
         PaymentBuffer.pageGrant(this, v.pkg) == v.grant
 
     private fun inspect(v: Visit) {
-        scheduled = false
-        if (reading || !current(v)) return
+        scheduledAt = null
+        if (reading || v.delivered || !current(v)) return
         reading = true
-        v.attempts++
+        v.changedDuringRead = false
+        v.reads.begin()
         v.checkedAt = SystemClock.uptimeMillis()
         reader.execute {
             val nodes = runCatching { visibleFields(v) }.getOrNull()
-            val result = nodes?.let { PaymentResults.event(v.pkg, it, v.remittance) }
+            val result = runCatching { nodes?.let(v.page::parse) }.getOrNull()
+            if (result == null) v.failure.observe(
+                runCatching { v.page.failure(nodes) }.getOrDefault("incomplete")
+            )
+            val imageCandidate = result == null && !v.inspectedImage && v.reads.attempts >= 3 &&
+                Build.VERSION.SDK_INT >= 34 && PaymentBuffer.pictures(this) &&
+                runCatching { nodes?.let(v.page::mayReadImage) == true }.getOrDefault(false)
+            if (result != null && current(v)) v.ready = result
             main.post {
                 reading = false
                 if (current(v)) {
                     when {
-                        result is PaymentResult -> deliver(v,result)
-                        result === WaitingForCollection -> {
-                            if (!v.waiting) PaymentBuffer.waiting(this)
-                            v.waiting = true
-                        }
-                        nodes != null && !v.remittance && !PaymentResults.transferText(nodes) &&
-                            nodes.none { s -> s.any { it.isDigit() } } &&
-                            Build.VERSION.SDK_INT >= 34 &&
-                            !v.inspectedImage && PaymentBuffer.pictures(this) -> capture(v)
-                        v.attempts < 3 -> schedule()
+                        accept(v, v.ready) -> Unit
+                        schedule(v, changed = v.changedDuringRead) -> Unit
+                        imageCandidate && Build.VERSION.SDK_INT >= 34 -> capture(v)
+                        else -> failure(v)
                     }
-                } else visit?.let { if (current(it) && !it.delivered) schedule() }
+                } else visit?.let { next ->
+                    // A new result may have opened while the old read was
+                    // still in progress. Do not lose its first/only event.
+                    if (next !== v && current(next) && !next.delivered) schedule(next)
+                }
             }
         }
     }
@@ -131,20 +208,16 @@ class PaymentResultService : AccessibilityService() {
     private fun visibleFields(v: Visit): List<String>? {
         if (!current(v)) return null
         val root = rootInActiveWindow ?: return null
-        val fields = mutableListOf<String>()
-        var count = 0
+        val fields = PaymentNodeBuffer()
         fun walk(n: AccessibilityNodeInfo, depth: Int): Boolean {
             try {
-                if (++count > 120 || depth > 18 || n.childCount > 64 ||
+                if (visit !== v || !fields.enter(depth, n.childCount) ||
                     n.windowId != v.window || n.packageName?.toString() != v.pkg ||
                     n.isEditable || n.isPassword ||
                     (Build.VERSION.SDK_INT >= 34 && n.isAccessibilityDataSensitive)) return false
                 if (n.isVisibleToUser) {
-                    val s = (n.text ?: n.contentDescription)?.toString()?.trim()
-                    if (!s.isNullOrEmpty()) {
-                        if (s.length > 160) return false
-                        if (fields.lastOrNull() != s) fields.add(s)
-                    }
+                    val state = if (v.page.container && Build.VERSION.SDK_INT >= 30) n.stateDescription else null
+                    if (!fields.add(n.text, n.contentDescription, state)) return false
                 }
                 for (i in 0 until n.childCount) {
                     if (!walk(n.getChild(i) ?: return false, depth + 1)) return false
@@ -155,13 +228,25 @@ class PaymentResultService : AccessibilityService() {
             }
         }
         if (!walk(root,0)) return null
-        return PaymentResults.fields(fields, v.remittance)
+        return fields.finish()
+    }
+
+    private fun accept(v: Visit, event: PaymentEvent?): Boolean {
+        when (event) {
+            null -> return false
+            is PaymentResult -> deliver(v, event)
+            WaitingForCollection -> {
+                if (!v.waiting && !v.delivered) PaymentBuffer.waiting(this)
+                v.waiting = true
+            }
+        }
+        return true
     }
 
     private fun deliver(v: Visit, result: PaymentResult) {
         if (!current(v) || v.delivered) return
         val now = System.currentTimeMillis()
-        val id = PaymentParser.id("window:${v.window}:${result.orderId}", now, result.row)
+        val id = v.page.deliveryId(result, now)
         v.delivered = true
         PaymentBuffer.offer(this, id, now, result.row, screen = true, orderId = result.orderId)
     }
@@ -174,7 +259,9 @@ class PaymentResultService : AccessibilityService() {
         if (!current(v) || !PaymentBuffer.pictures(this)) return
         runCatching {
             takeScreenshotOfWindow(v.window, mainExecutor, object : TakeScreenshotCallback {
-                override fun onFailure(errorCode: Int) = Unit
+                override fun onFailure(errorCode: Int) {
+                    if (current(v)) failure(v, "incomplete")
+                }
                 override fun onSuccess(screenshot: ScreenshotResult) {
                     val buffer = screenshot.hardwareBuffer
                     if (!current(v) || v.delivered || !PaymentBuffer.pictures(this@PaymentResultService)) {
@@ -185,18 +272,21 @@ class PaymentResultService : AccessibilityService() {
                         val result = runCatching {
                             buffer.use {
                                 if (it.width.toLong() * it.height !in 1..4_300_000L ||
-                                    !current(v) || visibleFields(v)?.let(PaymentResults::transferText) != false) return@use null
+                                    !current(v) || visibleFields(v)?.let(v.page::mayReadImage) != true) return@use null
                                 val bitmap = Bitmap.wrapHardwareBuffer(it, screenshot.colorSpace) ?: return@use null
                                 val copy = try { bitmap.copy(Bitmap.Config.ARGB_8888,false) } finally { bitmap.recycle() }
                                 if (copy == null) return@use null
                                 recognize(v, copy)
                             }
                         }.getOrNull()
-                        if (result != null) main.post { deliver(v,result.copy(row = result.row.copy(confident = false))) }
+                        main.post {
+                            if (result != null) deliver(v,result.copy(row = result.row.copy(confident = false)))
+                            else if (current(v)) failure(v, "incomplete")
+                        }
                     }
                 }
             })
-        }
+        }.onFailure { if (current(v)) failure(v, "incomplete") }
     }
 
     private fun recognize(v: Visit, image: Bitmap): PaymentResult? {

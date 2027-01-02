@@ -128,6 +128,7 @@ class _RecoveryPageState extends State<_RecoveryPage> {
     final ok = resetDemo != null
         ? await lib.recoverPreferences(target: resetDemo!)
         : await lib.recover(preview!);
+    if (ok && (resetDemo != null || !lib.demo)) await _forgetBillNotices();
     if (!mounted) return;
     if (ok) {
       await inspect();

@@ -188,7 +188,11 @@ extension _Panels on _OverviewState {
             if (book.feeOf(e) case final fee?)
               _Option('手续费', null, value: visibleCash(fee.raw, fee.unit)),
             _Option('金额', null, value: e.amount(hidden)),
-            _Option('时间', null, value: '${stamp(dateAt(e.day))}  ${e.time}'),
+            _Option(
+              e.dateOnly ? '日期' : '时间',
+              null,
+              value: e.dated(stamp(dateAt(e.day)), separator: '  '),
+            ),
             _Option(
               e.transfer ? '转出' : '账户',
               null,

@@ -28,6 +28,27 @@ void main() {
   setUp(() => setBookDay(sampleDay));
   tearDown(() => setBookDay(sampleDay));
 
+  test('preference writes follow the real ledger snapshot scope', () async {
+    final dir = await isolated();
+    final lib = await personal(dir);
+    expect(await lib.save(), isTrue);
+    expect(lib.willSaveFull(prefsOnly: true), isFalse);
+
+    lib.preferences.remove('saved.personal');
+    expect(lib.willSaveFull(prefsOnly: true), isTrue);
+    expect(await lib.save(prefsOnly: true), isTrue);
+    expect(lib.willSaveFull(prefsOnly: true), isFalse);
+
+    final first = lib.save();
+    lib.book.add(expense(1500));
+    expect(lib.willSaveFull(prefsOnly: true), isTrue);
+    final second = lib.save(prefsOnly: true);
+    expect(await first, isTrue);
+    expect(await second, isTrue);
+    expect(lib.willSaveFull(prefsOnly: true), isFalse);
+    expect((await personal(dir)).book.records.values.single.raw, 1500);
+  });
+
   test(
     'F58 restore totals split wallet accounts, claims, debts and archive',
     () async {

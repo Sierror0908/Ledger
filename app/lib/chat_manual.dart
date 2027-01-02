@@ -12,7 +12,11 @@ final ledgerHelp = Map<String, (String, String)>.unmodifiable({
   'transfer': ('转账', '点加号选「转账」，先选转出账户，再选转入账户。核对方向和金额后点「完成」。'),
   'transferFee': ('转账', '转账时点「转账设置」填写手续费。跨币种时核对实际到账，再确认转出和转入账户。'),
   'note': ('记支出', '在记账页点「备注」直接输入，点右侧省略号可展开编辑。'),
-  'date': ('记支出', '记账时点日期，选好年月日和时间。补记旧账前确认日期再保存。'),
+  'date': ('记支出', '记账时点日期选年月日。想省去时间，在设置开启「只记日期」。'),
+  'dateOnly': (
+    SettingPage.dateOnly.command,
+    '${SettingPage.dateOnly.path}。开启后，新记一笔和随手记只记到天。已有时间不变，周期账单仍可指定时刻。',
+  ),
   'draft': ('', '在概览点草稿继续填写。拖走可丢弃，误删时点「撤销」。'),
   'edit': ('全部流水', '在「全部流水」点开原记录，点右上角「编辑」，改好后保存。'),
   'delete': ('全部流水', '点开原记录，点「删除」并核对影响。误删时可在底部提示里撤销。'),
@@ -67,15 +71,23 @@ final ledgerHelp = Map<String, (String, String)>.unmodifiable({
   if (paymentCaptureEnabled) ...{
     'automatic': (
       SettingPage.payments.command,
-      '${SettingPage.payments.path}。使用个人账本，选微信支付或支付宝。可分别授权「支付通知」和「支付成功页」，都在本机识别。绑定默认付款账户并开启「自动入账」后，回到个人账本时，明确的人民币消费才会自动记入。转出、信息不全或疑似重复的付款需核对。待对方收款不入账，仅显示在聊天中的转账请手动记。',
+      '在个人账本打开${SettingPage.payments.path}，选好应用，再授权「支付成功页」或「支付通知」。购物应用在「选择应用」里开启。云闪付回执可能缺少实际扣款卡，绑定账户后也需逐笔核对。微信支付、支付宝可为明确的人民币消费开启「自动入账」。',
+    ),
+    'paymentMissed': (
+      SettingPage.payments.command,
+      '付款后直接跳回商家、转账只显示在聊天里，都可能读不到结果。待对方收款不入账。回到个人账本，在${SettingPage.payments.path}查看连接状态，核对待确认支付和最近流水。漏记再用「截图补记」。',
+    ),
+    'paymentSupplement': (
+      SettingPage.payments.command,
+      '回到个人账本，先核对待确认支付和最近流水，避免重复。到${SettingPage.payments.path} → 截图补记，选择图片，在本机识别后补全缺项并确认。无需开启自动识别。',
     ),
     'paymentConnection': (
       SettingPage.payments.command,
-      '「等待连接」表示系统已授权，但 Ledger 还没收到通知服务的连接。到${SettingPage.payments.path} → 通知使用权，检查系统开关，返回后核对「识别中」列出的渠道。漏记的付款可用图片识别补录，先检查待确认和最近流水，避免重复。',
+      '到${SettingPage.payments.path}查看顶部状态。已授权但未启用时，点下方的开启提示。未连接时，点对应的「通知使用权」或「无障碍服务」重新开启。补记前先核对待确认支付和最近流水，避免重复。',
     ),
     'paymentPictures': (
       SettingPage.payments.command,
-      '${SettingPage.payments.path} → 支付成功页。支持的设备可另行开启「图片补识别」。仅在付款结果缺少可读金额时截取该窗口，在本机识别，不保存原图。结果需核对后记入。',
+      '${SettingPage.payments.path} → 支付成功页。支持的设备可另行开启「图片补识别」。仅在微信支付、支付宝的独立成功页缺少可读金额时截取该窗口，在本机识别，不保存原图。结果需核对后记入。',
     ),
     'paymentReview': (
       SettingPage.payments.command,
@@ -156,11 +168,11 @@ final ledgerHelp = Map<String, (String, String)>.unmodifiable({
   'billIcon': ('周期账单', '编辑周期账单，点账单图标，可从缓存、在线搜索或相册选择。'),
   'reminder': (
     SettingPage.reminders.command,
-    '${SettingPage.reminders.path}，打开到期提醒并设时间。已有账单的提醒在各自编辑页调整。',
+    '${SettingPage.reminders.path}，开启「到期提醒」后可设时间、逐笔提醒和自动入账通知。免打扰时段内跳过通知，结束后不补发。已有账单的提前天数在各自编辑页调整。',
   ),
   'missingReminder': (
     SettingPage.reminders.command,
-    '在个人账本打开${SettingPage.reminders.path}，开启「到期提醒」。检查系统通知和后台运行权限，再点「刷新提醒」。仍收不到提醒时，点右上角的 ⓘ 查看排查步骤。',
+    '在个人账本打开${SettingPage.reminders.path}，开启「到期提醒」。确认提醒时间不在免打扰时段内，检查系统通知和后台运行权限，再点「刷新提醒」。仍收不到提醒时，点右上角的 ⓘ 查看排查步骤。',
   ),
 
   // Appearance and device settings
@@ -258,7 +270,7 @@ final ledgerHelp = Map<String, (String, String)>.unmodifiable({
   ),
   'import': (
     SettingPage.data.command,
-    '${SettingPage.data.path} → 导入数据 → 选择流水文件。保留原有流水。CSV 或 JSON 需有日期、时间、名称、收支方向和人民币金额，每次最多 10000 笔。预览查重后再导入。Excel 等其他格式可用「复制整理提示词」先转换。完整备份请选「从备份恢复」。',
+    '${SettingPage.data.path} → 导入数据 → 选择流水文件。CSV 或 JSON 需有日期、名称、收支方向和金额，时间可留空。每次最多 10000 笔。Excel 可先另存为 CSV。核对重复项和跳过项后追加，保留原有流水。存根明文备份要保留账户和转账关系请先备份，再选「从备份恢复」。',
   ),
   'convert': (
     SettingPage.data.command,
@@ -342,6 +354,11 @@ final ledgerHelp = Map<String, (String, String)>.unmodifiable({
   ),
 });
 
+const _reviewApps = '云闪付|购物应用|京东|美团|美团外卖|拼多多|淘宝|淘宝闪购|饿了么';
+const _paymentMiss =
+    '(微信支付|微信付款|支付宝|$_reviewApps|转账|支付成功页|自动记账)(怎么|为什么|后|了|一直|都|完全|就是){0,3}(没(有)?|未|不)(触发|识别|反应|入账|记账|记上)';
+final _paymentHelpRequest = RegExp(r'^(截图补记|账单补记)$|' + _paymentMiss);
+
 // Match the more specific task before its surrounding page. Both callers
 // resolve a local topic only. No user-supplied text becomes a command.
 final _manualIndex = [
@@ -379,7 +396,8 @@ final _manualIndex = [
     ('hold', '长按.{0,5}(加号|加键|加按钮)|加号.{0,5}长按|长按.*随手记'),
     ('quickAccount', '(随手记|快捷记账).*(付款|支付|账户|绑定)|(账户|支付方式).*(随手记|快捷记账)'),
     ('quick', '随手记|快捷记|快速记|记账模板|常用项目|常用消费|模板记账'),
-    ('paymentPictures', '图片补识别|支付成功页.*(图片|截图)|付款结果.*补识别'),
+    (paymentCaptureEnabled ? 'paymentSupplement' : 'screenshot', '截图补记|账单补记'),
+    ('paymentPictures', '图片补识别|支付成功页.*(自动截图|会截图|读不到金额)|付款结果.*补识别'),
     ('capture', '语音[与和]图片|图片[与和]语音'),
     (
       'receiptCleanup',
@@ -401,20 +419,23 @@ final _manualIndex = [
     ('screenshot', '截图|截屏|识图记账|图片记账|识别图片|图片识别|账单识别|识别账单|ocr'),
     (
       'paymentConnection',
-      '(支付通知|自动记账|通知使用权|微信|支付宝).*(等待连接|已授权没反应|授权了没反应|授权了没用|已授权.*没连|断开连接)|等待连接.*(通知|支付)',
+      '(支付通知|支付成功页|自动记账|通知使用权|无障碍|微信|支付宝|$_reviewApps).*(等待连接|已授权没反应|授权了没反应|授权了没用|已授权.*没连|断开连接|未连接|未启用)|等待连接.*(通知|支付)',
     ),
     (
       'stopBilling',
       '(取消|关闭|关掉|停止|暂停|退订).{0,10}(自动续费|自动扣款|自动扣费|代扣|订阅|周期账单)|(自动扣款|自动续费|自动扣费|订阅).{0,6}(取消|关闭|停止|暂停|关掉|退订)',
     ),
+    ('reminder', '免打扰|同日合并|逐笔提醒|自动入账通知'),
     (
       'billing',
       '起始日期|开始记账|到期自动|自动(扣|记账).*(订阅|周期)|(订阅|周期|账单|计划).*自动(扣|入账|记账|记一笔)',
     ),
-    ('paymentReview', '待确认|(自动记账|支付通知|支付成功页).*(核对|重复|处理)'),
+    ('automatic', '云闪付.*(逐笔|核对)'),
+    ('paymentReview', '待确认|(自动记账|支付通知|支付成功页|$_reviewApps).*(核对|重复|处理)'),
+    (paymentCaptureEnabled ? 'paymentMissed' : 'screenshot', _paymentMiss),
     (
       'automatic',
-      '转账.*(识别|没反应|自动记|没记|没入账)|支付通知|支付成功页|通知记账|自动记账|自动入账|通知使用权|微信.*(通知|自动)|支付宝.*(通知|自动)',
+      '转账.*(识别|没反应|自动记|没记|没入账)|支付通知|支付成功页|通知记账|自动记账|自动入账|通知使用权|(微信|支付宝|$_reviewApps).*(通知|自动|识别)|购物应用',
     ),
     ('missingReminder', '收不到提醒|刷新提醒|省电限制|提醒.*(不响|没收到|失效|不准)|没有提醒|不提醒|没.*通知'),
     ('reminder', '账单提醒|到期提醒|提醒时间|扣款提醒|还款提醒|提醒|系统通知'),
@@ -424,12 +445,13 @@ final _manualIndex = [
     ('ruler', '日期尺|时间尺|刻度|回到今天|返回今天|快速切换日期|跳到今天'),
     ('ticket', '小票|日票|票面|翻票|票据|翻页|每日一票'),
     ('weekStart', '(每?周|星期).*(起始|开始|起点|第一天)|周[日一]开头'),
-    ('monthStart', '起算日|月.*(开始日|起始|第一天|起点|哪天开始)|发薪日|工资日|账期|记账月'),
+    ('monthStart', '起算日|月.*(开始日|起始|第一天|起点|哪天开始)|发薪日|工资日|记账月'),
     ('exclude', '排除.*预算|预算.*排除|不(纳入|计入|计|算).*预算|预算外|不占预算'),
     (
       'budgetCycle',
       r'^预算$|预算与账期|概览显示|(切换|概览|显示).*预算|预算.*(切换|显示)|周预算.*月预算|月预算.*周预算',
     ),
+    ('monthStart', '账期'),
     ('categoryBudget', '分类.{0,5}(预算|额度|限额)|(预算|限额).*分类|单项预算'),
     ('weekly', '周预算|周的预算|周限额'),
     ('distribution', '支出去向|支出分布|按(分类|商[户家])看|商户统计'),
@@ -513,6 +535,7 @@ final _manualIndex = [
     ('delete', '(删除|删掉|移除).*(记录|支出|收入|交易|流水|账单|一笔|账目)|删账|误删'),
     ('edit', '编辑|改账|修改.*(记录|支出|收入|交易|流水|账单|金额|一笔|账目)|记错|改错'),
     ('note', '备注|附言'),
+    ('dateOnly', '只记日期|仅日期|不记时间|不要时间|关闭记账时间|省略时间|不用(具体)?时间'),
     ('date', '补记|日期|时间选择|记账时间|交易时间'),
     ('income', '记收入|记录收入|记一笔收入|收款账户|工资收入'),
     ('game', '游戏充值|游戏月卡|氪金'),
@@ -548,7 +571,10 @@ String? searchLedgerHelp(String text) => _findLedgerGuide(text, chat: false);
 String? _findLedgerGuide(String text, {required bool chat}) {
   if (text.isEmpty || text.length > 240) return null;
   final q = text.toLowerCase().replaceAll(_separators, '');
-  if (q.isEmpty || (chat && !_guidance.hasMatch(q))) return null;
+  if (q.isEmpty ||
+      (chat && !_guidance.hasMatch(q) && !_paymentHelpRequest.hasMatch(q))) {
+    return null;
+  }
   if (_ledgerQuery.hasMatch(q) || _write.hasMatch(q)) return null;
   for (final (topic, pattern) in _manualIndex) {
     // Disabled topics must not fall through to broad matches such as “记账”.

@@ -39,13 +39,24 @@ enum _CleanupTool {
       ? 'Suggest categories for purchases'
       : '根据商品建议分类';
 
-  String disclosure(bool en) => voice
+  String sharedData(bool en) => voice
       ? en
-            ? 'Sends the full transcript, including any amounts. Audio and ledger stay on this device.'
-            : '发送转写全文，含金额。\n录音和账本不上传。'
+            ? 'Only the full transcript, including amounts'
+            : '仅发送转写全文（含金额）'
       : en
-      ? 'Sends up to 3 merchant or product names per image. Images, full text, amounts and ledger stay on this device.'
-      : '每张最多发送 3 个商家或商品候选词。\n原图、全文、金额和账本不上传。';
+      ? 'Only up to 3 merchant or product names per image'
+      : '每张图最多发送 3 个商家或商品候选词';
+
+  String disclosure(bool en) {
+    final localOnly = voice
+        ? en
+              ? 'Audio and ledger stay on this device.'
+              : '录音和账本不上传'
+        : en
+        ? 'Images, full text, amounts and ledger stay on this device.'
+        : '原图、全文、金额和账本不上传';
+    return '${sharedData(en)}\n$localOnly';
+  }
 }
 
 extension _SpeechOptions on _OverviewState {
@@ -167,7 +178,15 @@ extension _SpeechOptions on _OverviewState {
           'API 密钥',
           () => choose('key'),
           key: const Key('speech-key'),
-          value: ctx.uiLabel(state.stored ? '已保存' : '未设置'),
+          value: ctx.uiLabel(
+            state.checkingKey == _CleanupTool.speech
+                ? '检查中'
+                : state.keyFailed
+                ? '重试'
+                : state.stored
+                ? '已保存'
+                : '未设置',
+          ),
           icon: Icons.key_rounded,
         ),
       ],
@@ -186,11 +205,34 @@ extension _SpeechOptions on _OverviewState {
 // One route and one local installation, with independent destinations and
 // grants. Returning to a draft must never change the other input method.
 class _CleanupSession {
-  bool? installed;
-  bool stored = false, busy = false;
+  bool? installed, pendingLocal, pendingOnline;
+  bool stored = false, keyFailed = false, actionBusy = false;
+  _CleanupTool? checkingKey;
+  String? savingChoice;
+  int keyToken = 0;
 }
 
 extension _CleanupPreferences on _OverviewState {
+  Future<bool?> _checkCleanupKey(String root) async {
+    final String endpoint;
+    try {
+      endpoint = fixedRoot(root);
+    } on ServiceFailure {
+      return false;
+    }
+    try {
+      return await device.invokeMethod<bool>('serviceToken', {
+            'scope': 'chat:$endpoint',
+            'operation': 'exists',
+          }) ==
+          true;
+    } on MissingPluginException {
+      return false;
+    } on Exception {
+      return null;
+    }
+  }
+
   Future<bool> cleanupSettings(
     _CleanupTool? initial, {
     bool fromDraft = false,
@@ -199,54 +241,69 @@ extension _CleanupPreferences on _OverviewState {
     final draft = fromDraft ? initial : null;
     _CleanupTool? expanded = initial;
     final state = _CleanupSession();
-    final anchor = GlobalKey();
+    final anchors = {for (final item in _CleanupTool.values) item: GlobalKey()};
+    // Keep the old rows only for the closing animation. Rebuilding them
+    // with the other tool's credentials could show the wrong selection.
+    final bodies = <_CleanupTool, Widget>{};
     var applied = false;
+    var started = false;
+    var revealPending = false;
     final ledger = book;
     AiDestination target(_CleanupTool item) =>
         item.voice ? online.speechDestination : online.receiptDestination;
 
-    Future<bool> prepare(_CleanupTool item) async {
-      state.installed ??= await _semanticReady();
-      if (!mounted || !identical(ledger, book)) return false;
-      state.stored = await savedKey(target(item).root);
-      return mounted && identical(ledger, book);
-    }
-
-    if (initial != null && !await prepare(initial)) return false;
     await preferenceScreen(draft?.title ?? SettingPage.cleanup.title, (
       ctx,
       refresh,
     ) {
       final en = ctx.english;
-      bool visible() =>
-          mounted &&
-          identical(book, ledger) &&
-          ctx.mounted &&
-          ModalRoute.isCurrentOf(ctx) == true;
+      bool alive() => mounted && identical(book, ledger) && ctx.mounted;
+      bool visible() => alive() && ModalRoute.isCurrentOf(ctx) == true;
 
-      Future<void> expand(_CleanupTool item) async {
-        if (state.busy || !visible()) return;
+      Future<void> load(_CleanupTool item, {bool notifyStart = true}) async {
+        final token = ++state.keyToken;
+        final destination = target(item);
+        state.checkingKey = item;
+        state.keyFailed = false;
+        state.stored = false;
+        if (notifyStart && ctx.mounted) refresh();
+        final ready = state.installed ?? await _semanticReady();
+        if (!alive() || token != state.keyToken || expanded != item) return;
+        state.installed = ready;
+        final found = await _checkCleanupKey(destination.root);
+        if (!alive() || token != state.keyToken || expanded != item) return;
+        if (destination != target(item)) {
+          unawaited(load(item));
+          return;
+        }
+        state.checkingKey = null;
+        state.keyFailed = found == null;
+        state.stored = found == true;
+        if (ctx.mounted) refresh();
+      }
+
+      if (initial != null && !started) {
+        started = true;
+        unawaited(load(initial, notifyStart: false));
+      }
+
+      void expand(_CleanupTool item) {
+        if (state.actionBusy || !visible()) return;
         tick();
         if (expanded == item) {
           expanded = null;
+          revealPending = false;
+          state.keyToken++;
+          state.checkingKey = null;
+          state.keyFailed = false;
+          state.stored = false;
           refresh();
           return;
         }
-        state.busy = true;
-        try {
-          if (!await prepare(item) || !visible()) return;
-          expanded = item;
-          markSettingSeen(item.page);
-          refresh();
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            final row = anchor.currentContext;
-            if (visible() && row != null && item == expanded) {
-              Scrollable.ensureVisible(row);
-            }
-          });
-        } finally {
-          state.busy = false;
-        }
+        expanded = item;
+        revealPending = true;
+        markSettingSeen(item.page);
+        unawaited(load(item));
       }
 
       void selected() {
@@ -256,71 +313,125 @@ extension _CleanupPreferences on _OverviewState {
 
       List<Widget> choices(_CleanupTool item) {
         final destination = target(item);
-        final ready = state.stored && validModelId(destination.model);
-        final active =
-            ready &&
+        final checking = state.checkingKey == item;
+        final failed = !checking && state.keyFailed;
+        final onlineRequested =
+            state.pendingOnline ??
             (item.voice ? online.canCleanSpeech : online.canCleanReceipt);
+        final ready =
+            !checking && state.stored && validModelId(destination.model);
+        final active = ready && onlineRequested;
         final provider = Uri.tryParse(destination.root)?.host ?? '';
         final independent = item.voice && !online.speechFollowsAssistant;
-        final route = ready
+        final route = checking
+            ? (en ? 'Checking API key…' : '正在检查密钥…')
+            : failed
+            ? (en ? 'Could not read API key · Tap to retry' : '暂时无法读取密钥，点此重试')
+            : ready
             ? '$provider · ${destination.model}'
             : independent
             ? (state.stored
                   ? (en ? 'Choose a model' : '选择整理模型')
                   : (en ? 'Set up API key' : '配置 API 密钥'))
             : ctx.uiLabel('先配置助手 API');
-        final local = item.usesModel(prefs);
-        final model = state.installed == true
-            ? 'Qwen3'
-            : en
-            ? 'Get Qwen3 · 347 MB'
-            : '下载 Qwen3 · 347 MB';
+        final local = state.pendingLocal ?? item.usesModel(prefs);
+        final model = state.installed == false
+            ? (en ? 'Get Qwen3 · 347 MB' : '下载 Qwen3 · 347 MB')
+            : 'Qwen3';
+        final basicSelected =
+            !local && !active && !(checking && onlineRequested);
+
         Future<void> choose(String action) async {
-          if (state.busy ||
+          if (state.actionBusy ||
               !visible() ||
               item != expanded ||
               target(item) != destination) {
             return;
           }
-          state.busy = true;
+          if (action == 'online' && checking) return;
+          if (action == 'online' && failed) {
+            await load(item);
+            return;
+          }
+          if (action == 'follow' && item.voice) {
+            await _chooseVoiceProvider(action, state, visible, selected);
+            if (visible() && expanded == item) unawaited(load(item));
+            return;
+          }
+          state.actionBusy = true;
+          final offline = action == 'local' || action == 'basic';
+          var reload = false;
           try {
-            if (action == 'local' || action == 'basic') {
-              if (await _localCleanup(item, action, state.installed == true) &&
-                  visible()) {
+            if (offline) {
+              final installed = state.installed ?? await _semanticReady();
+              if (!visible() || item != expanded) return;
+              state.installed = installed;
+              final ok = await _localCleanup(
+                item,
+                action,
+                installed,
+                onSaving: () {
+                  if (!ctx.mounted) return;
+                  state.pendingLocal = item.usesModel(prefs);
+                  state.pendingOnline = item.voice
+                      ? online.canCleanSpeech
+                      : online.canCleanReceipt;
+                  state.savingChoice = '${item.name}-$action';
+                  refresh();
+                },
+              );
+              if (ok && visible()) {
                 if (action == 'local') state.installed = true;
                 selected();
               }
             } else if (action == 'online' && ready) {
-              if (active || await _allowCleanup(item, destination, visible)) {
+              if (active) {
                 selected();
+              } else if (await _allowCleanup(item, destination, visible)) {
+                selected();
+              } else if (visible() && expanded == item) {
+                reload = target(item) != destination;
               }
             } else if (action == 'online' && !independent) {
               await assistantSettings(inside: true);
+              reload = true;
             } else if (item.voice) {
               await _chooseVoiceProvider(action, state, visible, selected);
+              reload = true;
             }
           } finally {
-            if (visible()) {
-              state.stored = await savedKey(target(item).root);
-              if (visible()) refresh();
-            }
-            state.busy = false;
+            state.actionBusy = false;
+            state.savingChoice = null;
+            state.pendingLocal = null;
+            state.pendingOnline = null;
+            if (ctx.mounted) refresh();
+          }
+          // Local choices never change a credential. Reflect only the
+          // completed choice, without another round trip to the keystore.
+          if (reload && visible() && expanded == item) {
+            await load(item);
           }
         }
 
         final onlineTitle = item.voice
             ? '在线整理'
             : (en ? 'Online · Assistant API' : '在线整理 · 跟随助手');
-        final detail = '${item.disclosure(en)}\n$route';
+        // An already connected voice provider can be selected immediately.
+        // Keep its full disclosure here. Image sharing always asks separately.
+        final scope = item.voice && ready
+            ? item.disclosure(en)
+            : item.sharedData(en);
+        final detail = '$scope\n$route';
         final onlineKey = Key('${item.name}-online');
         return [
           if (item.voice) _SpeechPackRow(this),
           _PreferenceChoice(
             '快速整理',
             () => choose('basic'),
-            !local && !active,
+            basicSelected,
             detail: item.quick(en),
             icon: LucideIcons.zap,
+            busy: state.savingChoice == '${item.name}-basic',
             key: Key('${item.name}-basic'),
           ),
           _PreferenceChoice(
@@ -329,6 +440,7 @@ extension _CleanupPreferences on _OverviewState {
             local,
             detail: '${item.local(en)} · $model',
             icon: LucideIcons.sparkles,
+            busy: state.savingChoice == '${item.name}-local',
             key: Key('${item.name}-local'),
           ),
           if (ready)
@@ -346,6 +458,11 @@ extension _CleanupPreferences on _OverviewState {
               () => choose('online'),
               detail: detail,
               icon: LucideIcons.globe,
+              busy: checking,
+              chevron: !failed,
+              trailing: failed
+                  ? Icon(Icons.refresh_rounded, size: 19, color: ctx.link)
+                  : null,
               key: onlineKey,
             ),
           if (item.voice) ..._voiceProviderRows(ctx, state, active, choose),
@@ -353,11 +470,56 @@ extension _CleanupPreferences on _OverviewState {
       }
 
       Widget group(_CleanupTool item) {
+        if (draft != null) {
+          return _Section.preferences(choices(item), title: item.purpose(en));
+        }
         final open = expanded == item;
-        return _Section.preferences([
-          if (draft == null)
+        if (open) {
+          bodies[item] = Column(
+            children: [
+              if (ctx.classic)
+                Divider(
+                  indent: 50,
+                  height: .5,
+                  thickness: .5,
+                  color: ctx.text.withValues(alpha: .10),
+                ),
+              _Section.preferences(choices(item), space: 0),
+            ],
+          );
+        }
+        void reveal() {
+          if (!open) {
+            bodies.remove(item);
+            return;
+          }
+          if (!revealPending) return;
+          revealPending = false;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            final section = anchors[item]?.currentContext;
+            if (!visible() || section == null || expanded != item) return;
+            final scroll = Scrollable.of(section).position;
+            if (scroll.isScrollingNotifier.value) return;
+            final height = section.size?.height ?? 0;
+            Scrollable.ensureVisible(
+              section,
+              alignmentPolicy: height > scroll.viewportDimension
+                  ? ScrollPositionAlignmentPolicy.explicit
+                  : ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+              duration: _ControlMotion.of(
+                ctx,
+                _ControlMotion.fold,
+                reduce: reduce,
+              ),
+              curve: _ControlMotion.curve,
+            );
+          });
+        }
+
+        return KeyedSubtree(
+          key: anchors[item],
+          child: _Section([
             Semantics(
-              key: open ? anchor : null,
               expanded: open,
               child: _ServiceRow(
                 item.title,
@@ -371,28 +533,44 @@ extension _CleanupPreferences on _OverviewState {
                 icon: item.voice ? LucideIcons.mic : LucideIcons.image,
                 key: Key(item.voice ? 'cleanup-voice' : 'receipt-settings'),
                 chevron: false,
-                trailing: Icon(
-                  open ? Icons.expand_less_rounded : Icons.expand_more_rounded,
-                  size: 22,
-                  color: open ? ctx.link : ctx.secondary,
+                trailing: AnimatedRotation(
+                  turns: open ? .5 : 0,
+                  duration: _ControlMotion.of(
+                    ctx,
+                    _ControlMotion.fold,
+                    reduce: reduce,
+                  ),
+                  curve: _ControlMotion.foldCurve,
+                  child: Icon(
+                    Icons.expand_more_rounded,
+                    size: 22,
+                    color: open ? ctx.link : ctx.secondary,
+                  ),
                 ),
               ),
             ),
-          if (open) ...choices(item),
-        ], title: draft?.purpose(en));
+            _Fold(
+              open: open,
+              reduce: reduce,
+              onEnd: reveal,
+              child: bodies[item] ?? const SizedBox.shrink(),
+            ),
+          ]),
+        );
       }
 
       final active = expanded;
       Future<void> remove() async {
-        if (state.busy || !visible() || active == null) return;
-        state.busy = true;
+        if (state.actionBusy || !visible() || active == null) return;
+        state.actionBusy = true;
         try {
           if (await _localCleanup(active, 'remove', true) && visible()) {
             state.installed = false;
             refresh();
           }
         } finally {
-          state.busy = false;
+          state.actionBusy = false;
+          if (ctx.mounted) refresh();
         }
       }
 
@@ -429,8 +607,9 @@ extension _SharedCleanup on _OverviewState {
   Future<bool> _localCleanup(
     _CleanupTool tool,
     String mode,
-    bool installed,
-  ) async {
+    bool installed, {
+    VoidCallback? onSaving,
+  }) async {
     if (mode == 'remove') {
       final en = context.english;
       final effects = [
@@ -522,8 +701,8 @@ extension _SharedCleanup on _OverviewState {
       }
     }
     if (!mounted) return false;
-    setPreference(tool.key, mode == 'local' ? 'local-v1' : tool.basic);
-    return true;
+    onSaving?.call();
+    return _savePreference(tool.key, mode == 'local' ? 'local-v1' : tool.basic);
   }
 }
 

@@ -35,13 +35,24 @@ internal class Reminders(private val screen: Activity) {
 
     fun handle(call: MethodCall, reply: MethodChannel.Result) {
         when (call.argument<String>("operation")) {
+            "status" -> onWorker(reply) { BillAlarms.status(app) }
+            "posted" -> {
+                val stage = call.argument<String>("stage").orEmpty()
+                val route = call.argument<String>("route").orEmpty()
+                onWorker(reply) { BillAlarms.posted(app, stage, route) }
+            }
             "sync" -> {
                 val minute = call.argument<Int>("minute") ?: 540
                 val active = call.argument<Boolean>("enabled") == true
                 val anchor = call.argument<Int>("anchor") ?: 0
                 val days = call.argument<String>("days").orEmpty()
+                val targets = call.argument<List<String>>("targets").orEmpty().toSet()
+                val quiet = QuietHours(call.argument<Int>("start") ?: -1, call.argument<Int>("end") ?: -1)
+                val posted = call.argument<Boolean>("posted") == true
+                val english = call.argument<Boolean>("english") == true
+                val refresh = call.argument<Boolean>("refresh") == true
                 onWorker(reply) {
-                    BillAlarms.schedule(app, BillDays(active, minute, anchor, days))
+                    BillAlarms.schedule(app, BillDays(active, minute, anchor, days, targets, quiet, posted, english), refresh)
                 }
             }
             "request" -> {
@@ -81,6 +92,13 @@ internal class Reminders(private val screen: Activity) {
                     ))
                 reply.success(state + ("requestable" to requestable))
             }
+        }
+    }
+
+    fun forget(reply: MethodChannel.Result) {
+        BillAlarms.queue.execute {
+            runCatching { BillAlarms.forget(app) }
+            screen.runOnUiThread { reply.success(null) }
         }
     }
 
@@ -129,11 +147,15 @@ internal class Reminders(private val screen: Activity) {
 }
 
 /** Civil days, not UTC alarm instants. Rebuild the wall clock after zone edits. */
-private data class BillDays(
+internal data class BillDays(
     val enabled: Boolean,
     val minute: Int,
     val anchor: Int,
-    val encoded: String
+    val encoded: String,
+    val targets: Set<String>,
+    val quiet: QuietHours,
+    val posted: Boolean,
+    val english: Boolean
 ) {
     init {
         require(minute in 0..1439 && anchor in -25567..84005 && encoded.length <= 20000)
@@ -141,21 +163,63 @@ private data class BillDays(
     fun clock(zone: TimeZone) = BillSchedule(
         minute, anchor,
         if (enabled && encoded.isNotEmpty()) Base64.decode(encoded, Base64.NO_WRAP) else ByteArray(0),
-        zone
+        zone, quiet
     )
 }
 
-private object BillAlarms {
+internal object BillAlarms {
     const val CHANNEL = "ledger.bill.reminders"
     const val ACTION = "dev.sierror.ledger.BILL_ALARM"
-    private const val PLAN_ACTION = "dev.sierror.ledger.PLANS"
-    private const val ALARM_ID = 4051
-    private const val TEST_ID = 4052
+    const val NOTICE_ACTION = "dev.sierror.ledger.NOTICE"
+    private const val POSTED_ID = BillNotices.POSTED_ID
+    private var armedAt: Long? = null
+    private var scheduleFailed = false
+    private const val ALARM_ID = BillNotices.ALARM_ID
+    private const val TEST_ID = BillNotices.TEST_ID
     private const val NONE = NO_BILL_DAY
     val queue = Executors.newSingleThreadExecutor()
 
     private fun preferences(context: Context) =
         context.getSharedPreferences("local_bill_reminders", Context.MODE_PRIVATE)
+
+    // MainActivity is exported. Only accept routes issued by our immutable
+    // notifications, and leave the existing app-lock gate in charge of taps.
+    @Synchronized
+    private fun token(context: Context): String {
+        val state = preferences(context)
+        return state.getString("noticeToken", null) ?: java.util.UUID.randomUUID().toString().also {
+            state.edit().putString("noticeToken", it).apply()
+        }
+    }
+
+    fun route(context: Context, intent: Intent): String? {
+        if (intent.getStringExtra("noticeToken") != token(context)) return null
+        val path = intent.getStringExtra("noticeRoute") ?: return null
+        return if (path == "plans") path else "notice:$path"
+    }
+
+    // Clear only bill notifications (single, summary, test, posted), keeping
+    // scheduled alarms and unrelated notifications such as speech downloads.
+    fun clearNotices(context: Context) {
+        val notices = runCatching { getManager(context) }.getOrNull() ?: return
+        BillNotices.clear(
+            active = { notices.activeNotifications.orEmpty().map { ActiveNotice(it.tag, it.id) } },
+            cancel = { tag, id -> notices.cancel(tag, id) },
+        )
+    }
+
+    // Preserve the permission decision but retire every old route, including
+    // immutable PendingIntents already copied by the system notification UI.
+    fun forget(context: Context) {
+        val prefs = preferences(context)
+        prefs.edit().clear().putBoolean("asked", asked(context)).commit()
+        armedAt = null
+        runCatching {
+            val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            manager.cancel(alarm(context))
+        }
+        clearNotices(context)
+    }
 
     fun asked(context: Context) = preferences(context).getBoolean("asked", false)
 
@@ -190,20 +254,30 @@ private object BillAlarms {
             state.getBoolean("enabled", false),
             state.getInt("minute", 540),
             state.getInt("anchor", 0),
-            state.getString("days", "").orEmpty()
+            state.getString("days", "").orEmpty(),
+            state.getStringSet("targets", null).orEmpty(),
+            QuietHours(state.getInt("start", -1), state.getInt("end", -1)),
+            state.getBoolean("posted", false),
+            state.getBoolean("english", false)
         )
     }
 
     @Suppress("DEPRECATION")
     @SuppressLint("MissingPermission")
-    private fun notify(context: Context, test: Boolean, body: String): Boolean {
+    private fun notify(
+        context: Context, state: BillDays, id: Int, title: String, body: String,
+        route: String = "plans", tag: String? = null
+    ): Boolean {
+        if (state.quiet.skip(System.currentTimeMillis(), TimeZone.getDefault(), test = id == TEST_ID)) return true
         if (!allowed(context)) return false
+        val en = state.english
         return try {
             val manager = getManager(context)
             val builder = if (Build.VERSION.SDK_INT >= 26) {
                 if (manager.getNotificationChannel(CHANNEL) == null) {
-                    val channel = NotificationChannel(CHANNEL, "账单提醒", NotificationManager.IMPORTANCE_HIGH)
-                    channel.description = "周期账单的到期提醒和测试通知"
+                    val channel = NotificationChannel(CHANNEL, if (en) "Bill reminders" else "账单提醒",
+                        NotificationManager.IMPORTANCE_HIGH)
+                    channel.description = if (en) "Recurring bills and test notifications" else "周期账单和测试通知"
                     channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                     manager.createNotificationChannel(channel)
                 }
@@ -212,15 +286,20 @@ private object BillAlarms {
                 Notification.Builder(context).setPriority(Notification.PRIORITY_HIGH)
             }
             val intent = Intent(context, MainActivity::class.java)
-                .setAction(PLAN_ACTION)
+                .setAction(NOTICE_ACTION)
+                .setData(Uri.Builder().scheme("ledger").authority("notice").appendPath(route).build())
+                .putExtra("noticeToken", token(context))
+                .putExtra("noticeRoute", route)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            val open = PendingIntent.getActivity(context, ALARM_ID, intent,
+            val open = PendingIntent.getActivity(context, id, intent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            val visibleBody = if (!test && AppGate.enabled(context)) "解锁 Ledger 查看账单" else body
+            val locked = AppGate.enabled(context)
+            val visibleBody = if (!locked) body else if (en) "Unlock Ledger to view." else "解锁 Ledger 查看"
             val notification = builder
                 .setSmallIcon(R.drawable.ic_bill_reminder)
                 .setColor(0xffbf5838.toInt())
-                .setContentTitle(if (test) "Ledger 能发通知了" else "账单到期提醒")
+                .setContentTitle(if (locked) "Ledger" else title)
+                .setOnlyAlertOnce(tag != null)
                 .setContentText(visibleBody)
                 .setStyle(Notification.BigTextStyle().bigText(visibleBody))
                 .setCategory(Notification.CATEGORY_REMINDER)
@@ -229,7 +308,7 @@ private object BillAlarms {
                 .setContentIntent(open)
                 .setAutoCancel(true)
                 .build()
-            manager.notify(if (test) TEST_ID else ALARM_ID, notification)
+            manager.notify(tag, id, notification)
             true
         } catch (_: Exception) {
             false
@@ -239,8 +318,60 @@ private object BillAlarms {
     fun test(context: Context): Map<String, Any?> {
         val state = read(context)
         val next = preferences(context).getInt("next", NONE)
-        val sent = notify(context, true, state.clock(TimeZone.getDefault()).describe(next))
+        val sent = notify(context, state, TEST_ID,
+            if (state.english) "Ledger test notification" else "Ledger 通知测试",
+            state.clock(TimeZone.getDefault()).describe(next, state.english))
         return mapOf("sent" to sent, "granted" to allowed(context))
+    }
+
+    fun posted(context: Context, stage: String, route: String): Map<String, Any?> {
+        val state = read(context)
+        if (!state.enabled || !state.posted) return mapOf("sent" to false)
+        val en = state.english
+        val title = when (stage) {
+            "book" -> if (en) "Check your ledger" else "请核对账本"
+            "success", "backup", "settings" -> if (en) "Recurring bills recorded" else "周期账单已入账"
+            else -> return mapOf("sent" to false)
+        }
+        val body = when (stage) {
+            "backup" -> if (en) "Backup failed. Tap to check backups." else "自动备份失败，轻点查看备份。"
+            "settings" -> if (en) "Settings could not be saved." else "设置未能保存，请打开 Ledger 检查。"
+            "book" -> if (en) "Save incomplete. Check before recording again." else "账本未能保存，请先核对，避免重复记账。"
+            else -> if (en) "Tap to view entries." else "轻点查看流水。"
+        }
+        return mapOf("sent" to notify(context, state, POSTED_ID, title, body, route))
+    }
+
+    private fun routes(state: BillDays, day: Int) =
+        billRoutes(day, state.anchor, state.targets) { Base64.decode(it, Base64.NO_WRAP) }
+
+    private fun deliver(context: Context, state: BillDays, day: Int): Boolean {
+        val en = state.english
+        val title = if (en) "Bill reminder" else "账单到期提醒"
+        val keys = routes(state, day)
+        if (keys.isEmpty()) return notify(context, state, ALARM_ID, title,
+            if (en) "Tap to view upcoming bills." else "轻点查看即将到期的周期账单。")
+        return keys.mapIndexed { i, key ->
+            val body = if (en) "Bill ${i + 1} of ${keys.size}. Tap for details."
+                else "第 ${i + 1} 笔，共 ${keys.size} 笔。轻点查看详情。"
+            notify(context, state, ALARM_ID, title, body, key, tag = key)
+        }.all { it }
+    }
+
+    private fun restricted(context: Context) = Build.VERSION.SDK_INT >= 28 &&
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).isBackgroundRestricted
+
+    fun status(context: Context): Map<String, Any?> {
+        val prefs = preferences(context)
+        val granted = allowed(context)
+        val next = prefs.getInt("next", NONE)
+        return mapOf(
+            "granted" to granted,
+            "restricted" to restricted(context),
+            "next" to next.takeIf { granted && it != NONE && !scheduleFailed },
+            "missed" to (prefs.getInt("missed", NONE) != NONE),
+            "error" to scheduleFailed
+        )
     }
 
     /**
@@ -249,7 +380,7 @@ private object BillAlarms {
      * from a stale intent. Permission recovery can catch up an armed reminder
      * later the same day, but never replay old notifications in a burst.
      */
-    fun schedule(context: Context, update: BillDays? = null): Map<String, Any?> {
+    fun schedule(context: Context, update: BillDays? = null, refresh: Boolean = false): Map<String, Any?> {
         val prefs = preferences(context)
         val previous = read(context)
         val days = update ?: previous
@@ -258,22 +389,30 @@ private object BillAlarms {
         val calendar = days.clock(zone)
         val priorCalendar = if (previous == days) calendar else previous.clock(zone)
         val granted = allowed(context)
-        val restricted = Build.VERSION.SDK_INT >= 28 &&
-            (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).isBackgroundRestricted
         val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val oldDelivery = prefs.getInt("delivered", NONE)
         val recent = prefs.getStringSet("sentDays", null)?.mapNotNull { it.toIntOrNull() }?.toSet()
             ?: if (oldDelivery == NONE) emptySet() else setOf(oldDelivery)
         val prior = BillHistory(prefs.getInt("next", NONE), prefs.getInt("missed", NONE), recent)
         val result = calendar.advance(now, priorCalendar, prior) {
-            granted && notify(context, false, "轻点查看即将到期的周期账单。")
+            granted && deliver(context, days, calendar.localDay(now))
         }
         val next = result.next
         var error = false
-        if (previous.enabled && (!days.enabled || days.encoded.isEmpty())) {
+        if (previous != days && previous.enabled) {
             try {
-                getManager(context).cancel(ALARM_ID)
-                if (!days.enabled) getManager(context).cancel(TEST_ID)
+                val notices = getManager(context)
+                if (!days.enabled || days.encoded.isEmpty() || days.targets.isNotEmpty()) notices.cancel(ALARM_ID)
+                if (!days.enabled) notices.cancel(TEST_ID)
+                if (!days.enabled || !days.posted) notices.cancel(POSTED_ID)
+                if (previous.targets.isNotEmpty() && previous.targets != days.targets) {
+                    val keep = routes(days, calendar.localDay(now))
+                    for (shown in notices.activeNotifications) {
+                        if (shown.id == ALARM_ID && shown.tag != null && shown.tag !in keep) {
+                            notices.cancel(shown.tag, ALARM_ID)
+                        }
+                    }
+                }
             } catch (_: Exception) {
                 // Failure to clear a posted card must not prevent alarm cancellation.
             }
@@ -284,6 +423,11 @@ private object BillAlarms {
                 .putInt("minute", days.minute)
                 .putInt("anchor", days.anchor)
                 .putString("days", days.encoded)
+                .putStringSet("targets", days.targets)
+                .putInt("start", days.quiet.start)
+                .putInt("end", days.quiet.end)
+                .putBoolean("posted", days.posted)
+                .putBoolean("english", days.english)
                 .putInt("next", next)
                 .putStringSet("sentDays", result.sent.map { it.toString() }.toSet())
                 .remove("delivered")
@@ -299,7 +443,10 @@ private object BillAlarms {
                 try {
                     // Spending reminders tolerate Android's batching. This never
                     // requests exact-alarm access or exemption from Doze.
-                    manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarm(context))
+                    if (update == null || refresh || armedAt != at) {
+                        manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarm(context))
+                        armedAt = at
+                    }
                     scheduled = true
                 } catch (_: Exception) {
                     error = true
@@ -309,13 +456,9 @@ private object BillAlarms {
         if (!scheduled && (prior.next != NONE || previous.enabled)) {
             try { manager.cancel(alarm(context)) } catch (_: Exception) { error = true }
         }
-        return mapOf(
-            "granted" to granted,
-            "restricted" to restricted,
-            "next" to if (scheduled) next else null,
-            "missed" to (result.missed != NONE),
-            "error" to error
-        )
+        if (!scheduled) armedAt = null
+        scheduleFailed = error
+        return status(context)
     }
 }
 

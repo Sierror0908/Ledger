@@ -224,6 +224,10 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
   LedgerBook get book => owner.book;
   late int day;
   late String time, title, note, amount, source, target, received;
+  late final String _planFallback = clockTime();
+  String get entryClock => plan && time.isEmpty ? _planFallback : time;
+  String get dateCaption =>
+      entryClock.isEmpty ? dayName(day) : '${dayName(day)} $entryClock';
   final _noteFocus = FocusNode();
   final _inputChanges = ValueNotifier<int>(0);
   late final TextEditingController _noteInput;
@@ -255,7 +259,8 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
   int speechGeneration = 0;
   bool refining = false;
   String? refinementError;
-  bool replaceAmount = false;
+  bool replaceAmount = false, _editedNote = false;
+  late String _suggestedNote = widget.recognition?.note ?? '';
   // A visible draft may be open when privacy is enabled. Keep its actual
   // value for a note-only edit, and never append digits to an unseen number.
   bool _restoredAmount = true, _storedPair = false;
@@ -299,6 +304,10 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
   bool get reviewing => widget.staging || widget.suggestion != null;
   bool get draftable =>
       !reviewing && widget.original == null && !widget.asTemplate;
+  // A new voice sheet can coexist with a different saved manual draft.
+  // Only its owner may update or clear the single persisted draft slot.
+  bool get _canWriteDraft =>
+      draftable && (!spoken || _lastDraft != null || book.draft == null);
   bool get canPostAnother => draftable && !plan;
   bool get _suggestPlan => draftable && !widget.plan;
   bool get _draftReplaced =>
@@ -352,7 +361,7 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
         draft?['time'] ??
         widget.original?.time ??
         widget.captureTime ??
-        clockTime();
+        (reviewing || widget.asTemplate ? clockTime() : owner.manualTime);
     flow = Flow.values.firstWhere(
       (x) => x.name == draft?['flow'],
       orElse: () => widget.flow ?? e?.intent ?? Flow.expense,
@@ -470,7 +479,7 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
     _noteInput.dispose();
     WidgetsBinding.instance.removeObserver(this);
     saveDraft?.cancel();
-    if (!done && !_discarding && touched && draftable) {
+    if (!done && !_discarding && touched && _canWriteDraft) {
       final host = owner;
       stash();
       final saved = host.book.draft;
@@ -497,14 +506,21 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed && !done && touched && draftable) {
+    if (state != AppLifecycleState.resumed &&
+        !done &&
+        touched &&
+        _canWriteDraft) {
       stash();
     }
   }
 
   void stash() {
     saveDraft?.cancel();
-    if (!owner.mounted || !draftable || done || _discarding || _draftReplaced) {
+    if (!owner.mounted ||
+        !_canWriteDraft ||
+        done ||
+        _discarding ||
+        _draftReplaced) {
       return;
     }
     // A new empty editor (e.g. after switching category) owns no saved draft.
@@ -606,6 +622,7 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
         suggestion = null;
         refinementError = null;
       }
+      if (field == _InputField.note) _editedNote = true;
       touched = true;
       error = success = null;
       edit();
@@ -621,7 +638,7 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
       apply();
       if (display) _inputChanges.value++;
     }
-    if (draftable) {
+    if (_canWriteDraft) {
       _canDiscard.value = _hasDraftContent;
       _draftChanged = true;
       saveDraft?.cancel();
@@ -679,14 +696,16 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
   Future<void> editTime({bool startSchedule = false}) async {
     if (done || busy) return;
     final schedule = _EntrySchedule(this);
-    final integrated = owner.classic || startSchedule;
+    final integrated = owner.classic || startSchedule || time.isEmpty;
     final result = integrated
         ? await owner.classicDay(
             day,
-            time,
+            entryClock,
             reviewing ? '日期与时间' : '日期与周期',
             schedule: reviewing ? null : schedule,
             startSchedule: startSchedule,
+            omitClock:
+                time.isEmpty || (plan && draftable && owner.dateOnlyEntries),
           )
         : await owner.chooseDay(day, time);
     if (result == null || !mounted) return;
@@ -711,7 +730,10 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
   void displayIntake(VoidCallback action) => setState(action);
 
   Future<void> dictateEntry({String? transcript}) async {
-    final draft = await owner.spokenDraft(transcript: transcript);
+    final draft = await owner.spokenDraft(
+      transcript: transcript,
+      keepAmount: amount.isNotEmpty,
+    );
     if (!mounted || draft == null || busy) return;
     applyIntake(draft, voice: true);
     refineEntry();
@@ -734,6 +756,16 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
     Navigator.pop(context);
   }
 
+  // A retry can replace its own suggestion, never a manually edited note.
+  void suggestNote(String value) {
+    if (_editedNote || note != _suggestedNote || note == value) return;
+    note = _suggestedNote = value;
+    _noteInput.value = TextEditingValue(
+      text: note,
+      selection: TextSelection.collapsed(offset: note.length),
+    );
+  }
+
   void applyIntake(IntakeDraft draft, {required bool voice}) {
     final c =
         draft.category ??
@@ -746,8 +778,9 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
       expandedCategory = pickedShop = null;
       flow = draft.income ? Flow.income : Flow.expense;
       title = draft.title;
+      suggestNote(draft.note);
       day = draft.day;
-      time = draft.clock ?? clockTime();
+      time = draft.clock ?? (reviewing ? clockTime() : owner.manualTime);
       source = draft.account ?? source;
       if (!PaymentReceipt.usable(book.card(source)) ||
           book.card(source)?.unit != 'CNY') {
@@ -758,6 +791,7 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
       unboundUnit = 'CNY';
       enterAmount(draft.incomplete ? '' : rawUnits(draft.amount, 2));
       replaceAmount = !draft.incomplete;
+      if (voice) _restoredAmount = true;
     });
   }
 
@@ -881,7 +915,7 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
         : (name.isEmpty ? cat.name : name);
     final entry = Entry(
       day,
-      time,
+      entryClock,
       text,
       converted ?? 0,
       transfer ? Kind.train : cat.icon,
@@ -940,7 +974,7 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
         if (keep != true || book.revision != rev) {
           if (keep == false && book.revision == rev) {
             done = true;
-            if (draftable) owner.mutate(() => book.draft = null);
+            if (_canWriteDraft) owner.mutate(() => book.draft = null);
             Navigator.pop(context);
           } else {
             fail(keep == null ? '' : '账本已更新，请重新核对');
@@ -980,7 +1014,7 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
             fee: transfer && !plan ? fee : 0,
           );
         }
-        if (draftable && (widget.resume || touched)) book.draft = null;
+        if (_canWriteDraft && (widget.resume || touched)) book.draft = null;
         if (name.isNotEmpty && !transfer && !widget.asTemplate && !plan) {
           book.rememberMerchant(name, cat);
         }
@@ -1019,8 +1053,10 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
         excludeBudget = false;
         pickedShop = expandedCategory = null;
         amount = title = note = received = '';
+        _editedNote = false;
+        _suggestedNote = '';
         _noteInput.clear();
-        time = clockTime();
+        time = owner.manualTime;
         busy = false;
         success = '已记入 $text';
       });
@@ -1271,7 +1307,7 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
                             Expanded(
                               flex: 12,
                               child: _Button(
-                                '${dayName(day)} $time',
+                                dateCaption,
                                 editTime,
                                 icon: Icons.calendar_today_rounded,
                                 small: true,
