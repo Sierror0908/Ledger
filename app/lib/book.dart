@@ -5,6 +5,7 @@ import 'dart:typed_data' show ByteData;
 import 'period.dart';
 
 part 'model.dart';
+part 'category_removal.dart';
 part 'precision.dart';
 part 'deal_rate.dart';
 part 'booked_rates.dart';

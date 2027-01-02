@@ -739,12 +739,7 @@ extension _ClassicComposer on _ComposerState {
       } else {
         await owner.changeCategory(c);
       }
-      if (!mounted) return;
-      refresh(() {
-        if (cat.hidden || book.category(cat.parent)?.hidden == true) {
-          cat = options.firstOrNull ?? cat;
-        }
-      });
+      refreshCategorySelection();
     }
 
     final body = owner.studio
