@@ -87,4 +87,20 @@ pwsh -NoProfile -File app/mobile.ps1 publish -Architecture android-arm64
 python -B tools/prepare_source.py app/build/Ledger-1.1.3-android-arm64-signed.apk Ledger-1.1.3-source.zip
 ```
 
-`publish` 仅在本地签名。源码包从当前 Git 提交生成，构建前先提交并核对工作树。[GitHub Actions](../.github/workflows/ci.yml) 在推送、拉取请求和手动运行时验证测试与 ARM64 构建，不持有正式密钥，也不会自动发布。联网测试和需要本地图片样本的测试默认跳过。
+`publish` 仅在本地签名。源码包从当前 Git 提交生成，构建前先提交并核对工作树。[GitHub Actions](../.github/workflows/ci.yml) 不持有正式密钥，也不会自动发布。联网测试和需要本地图片样本的测试默认跳过。
+
+## 什么时候跑完整检查
+
+- 推送到 dev、main 或版本标签时，`metadata` 快速核对版本、许可、图标及配套工具。标签必须与应用版本一致。
+- 只有 PR 产生合并要求的 `verify`。仅改说明文档时跑快速检查。仓库所有者只修改 CI 脚本、工作流及这些文档时，也会验证分流规则，免去重复编译。
+- 代码 PR 默认在云端跑完整检查，包括外部贡献。手动运行 Android CI 始终执行完整检查。
+
+在仓库根目录运行 `python -B tools/ci.py` 可本地执行同一套完整检查。只想做快速检查时加 `--quick`。完整检查使用测试签名，不要求提供发布密钥。
+
+### 维护者复用本地结果
+
+1. 先审查代码。只在可信的本仓库分支上使用自己的 GitHub CLI 登录。推送提交后，开 PR 前在干净工作区运行 `python -B tools/ci.py --report`。依赖已缓存时可以加 `--offline`。
+2. 全部通过且工作区未变时，脚本向这个提交写入 `ledger/local-android` 状态，仅报告结果和 Git 目录树标识。它代表仓库所有者对本地运行结果的确认。不会上传 APK、日志或密钥。
+3. 正常开 PR。GitHub 核对来源仓库、报告者、提交及预合并后的完整目录树，全部匹配才复用结果。有改动、来自 fork、读取不到结果或没有上报时自动完整检查。已在运行的 PR 不会中途切换模式。
+
+不要用跳过 CI 的提交标记代替检查。分支保护需要 PR 的 `verify` 返回结果。
