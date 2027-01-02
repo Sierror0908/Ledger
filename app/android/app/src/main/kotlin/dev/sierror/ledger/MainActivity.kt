@@ -20,7 +20,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MainActivity : FlutterActivity() {
     private val fileWorker = Executors.newSingleThreadExecutor()
     private var pending: MethodChannel.Result? = null
-    private var exportData: ByteArray? = null
     private val pickBackup = 831
     private val saveBackup = 832
     private val pickEmblem = 833
@@ -47,6 +46,7 @@ class MainActivity : FlutterActivity() {
     private val receiptWorker = Executors.newSingleThreadExecutor()
     private var receiptJob: AtomicBoolean? = null
     private val maxBytes = 64 * 1024 * 1024
+    private val exportGate = ExportGate<Uri>(maxBytes)
     private val dictation by lazy {
         Dictation(this, speech, unlocked = { !gate.locked },
             progress = { text -> channel.invokeMethod("speechProgress", text) },
@@ -61,12 +61,15 @@ class MainActivity : FlutterActivity() {
     private lateinit var channel: MethodChannel
     private var pendingRoute: String? = null
     private var hideRecents = false
-    private val gate by lazy { AppGate(this) {
+    private val gate by lazy { AppGate(this, released = {
         resumeSpeechImport()
         resumeReceiptImport()
+        resumeExport()
         if (BuildConfig.PAYMENT_CAPTURE && ::channel.isInitialized) channel.invokeMethod("paymentAvailable", null)
         if (pendingRoute != null && ::channel.isInitialized) channel.invokeMethod("routeAvailable", null)
-    } }
+    }, denied = {
+        exportGate.cancelAwaitingUnlock()
+    }) }
     override fun onCreate(state: android.os.Bundle?) {
         super.onCreate(state)
         gate.attach()
@@ -77,11 +80,12 @@ class MainActivity : FlutterActivity() {
         gate.resume()
         resumeSpeechImport()
         resumeReceiptImport()
+        resumeExport()
     }
 
     private fun installSpeech(mode: Any?, reply: MethodChannel.Result) {
         if (!foreground || gate.locked) { reply.success(false); return }
-        if (pending != null || speechPicker != null || speech.busy) {
+        if (pending != null || speechPicker != null || exportGate.busy || speech.busy) {
             reply.error("busy", "正在处理文件", null)
             return
         }
@@ -147,6 +151,7 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val path = route(intent) ?: return
+        exportGate.cancelAwaitingUnlock()
         pendingRoute = path
         if (!gate.locked && ::channel.isInitialized) channel.invokeMethod("routeAvailable", null)
     }
@@ -299,7 +304,7 @@ class MainActivity : FlutterActivity() {
                     reply.success(null)
                 }
                 "pickReceipt", "pickReceipts", "pickEmblem", "pickCardImage" -> {
-                    if (pending != null || speechPicker != null || selectedReceipt != null) {
+                    if (pending != null || speechPicker != null || selectedReceipt != null || exportGate.busy) {
                         reply.error("busy", "正在选择文件", null)
                         return@setMethodCallHandler
                     }
@@ -321,46 +326,51 @@ class MainActivity : FlutterActivity() {
                         reply.error("open", "无法打开系统图片选择器", null)
                     }
                 }
-                "pickBackup", "pickStatement", "pickSemantic", "saveBackup" -> {
-                    if (pending != null || speechPicker != null) {
+                "pickBackup", "pickStatement", "pickSemantic" -> {
+                    if (pending != null || speechPicker != null || exportGate.busy) {
                         reply.error("busy", "正在选择文件", null)
                         return@setMethodCallHandler
                     }
-                    val save = call.method == "saveBackup"
-                    val intent = Intent(if (save) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT)
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
                         .addCategory(Intent.CATEGORY_OPENABLE)
-                    if (save) {
-                        val name = call.argument<String>("name") ?: "Ledger.json"
-                        val bytes = call.argument<ByteArray>("data")
-                        if (bytes == null || bytes.isEmpty() || bytes.size > maxBytes) {
-                            reply.error("size", "文件为空或超出大小限制", null)
-                            return@setMethodCallHandler
-                        }
-                        intent.type = when (name.substringAfterLast('.')) {
-                            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                            "csv" -> "text/csv"
-                            else -> "application/json"
-                        }
-                        exportData = bytes
-                        intent.putExtra(Intent.EXTRA_TITLE, name)
-                    } else {
-                        intent.type = "*/*"
-                        if (call.method != "pickSemantic") {
-                            intent.putExtra(Intent.EXTRA_MIME_TYPES, ImportText.mimeTypes(call.method == "pickStatement"))
-                        }
+                        .setType("*/*")
+                    if (call.method != "pickSemantic") {
+                        intent.putExtra(Intent.EXTRA_MIME_TYPES, ImportText.mimeTypes(call.method == "pickStatement"))
                     }
                     pending = reply
                     try {
-                        startActivityForResult(intent, when {
-                            save -> saveBackup
-                            call.method == "pickSemantic" -> pickSemantic
-                            call.method == "pickStatement" -> pickStatement
+                        startActivityForResult(intent, when (call.method) {
+                            "pickSemantic" -> pickSemantic
+                            "pickStatement" -> pickStatement
                             else -> pickBackup
                         })
                     } catch (_: Exception) {
                         pending = null
-                        exportData = null
                         reply.error("open", "无法打开系统文件选择器", null)
+                    }
+                }
+                "saveBackup" -> {
+                    val name = call.argument<String>("name") ?: "Ledger.json"
+                    val bytes = call.argument<ByteArray>("data")
+                    val token = exportGate.begin(
+                        bytes = bytes,
+                        foreground = foreground,
+                        locked = gate.locked,
+                        externalBusy = pending != null || speechPicker != null,
+                        reply = exportReply(reply),
+                    ) ?: return@setMethodCallHandler
+                    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType(when (name.substringAfterLast('.')) {
+                            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                            "csv" -> "text/csv"
+                            else -> "application/json"
+                        })
+                        .putExtra(Intent.EXTRA_TITLE, name)
+                    try {
+                        startActivityForResult(intent, saveBackup)
+                    } catch (_: Exception) {
+                        exportGate.pickerFailed(token)
                     }
                 }
                 "powerSave" -> reply.success(getSystemService(PowerManager::class.java)?.isPowerSaveMode == true)
@@ -408,6 +418,42 @@ class MainActivity : FlutterActivity() {
             }
         }
     }
+    private fun exportReply(reply: MethodChannel.Result) = SingleExportReply { outcome ->
+        if (isDestroyed) return@SingleExportReply
+        runCatching {
+            when (outcome) {
+                ExportReply.Saved -> reply.success(true)
+                ExportReply.Cancelled -> reply.success(null)
+                is ExportReply.Failed -> reply.error(outcome.code, outcome.message, null)
+            }
+        }
+    }
+
+    // onActivityResult may precede onResume and app authentication. Check lock
+    // state on the main thread only and never open the output stream while locked.
+    private fun resumeExport() {
+        val ticket = exportGate.authorizeIfReady(
+            foreground = foreground,
+            locked = gate.locked,
+            destroyed = isDestroyed,
+        ) ?: return
+        fileWorker.execute {
+            val bytes = ticket.beginOpen() ?: return@execute
+            val outcome = try {
+                contentResolver.openOutputStream(ticket.target, "wt")?.use {
+                    it.write(bytes)
+                    it.flush()
+                } ?: throw IOException()
+                ExportReply.Saved
+            } catch (_: Exception) {
+                ExportReply.Failed("file", "文档读写失败或文件大于 64 MB")
+            } finally {
+                ticket.finish()
+            }
+            runOnUiThread { exportGate.onWriteComplete(ticket.id, outcome) }
+        }
+    }
+
     // onActivityResult may precede onResume and app authentication. Keep
     // temporary URI grants in memory only and do not run OCR until released.
     private fun resumeReceiptImport() {
@@ -471,11 +517,20 @@ class MainActivity : FlutterActivity() {
             }
             return
         }
-        if (requestCode != pickCardImage && requestCode != pickSemantic && requestCode != pickReceipt && requestCode != pickReceipts && requestCode != pickBackup && requestCode != saveBackup && requestCode != pickEmblem && requestCode != pickStatement) return
+        if (requestCode == saveBackup) {
+            val uri = data?.data
+            if (exportGate.onPickerResult(
+                    ok = resultCode == Activity.RESULT_OK,
+                    target = uri,
+                    validScheme = uri?.scheme == "content",
+                )) {
+                resumeExport()
+            }
+            return
+        }
+        if (requestCode != pickCardImage && requestCode != pickSemantic && requestCode != pickReceipt && requestCode != pickReceipts && requestCode != pickBackup && requestCode != pickEmblem && requestCode != pickStatement) return
         val reply = pending ?: return
-        val snapshot = exportData
         pending = null
-        exportData = null
         if (requestCode == pickReceipt || requestCode == pickReceipts) {
             val sources = if (resultCode != Activity.RESULT_OK || data == null) null
                 else runCatching { ReceiptSources.picked(data) }.getOrNull()
@@ -504,15 +559,10 @@ class MainActivity : FlutterActivity() {
             try {
                 val response: Any = if (requestCode == pickEmblem || requestCode == pickCardImage) {
                     EmblemImage.thumbnail(contentResolver, uri, card = requestCode == pickCardImage)
-                } else if (requestCode == pickBackup || requestCode == pickStatement) {
+                } else {
                     contentResolver.openInputStream(uri)?.use { input ->
                         ImportText.read(input, requestCode == pickStatement)
                     } ?: throw IOException()
-                } else {
-                    val bytes = snapshot ?: throw IOException()
-                    if (bytes.size > maxBytes) throw IOException()
-                    contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes); it.flush() } ?: throw IOException()
-                    true
                 }
                 runOnUiThread { reply.success(response) }
             } catch (e: ImportText.Failure) {
@@ -536,6 +586,7 @@ class MainActivity : FlutterActivity() {
     override fun onStop() {
         foreground = false
         gate.stop()
+        exportGate.onStop(locked = gate.locked, awaitingCredential = gate.awaitingCredential)
         updater.stop(gate.locked || !getSystemService(PowerManager::class.java).isInteractive)
         if (gate.locked) receiptJob?.set(true)
         if (gate.locked || !getSystemService(PowerManager::class.java).isInteractive) speech.cancel()
@@ -546,6 +597,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         gate.invalidate()
+        exportGate.cancelAll()
         updater.cancel()
         if (BuildConfig.PAYMENT_CAPTURE) PaymentBuffer.changed = null
         ledgerLink?.close()
@@ -559,7 +611,6 @@ class MainActivity : FlutterActivity() {
         dictation.close()
         reminders.dispose()
         pending = null
-        exportData = null
         sharedReceipt = null
         selectedReceipt = null
         receiptJob?.set(true)

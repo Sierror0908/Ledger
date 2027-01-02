@@ -38,6 +38,9 @@ function Test-LedgerSchedule {
     $production += 'android/app/src/main/kotlin/dev/sierror/ledger/PaymentResult.kt'
     $production += 'android/app/src/main/kotlin/dev/sierror/ledger/ImportText.kt'
     $tests += 'android/app/src/test/kotlin/dev/sierror/ledger/ImportTextTest.kt'
+    $production += 'android/app/src/main/kotlin/dev/sierror/ledger/ExportGate.kt'
+    $production += 'android/app/src/main/kotlin/dev/sierror/ledger/BillNotices.kt'
+    $tests += 'android/app/src/test/kotlin/dev/sierror/ledger/LockExportNoticeTest.kt'
     $production += 'android/app/src/main/kotlin/dev/sierror/ledger/PaymentWindow.kt'
     $tests += 'android/app/src/test/kotlin/dev/sierror/ledger/PaymentWindowTest.kt'
     $tests += 'android/app/src/test/kotlin/dev/sierror/ledger/PaymentChannelsTest.kt'
@@ -80,6 +83,8 @@ function Test-LedgerSchedule {
     if ($LASTEXITCODE -ne 0) { throw 'Schedule checks failed.' }
     java -cp $runtimePath dev.sierror.ledger.ImportTextTestKt
     if ($LASTEXITCODE -ne 0) { throw 'Statement text decoding checks failed.' }
+    java -cp $runtimePath dev.sierror.ledger.LockExportNoticeTestKt
+    if ($LASTEXITCODE -ne 0) { throw 'Export authorization and notification checks failed.' }
     $packOptions = @()
     if ($SpeechPack) { $packOptions += (Resolve-Path -LiteralPath $SpeechPack).Path }
     if ($ModelScopePack) {

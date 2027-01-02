@@ -171,11 +171,11 @@ internal object BillAlarms {
     const val CHANNEL = "ledger.bill.reminders"
     const val ACTION = "dev.sierror.ledger.BILL_ALARM"
     const val NOTICE_ACTION = "dev.sierror.ledger.NOTICE"
-    private const val POSTED_ID = 4053
+    private const val POSTED_ID = BillNotices.POSTED_ID
     private var armedAt: Long? = null
     private var scheduleFailed = false
-    private const val ALARM_ID = 4051
-    private const val TEST_ID = 4052
+    private const val ALARM_ID = BillNotices.ALARM_ID
+    private const val TEST_ID = BillNotices.TEST_ID
     private const val NONE = NO_BILL_DAY
     val queue = Executors.newSingleThreadExecutor()
 
@@ -198,6 +198,16 @@ internal object BillAlarms {
         return if (path == "plans") path else "notice:$path"
     }
 
+    // Clear only bill notifications (single, summary, test, posted), keeping
+    // scheduled alarms and unrelated notifications such as speech downloads.
+    fun clearNotices(context: Context) {
+        val notices = runCatching { getManager(context) }.getOrNull() ?: return
+        BillNotices.clear(
+            active = { notices.activeNotifications.orEmpty().map { ActiveNotice(it.tag, it.id) } },
+            cancel = { tag, id -> notices.cancel(tag, id) },
+        )
+    }
+
     // Preserve the permission decision but retire every old route, including
     // immutable PendingIntents already copied by the system notification UI.
     fun forget(context: Context) {
@@ -208,10 +218,7 @@ internal object BillAlarms {
             val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             manager.cancel(alarm(context))
         }
-        val notices = getManager(context)
-        for (shown in notices.activeNotifications) {
-            if (shown.id in ALARM_ID..POSTED_ID) notices.cancel(shown.tag, shown.id)
-        }
+        clearNotices(context)
     }
 
     fun asked(context: Context) = preferences(context).getBoolean("asked", false)
