@@ -49,6 +49,7 @@ import 'network_artwork.dart';
 import 'calendar_ripples.dart';
 import 'tag_motion.dart';
 import 'ticket_detents.dart';
+import 'write_coordination.dart';
 
 part 'dates.dart';
 part 'range.dart';

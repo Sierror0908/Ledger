@@ -172,46 +172,71 @@ class _OverviewState extends State<Overview>
   bool _diskIssue = false;
   bool get diskIssue => _diskIssue;
   set diskIssue(bool failed) {
+    if (failed) {
+      _writes.recordFailure(
+        ledger: book,
+        stage: widget.library?.failedStage ?? WriteStage.book,
+      );
+    } else {
+      _writes.clearFailures();
+    }
+    _setDiskIssue(failed);
+  }
+
+  void _setDiskIssue(bool failed, [WriteStage? stage]) {
     _diskIssue = failed;
     message?.markNeedsBuild();
     widget.writeStatus?.value = failed
-        ? widget.library?.failedStage ?? WriteStage.book
+        ? stage ?? widget.library?.failedStage ?? WriteStage.book
         : null;
   }
 
-  int writeNumber = 0;
-  Future<bool> persist({bool settingsOnly = false}) async {
+  final _writes = WriteCoordinator();
+  int get writeNumber => _writes.writeNumber;
+  Future<bool> persist({bool settingsOnly = false, bool sync = true}) async =>
+      await _persistStage(settingsOnly: settingsOnly, sync: sync) == null;
+
+  Future<WriteStage?> _persistStage({
+    bool settingsOnly = false,
+    bool sync = true,
+  }) async {
     final lib = widget.library;
-    if (lib == null) return true;
-    final request = ++writeNumber;
+    if (lib == null) return null;
     final ledger = book;
-    final full = !settingsOnly || diskIssue;
-    final posted = full && _delivery.posted.isNotEmpty
-        ? _delivery.posted.toList()
-        : null;
+    final ticket = _writes.begin(
+      ledger: ledger,
+      settingsOnly: !lib.willSaveFull(prefsOnly: settingsOnly),
+      sync: sync,
+      diskIssue: diskIssue,
+      hasPosted: _delivery.posted.isNotEmpty,
+    );
+    final posted = ticket.claimPosted ? _delivery.posted.toList() : null;
     if (posted != null) _delivery.posted.clear();
-    bool ok = false;
     WriteStage? failure;
     try {
-      ok = await lib.save(prefsOnly: !full);
-      if (!ok) failure = lib.failedStage ?? WriteStage.book;
+      if (!await lib.save(prefsOnly: ticket.prefsOnly)) {
+        failure = lib.failedStage ?? WriteStage.book;
+      }
     } catch (_) {
       failure = WriteStage.book;
     }
-    if (mounted && request == writeNumber && (diskIssue || !ok)) {
-      diskIssue = !ok;
+    final outcome = _writes.finish(
+      ticket,
+      failure: failure,
+      mounted: mounted,
+      currentLedger: book,
+      libraryLedger: lib.book,
+      currentDiskIssue: diskIssue,
+    );
+    if (outcome.diskIssue case final update?) {
+      _setDiskIssue(update.failed, update.stage);
     }
-    if (ok && request == writeNumber) syncPlatform(afterSave: true);
-    if (posted != null &&
-        mounted &&
-        identical(book, ledger) &&
-        identical(lib.book, ledger)) {
-      if (failure == WriteStage.backup || failure == WriteStage.settings) {
-        unawaited(syncReminders());
-      }
+    if (outcome.syncPlatform) syncPlatform(afterSave: true);
+    if (posted != null && outcome.notifyRecurring) {
+      if (outcome.syncRemindersForPosted) unawaited(syncReminders());
       unawaited(_notifyRecurring(posted, failure));
     }
-    return ok;
+    return failure;
   }
 
   // Drafts live beside the book, never in its journal. All removal paths

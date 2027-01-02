@@ -601,6 +601,14 @@ class Library {
   // or a personal book without the settings needed to reopen it.
   bool get _needsPersonalSave => !demo && preferences['saved.personal'] != true;
 
+  // Resolve the scope before creating a write ticket. A preference edit can
+  // also retry the book, or queue a new snapshot behind a pending full save.
+  bool willSaveFull({required bool prefsOnly}) {
+    if (!prefsOnly || _rollingDay) return true;
+    if (!_ready || _switching) return false;
+    return _retryFull || _pendingFull > 0 || _needsPersonalSave;
+  }
+
   // Capture the state synchronously. Queued work can finish after further
   // edits, a book switch or an import; it may never write into another book.
   Future<bool> save({bool prefsOnly = false}) {
@@ -612,8 +620,7 @@ class Library {
       return Future.value(false);
     }
     final b = book;
-    final full =
-        !prefsOnly || _retryFull || _pendingFull > 0 || _needsPersonalSave;
+    final full = willSaveFull(prefsOnly: prefsOnly);
     final target = demo;
     final key = _name(target);
     final auto = full && !target
