@@ -1,7 +1,7 @@
 # Use a child process (pwsh -File) so the project environment ends with it.
 [CmdletBinding()]
 param(
-    [ValidateSet('check', 'schedule', 'lint', 'live', 'apk', 'probe', 'publish', 'run')]
+    [ValidateSet('check', 'schedule', 'lint', 'live', 'apk', 'preview', 'probe', 'publish', 'run')]
     [string] $Action = 'check',
     [string] $DeviceId,
     [ValidateSet('android-arm64', 'android-x64', 'universal')]
@@ -126,11 +126,12 @@ if ($Offline -and $Action -eq 'live') {
     throw 'Live quotes need a network connection.'
 }
 $fetch = @('pub', 'get')
+if ($Action -in 'preview', 'publish') { $fetch += '--enforce-lockfile' }
 if ($Offline) { $fetch += '--offline' }
 flutter @fetch
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $editionArgs = @()
-if ($Action -eq 'probe') { $editionArgs += '--dart-define=LEDGER_PROBE=true' }
+if ($Action -in 'probe', 'preview') { $editionArgs += '--dart-define=LEDGER_PROBE=true' }
 if ($Action -eq 'publish') {
     if ($Architecture -ne 'android-arm64') { throw 'Distribution builds require -Architecture android-arm64' }
     foreach ($name in @('LEDGER_KEYSTORE','LEDGER_STORE_PASSWORD','LEDGER_KEY_ALIAS','LEDGER_KEY_PASSWORD')) {
@@ -150,13 +151,18 @@ switch ($Action) {
         flutter test --no-pub --reporter expanded --dart-define=LEDGER_LIVE_FIAT=true --dart-define=LEDGER_LIVE_COINS=true test/quotes_live_test.dart
     }
     'run' { flutter run -d $DeviceId --debug --no-pub --target=lib/main.dart @editionArgs }
-    { $_ -in 'apk', 'probe', 'publish' } {
+    { $_ -in 'apk', 'preview', 'probe', 'publish' } {
         $target = if ($Architecture -eq 'universal') { 'android-arm64,android-x64' } else { $Architecture }
         $entry = if ($Action -eq 'probe') { 'tool/frame_probe.dart' } else { 'lib/main.dart' }
         flutter build apk --release --target-platform $target --no-pub "--target=$entry" @editionArgs
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $version = (Select-String '^version:\s*([\d.]+(?:-dev\.[1-9][0-9]{0,5})?)\+' 'pubspec.yaml').Matches[0].Groups[1].Value
-        $suffix = if ($Action -eq 'probe') { '-probe' } elseif ($Action -eq 'publish') { '-signed' } else { '' }
+        $suffix = switch ($Action) {
+            'probe' { '-probe' }
+            'preview' { '-preview' }
+            'publish' { '-signed' }
+            default { '' }
+        }
         $brand = if ($Edition -eq 'G') { 'Ledger-G' } else { 'Ledger' }
         $product = Join-Path $PSScriptRoot "build/$brand-$version-$Architecture$suffix.apk"
         Copy-Item -LiteralPath 'build/app/outputs/flutter-apk/app-release.apk' -Destination $product

@@ -21,6 +21,8 @@ python -B tools/test_ledger_phone.py
 
 ## 开发版
 
+本机试用可以在仓库根目录运行 `pwsh -NoProfile -File app/mobile.ps1 preview -Architecture android-arm64`。它使用正常记账入口、测试签名和独立的 `dev.sierror.ledger.probe` 包名，与正式版分开存储。性能脚本 `probe` 与它共用包名，安装前核对设备、签名和版本，不要卸载已有应用来解决签名或降级冲突。体验包只供本机验收。
+
 GitHub 预发布使用形如 `v1.1.3-dev.1` 的标签，安装包名为 `Ledger-1.1.3-dev.1.apk`。保持发布签名和应用 ID 不变，每次分发都要增加 Android 构建号。正式版排在同一版本的所有开发版之后。更换更新渠道不会修改账本或自动授权联网。自定义仓库仅检查发布信息，安装包在浏览器中获取。
 
 常规构建不注册支付通知和无障碍服务。仅在独立的实验环境给 Flutter 构建、测试和支付截图工具传入 `--dart-define=LEDGER_PAYMENT_CAPTURE=true`，使用虚构回执验证。
@@ -84,7 +86,7 @@ Android 运行库使用 Google Maven 的 LiteRT-LM 0.20.1。文本模型不参�
 
 ```powershell
 pwsh -NoProfile -File app/mobile.ps1 publish -Architecture android-arm64
-python -B tools/prepare_source.py app/build/Ledger-1.1.3-dev.1-android-arm64-signed.apk Ledger-1.1.3-dev.1-source.zip
+python -B tools/prepare_source.py app/build/Ledger-1.1.3-dev.2-android-arm64-signed.apk Ledger-1.1.3-dev.2-source.zip
 ```
 
 `publish` 仅在本地签名。源码包从当前 Git 提交生成，构建前先提交并核对工作树。[GitHub Actions](../.github/workflows/ci.yml) 在推送、拉取请求和手动运行时验证测试与 ARM64 构建，不持有正式密钥，也不会自动发布。联网测试和需要本地图片样本的测试默认跳过。
