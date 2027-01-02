@@ -1,0 +1,38 @@
+name: 报告问题
+description: 已有功能异常、操作失败、升级后行为变化或兼容问题。
+title: "[问题] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        先搜索相同问题。请用虚构数据。涉及越权、数据泄露、重复扣款或账本损坏时，请改走[安全反馈](https://github.com/Sierror0908/Ledger/blob/main/SECURITY.md)。
+  - type: input
+    id: environment
+    attributes:
+      label: 版本、渠道与环境
+      placeholder: 如 1.1.2 稳定版，Android 15，某型号手机。版本未知可写未知。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 怎样遇到问题
+      description: 从哪个页面开始，点了什么，是否每次发生？迁移问题请写来源应用、格式和选择的入口，勿上传原文件。
+      placeholder: 用示例账本打开……依次……
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 期望结果与实际结果
+      description: 可附脱敏截图、录屏或一小段去除个人信息的错误提示。
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 发布前检查
+      options:
+        - label: 内容不含真实账本、通知原文、账号、设备标识或密钥。
+          required: true

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全与数据风险
+    url: https://github.com/Sierror0908/Ledger/blob/main/SECURITY.md
+    about: 可能越权、泄露、重复扣款或损坏账本时，请先阅读私下反馈方式。
+  - name: 查看版本和下载渠道
+    url: https://github.com/Sierror0908/Ledger/releases
+    about: 核对当前使用的是稳定版还是预发布版。
