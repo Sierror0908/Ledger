@@ -30,6 +30,33 @@ class IntakeDraft {
   final bool approximate, recognizedShop;
   bool get incomplete => amount == 0;
 
+  /// Offer a batch only when every price has its own independently verified
+  /// item. A leading day can qualify the whole list. A trailing account or
+  /// an ambiguous price still requires the single-entry chooser.
+  List<IntakeDraft>? get quickBatch {
+    if (!incomplete ||
+        items.length < 2 ||
+        items.length != candidates.length ||
+        items.values.first.day != day ||
+        items.values.any((d) => d.account != null || d.income) ||
+        items.values.skip(1).any((d) => d.day != 0)) {
+      return null;
+    }
+    return [
+      for (final d in items.values)
+        IntakeDraft(
+          amount: d.amount,
+          day: day,
+          clock: d.clock,
+          title: d.title,
+          account: null,
+          category: d.category,
+          income: false,
+          note: d.note,
+        ),
+    ];
+  }
+
   /// OCR never supplies posting instructions. Require a payment cue or a
   /// uniquely labelled amount and ignore order IDs, card numbers and totals.
   static IntakeDraft paymentImage(

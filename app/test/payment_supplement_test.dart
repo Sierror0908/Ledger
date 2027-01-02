@@ -288,7 +288,7 @@ void main() {
       expect(find.text('京东商城'), findsOneWidget);
       expect(f.ledger.book.records, isEmpty);
       expect(calls.where((s) => s == 'pickReceipts'), hasLength(1));
-      expect(calls, isNot(contains('semanticReceipt')));
+      expect(calls, isNot(contains('semanticExtract')));
     },
   );
 

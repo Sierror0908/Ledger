@@ -63,7 +63,6 @@ void main() {
         case 'speechReady':
           return installed;
         case 'semanticReady':
-          return true;
         case 'serviceToken':
           return false;
         case 'speechDownloadStatus':
@@ -94,7 +93,6 @@ void main() {
           }
           return null;
         case 'microphoneAccess':
-        case 'semanticInstall':
         case 'semanticRemove':
           calls.add(c.method);
       }
@@ -486,12 +484,14 @@ void main() {
         night: true,
       );
       final dynamic owner = t.state(find.byType(Overview));
-      owner.prefs['speechCleanup'] = 'local-v1';
-      owner.prefs['receiptCleanup'] = 'local-v1';
+      owner.prefs['speechCleanup'] = '';
+      owner.prefs['receiptCleanup'] = 'basic';
       await hit(t, by('dock-search'));
       await t.enterText(by('global-query'), '语音整理');
       await t.pumpAndSettle();
       await hit(t, by('action-语音整理'));
+      expect(by('speech-local'), findsNothing);
+      expect(by('legacy-model-remove'), findsNothing);
       await hit(t, by('speech-pack'));
       install = () async => throw PlatformException(code: 'speechDownload');
       await hit(t, by('speech-pack-download'));
@@ -520,8 +520,8 @@ void main() {
         'speechRemove',
         'install import',
       ]);
-      expect(owner.prefs['speechCleanup'], 'local-v1');
-      expect(owner.prefs['receiptCleanup'], 'local-v1');
+      expect(owner.prefs['speechCleanup'], '');
+      expect(owner.prefs['receiptCleanup'], 'basic');
       expect(t.takeException(), isNull);
     },
   );

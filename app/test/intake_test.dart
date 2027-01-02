@@ -65,6 +65,8 @@ void main() {
     expect(two.candidates, [853, 625]);
     expect(two.items[853]?.title, '早餐');
     expect(two.items[625]?.title, '地铁');
+    expect(two.quickBatch?.map((d) => d.amount), [853, 625]);
+    expect(IntakeDraft.parse(b, '原价九十九实付八十元', review: true).quickBatch, isNull);
   });
 
   test('spoken amounts, dates and payer are a draft only', () {
@@ -112,6 +114,7 @@ void main() {
     expect(mixed.candidates, [3800, 600]);
     expect(mixed.items[600]?.title, '地铁');
     expect(mixed.items[3800]?.title, '午饭');
+    expect(mixed.quickBatch?.map((d) => d.day), [-1, -1]);
     final d = IntakeDraft.parse(b, '昨天在小区附近给猫买了点口粮一百二十块', review: true);
     expect(d.suggestedTitle(b, '瑞幸咖啡'), isNull);
     expect(d.suggestedTitle(b, '89'), isNull);
@@ -213,6 +216,22 @@ void main() {
     await hitKey(t, 'entry-voice');
     return owner.book as LedgerBook;
   }
+
+  testWidgets('quick voice can review two clear expenses without a service', (
+    t,
+  ) async {
+    final b = await startVoice(t, ['昨天午饭三十八块地铁六元']);
+    final n = b.records.length;
+    await hitKey(t, 'intake-suggest');
+    expect(b.records, hasLength(n));
+    await hitKey(t, 'receipt-select-ready');
+    expect(b.records, hasLength(n));
+    await hitKey(t, 'receipt-save');
+    expect(b.records.values.skip(n).map((e) => (e.title, e.raw, e.day)), [
+      ('午饭', 3800, -1),
+      ('地铁', 600, -1),
+    ]);
+  });
 
   testWidgets('voice shopping keeps an edited note when repeating the price', (
     t,

@@ -72,7 +72,7 @@ void main() {
       expect(help.$2, contains('按住底部加号'));
     }
     expect(localGuide('如何使用语音快速整理'), 'speech');
-    expect(localGuide('怎么安装 Qwen3 端侧模型'), 'speech');
+    expect(localGuide('怎么设置语音整理'), 'speech');
   });
 
   test(
@@ -101,7 +101,7 @@ void main() {
         'correction': '语音草稿改错字',
         'speechPack': '下载语音识别包',
         'capture': '语音与图片',
-        'speech': '下载端侧模型',
+        'speech': '语音整理怎么开',
         'speechOnline': '语音整理用独立的 API',
         'receiptCleanup': '图片识别怎么改成在线整理',
         'screenshot': '导入支付截图',
@@ -322,8 +322,11 @@ void main() {
   test('permission and transfer guidance spells out the limits', () {
     for (final (query, expected) in [
       ('语音会上传什么？', ['转写全文', '金额', '不发送录音或账本']),
-      ('图片在线整理会发送什么？', ['本机识别', '3 个', '候选词', '不上传图片、识别全文、金额或账本']),
-      ('语音和图片会上传什么？', ['转写全文', '含金额', '3 个', '不发送原图、录音或账本']),
+      ('图片在线整理会发送什么？', ['本机识别', '筛选后的账单文字', '金额、日期、消费对象、付款方式和个人信息', '不上传原图和账本']),
+      ('语音和图片会上传什么？', ['转写全文', '含金额', '筛选后的账单文字', '不发送原图、录音或账本']),
+      ('语音怎么一次记多笔？', ['本机规则', '在线整理', '一笔或多笔草稿', '逐笔核对']),
+      ('截图怎么拆分多笔？', ['一笔或多笔草稿', '核对后再入账']),
+      ('其他应用分享的图片会上传吗？', ['核对页点「在线整理」才会发送文字', '快速整理']),
       if (paymentCaptureEnabled)
         ('微信转账没反应', ['设置 → 自动记账', '跳回商家', '聊天里', '待对方收款不入账', '核对']),
       if (paymentCaptureEnabled)

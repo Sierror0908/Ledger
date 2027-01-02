@@ -25,7 +25,7 @@ enum SettingPage {
     '自动记账',
     '微信支付 转账 支付宝 云闪付 购物应用 京东 美团 美团外卖 拼多多 淘宝 淘宝闪购 饿了么 通知记账 支付通知记账 无障碍 支付成功页 自动入账 待确认 截图补记 账单补记 最近识别 Payment alerts Payment capture Bill details Add screenshot UnionPay Shopping apps JD Meituan Pinduoduo Taobao Ele.me',
   ),
-  cleanup('语音与图片', '语音和图片 图片与语音 图片和语音 快速整理 在线整理 端侧模型 本地模型 Qwen3'),
+  cleanup('语音与图片', '语音和图片 图片与语音 图片和语音 快速整理 在线整理'),
   speech('语音整理', '语音识别包 语音包 魔搭 录音 听写 语音记账 转写后整理 本机转写 Speech pack Voice'),
   receipt('图片整理', '图片识别设置 截图整理 照片整理 票据整理 OCR Receipt cleanup Images'),
   reminders(

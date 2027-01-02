@@ -103,6 +103,8 @@ void main() {
       await t.tap(by('cleanup-voice'));
       await t.pump();
       expect(by('speech-basic').hitTestable(), findsOneWidget);
+      expect(by('speech-online'), findsOneWidget);
+      expect(by('speech-local'), findsNothing);
       expect(by('receipt-basic'), findsNothing);
       expect(t.widget<AnimatedRotation>(voiceChevron).turns, .5);
       final choiceSwitcher = find.descendant(
@@ -118,6 +120,8 @@ void main() {
       await t.pump();
       expect(by('speech-basic'), findsNothing);
       expect(by('receipt-basic').hitTestable(), findsOneWidget);
+      expect(by('receipt-online'), findsOneWidget);
+      expect(by('receipt-local'), findsNothing);
       expect(t.widget<AnimatedRotation>(voiceChevron).turns, 0);
       expect(t.widget<AnimatedRotation>(receiptChevron).turns, .5);
       await pop(t);

@@ -606,6 +606,11 @@ class _OverviewState extends State<Overview>
   @override
   void initState() {
     super.initState();
+    // The retired text model never implies consent to send anything.
+    if (prefs['speechCleanup'] == 'local-v1') prefs['speechCleanup'] = '';
+    if (prefs['receiptCleanup'] == 'local-v1') {
+      prefs['receiptCleanup'] = 'basic';
+    }
     // Check before filling defaults. An upgrade, a widget launch or a book
     // switch must never be mistaken for a fresh installation.
     final offerSetup =

@@ -8,24 +8,18 @@ extension _IntakeActions on _ComposerState {
     }
   }
 
-  // Show the keypad immediately. Late suggestions are scoped to this draft
-  // and disappear as soon as the user starts editing or leaves the page.
+  // Keep the keypad usable while the model reads the original utterance.
+  // A suggestion is scoped to this draft and expires on the first edit.
   Future<void> refineEntry() async {
     final draft = recognition;
     final text = draft?.transcript;
-    if (draft == null ||
-        text == null ||
-        owner.hidden ||
-        draft.recognizedShop ||
-        draft.items.isNotEmpty ||
-        (draft.incomplete &&
-            draft.candidates.length > 1 &&
-            owner.localSemantics) ||
-        busy ||
-        (!owner.online.canCleanSpeech && !owner.localSemantics)) {
+    if (draft == null || text == null || owner.hidden || busy || reviewing) {
       return;
     }
-    final local = owner.localSemantics;
+    if (!owner.online.canCleanSpeech) {
+      displayIntake(() => speechResult = draft.quickBatch);
+      return;
+    }
     final epoch = owner.privacyEpoch.value;
     final source = book;
     final stamp = owner.prefs['speechCleanup'];
@@ -40,59 +34,54 @@ extension _IntakeActions on _ComposerState {
         epoch == owner.privacyEpoch.value &&
         !owner.hidden &&
         owner.prefs['speechCleanup'] == stamp &&
-        (local || owner.online.canCleanSpeech) &&
         ModalRoute.of(context)?.isCurrent == true;
     if (!current()) return;
+    speechRequest?.cancel();
+    final request = speechRequest = StructuredIntake(book, owner.online);
     displayIntake(() {
       refining = true;
       refinementError = null;
-      suggestion = null;
+      speechResult = null;
     });
-    IntakeDraft? proposed;
-    String? failure;
-    try {
-      final response =
-          await (local
-                  ? device.invokeMethod<String>('semanticSuggest', text)
-                  : owner.online.cleanSpeech(text, permitted: current))
-              .timeout(const Duration(seconds: 8));
-      if (!current()) return;
-      if (response == null) {
-        failure = local ? '模型未就绪' : '整理不可用';
-      } else if (local) {
-        proposed = draft.suggestedTitle(book, response);
-      } else {
-        final result = IntakeDraft.parse(book, response, review: true);
-        if (draft.incomplete) {
-          // A shortened utterance may identify the item. The user must
-          // still choose or type the actual price.
-          if (draft.candidates.contains(result.amount) &&
-              result.income == draft.income &&
-              result.day == draft.day &&
-              result.account == draft.account) {
-            proposed = draft.suggestedTitle(book, result.title);
-          }
-        } else if (!result.incomplete) {
-          final shorter = draft.refined(book, response);
-          if (shorter.title != draft.title &&
-              text.toLowerCase().contains(shorter.title.toLowerCase())) {
-            proposed = shorter;
-          }
-        }
-      }
-    } on FormatException {
-      /* A malformed suggestion has no authority. */
-    } on Exception {
-      failure = '未能整理';
-    } finally {
-      if (mounted && speechGeneration == token) {
-        final visible = current();
-        displayIntake(() {
-          refining = false;
-          suggestion = visible ? proposed : null;
-          refinementError = visible ? failure : null;
-        });
-      }
+    final proposed = await request.speech(text, permitted: current);
+    if (!mounted || speechGeneration != token) return;
+    final visible = current();
+    displayIntake(() {
+      refining = false;
+      if (!visible) return;
+      speechResult = proposed ?? draft.quickBatch;
+      refinementError = proposed == null ? '未能整理' : null;
+    });
+    if (visible &&
+        proposed != null &&
+        proposed.length > 1 &&
+        !touched &&
+        spoken &&
+        draftable) {
+      await reviewSpoken(proposed);
+    }
+  }
+
+  Future<void> reviewSpoken(List<IntakeDraft> drafts) async {
+    if (busy || done || owner.hidden || !identical(speechResult, drafts)) {
+      return;
+    }
+    if (drafts.length == 1) {
+      applyIntake(drafts.single, voice: true);
+      return;
+    }
+    final posted = await owner.reviewBatch(spoken: drafts);
+    if (!posted || !mounted || done) return;
+    // The batch has been booked. Never leave the original voice draft ready
+    // for another submission or remove an unrelated saved manual draft.
+    if (spoken && !touched && draftable) {
+      done = true;
+      Navigator.pop(context);
+    } else {
+      displayIntake(() {
+        speechResult = null;
+        recognition = null;
+      });
     }
   }
 
@@ -100,7 +89,7 @@ extension _IntakeActions on _ComposerState {
     final draft = recognition!;
     final text = draft.transcript;
     final incomplete = amount.isEmpty && draft.incomplete;
-    final prompt = suggestion;
+    final prompt = speechResult;
     final choosing = incomplete && draft.candidates.isNotEmpty;
     if (owner.hidden ||
         this.unit != 'CNY' ||
@@ -140,31 +129,25 @@ extension _IntakeActions on _ComposerState {
                       ),
                     ),
                   )
-                : ListView(
+                : SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
-                    children: [
-                      if (choosing)
-                        for (final n in draft.candidates)
-                          TextButton(
-                            key: Key('intake-price-$n'),
-                            onPressed: () => refresh(() {
-                              final item = draft.items[n];
-                              if (item != null &&
-                                  title.isEmpty &&
-                                  flow == Flow.expense &&
-                                  pickedShop == null) {
-                                title = item.title;
-                                suggestNote(item.note);
-                                if (item.category != null) cat = item.category!;
-                                expandedCategory = null;
-                              }
-                              enterAmount(rawUnits(n, 2));
-                              replaceAmount = true;
-                            }),
-                            child: Text(
-                              draft.items[n] == null
-                                  ? cash(n, 'CNY')
-                                  : '${draft.items[n]!.title} ¥${rawUnits(n, 2)}',
+                    child: Row(
+                      children: [
+                        if (prompt != null)
+                          TextButton.icon(
+                            key: const Key('intake-suggest'),
+                            onPressed: () => reviewSpoken(prompt),
+                            icon: Icon(
+                              Icons.auto_awesome_rounded,
+                              size: 16,
+                              color: ctx.link,
+                            ),
+                            label: Text(
+                              prompt.length > 1
+                                  ? (ctx.english
+                                        ? 'Review ${prompt.length} entries'
+                                        : '核对 ${prompt.length} 笔')
+                                  : '${ctx.english ? "Use" : "填入"} · ${prompt.single.title} ${cash(prompt.single.amount, "CNY")}',
                               style: type(
                                 15,
                                 weight: semibold,
@@ -172,32 +155,46 @@ extension _IntakeActions on _ComposerState {
                               ),
                             ),
                           ),
-                      if (prompt != null)
-                        TextButton.icon(
-                          key: const Key('intake-suggest'),
-                          onPressed: () => refresh(() {
-                            title = prompt.title;
-                            if (prompt.category != null) cat = prompt.category!;
-                            pickedShop = expandedCategory = null;
-                          }),
-                          icon: Icon(
-                            Icons.auto_awesome_rounded,
-                            size: 16,
-                            color: ctx.link,
+                        if (choosing)
+                          for (final n in draft.candidates)
+                            TextButton(
+                              key: Key('intake-price-$n'),
+                              onPressed: () => refresh(() {
+                                final item = draft.items[n];
+                                if (item != null &&
+                                    title.isEmpty &&
+                                    flow == Flow.expense &&
+                                    pickedShop == null) {
+                                  title = item.title;
+                                  suggestNote(item.note);
+                                  if (item.category != null) {
+                                    cat = item.category!;
+                                  }
+                                  expandedCategory = null;
+                                }
+                                enterAmount(rawUnits(n, 2));
+                                replaceAmount = true;
+                              }),
+                              child: Text(
+                                draft.items[n] == null
+                                    ? cash(n, 'CNY')
+                                    : '${draft.items[n]!.title} ¥${rawUnits(n, 2)}',
+                                style: type(
+                                  15,
+                                  weight: semibold,
+                                  color: ctx.link,
+                                ),
+                              ),
+                            ),
+                        if (text == null && draft.candidates.isEmpty)
+                          Center(
+                            child: Text(
+                              '未读到实付金额',
+                              style: type(14, color: ctx.secondary),
+                            ),
                           ),
-                          label: Text(
-                            prompt.title,
-                            style: type(15, weight: semibold, color: ctx.link),
-                          ),
-                        ),
-                      if (text == null && draft.candidates.isEmpty)
-                        Center(
-                          child: Text(
-                            '未读到实付金额',
-                            style: type(14, color: ctx.secondary),
-                          ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
           ),
           if (text != null) ...[
@@ -206,11 +203,10 @@ extension _IntakeActions on _ComposerState {
                 dimension: 14,
                 child: CircularProgressIndicator(strokeWidth: 1.5),
               )
-            else if (draft.items.isEmpty &&
-                !draft.recognizedShop &&
-                (incomplete ||
-                    refinementError != null ||
-                    draft.category == null))
+            else if (refinementError != null ||
+                (draft.items.isEmpty &&
+                    (incomplete ||
+                        (!draft.recognizedShop && draft.category == null))))
               IconButton(
                 tooltip: ctx.uiLabel(refinementError ?? '语音整理'),
                 key: const Key('entry-cleanup'),

@@ -17,6 +17,28 @@ class ReceiptScan {
   bool get hasTime => draft.clock != null;
   final String? warning;
 
+  /// Called only after matching amount, direction and any shared details.
+  /// OCR can know a local card from a suffix that never left this device.
+  ReceiptScan mergeEvidence(ReceiptScan other) {
+    final from = other.draft;
+    return ReceiptScan._(
+      IntakeDraft(
+        amount: draft.amount,
+        income: draft.income,
+        day: hasDate ? draft.day : from.day,
+        clock: draft.clock ?? from.clock,
+        title: from.title.isEmpty ? draft.title : from.title,
+        account: (draft.account ?? '').isEmpty ? from.account : draft.account,
+        category: from.category ?? draft.category,
+      ),
+      hasDate: hasDate || other.hasDate,
+      inferredYear: hasDate ? inferredYear : other.inferredYear,
+      uncertainFlow: uncertainFlow || other.uncertainFlow,
+      transfer: transfer || other.transfer,
+      warning: warning ?? other.warning,
+    );
+  }
+
   ReceiptScan withTitle(LedgerBook book, String title, {Category? category}) {
     final chosen =
         category ??

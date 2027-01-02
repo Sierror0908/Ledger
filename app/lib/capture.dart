@@ -49,7 +49,11 @@ extension _Capture on _OverviewState {
                   : text == null
                   ? ctx.uiLabel('准备离线语音…')
                   : text.isEmpty
-                  ? ctx.uiLabel('请说一笔收支')
+                  ? online.canCleanSpeech
+                        ? (ctx.english
+                              ? 'Speak one or more entries'
+                              : '可以连续说多笔收支')
+                        : ctx.uiLabel('请说一笔收支')
                   : hidden
                   ? ctx.uiLabel('金额已隐藏')
                   : text;
@@ -94,7 +98,11 @@ extension _Capture on _OverviewState {
                     if (trouble == null && (text ?? '').isEmpty) ...[
                       const SizedBox(height: 6),
                       Text(
-                        ctx.english
+                        online.canCleanSpeech
+                            ? (ctx.english
+                                  ? 'Lunch 25 yuan, metro 4 yuan'
+                                  : '午餐 25 元，地铁 4 块')
+                            : ctx.english
                             ? 'Taxi 36 yuan yesterday'
                             : '昨天打车 36 块，用微信',
                         style: type(14, color: ctx.secondary),
@@ -192,6 +200,22 @@ extension _Capture on _OverviewState {
         }
         return next;
       } on FormatException catch (error) {
+        // A single-entry parser cannot represent two dates or two accounts.
+        // Start with an empty, non-postable draft while the model works.
+        if (!keepAmount &&
+            !hidden &&
+            online.canCleanSpeech &&
+            SpeechStructured.canAttempt(phrase)) {
+          return IntakeDraft(
+            amount: 0,
+            day: 0,
+            title: '',
+            account: '',
+            category: null,
+            income: false,
+            transcript: phrase,
+          );
+        }
         final correction = await serviceSheet<String>(
           (ctx) => Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),

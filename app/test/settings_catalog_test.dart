@@ -76,7 +76,8 @@ void main() {
       ('今日价签', SettingPage.layout),
       ('语音包', SettingPage.speech),
       ('语音与图片', SettingPage.cleanup),
-      ('端侧模型', SettingPage.cleanup),
+      ('快速整理', SettingPage.cleanup),
+      ('在线整理', SettingPage.cleanup),
       ('图片', SettingPage.receipt),
       ('ocr', SettingPage.receipt),
       ('导入数据', SettingPage.data),
@@ -99,6 +100,7 @@ void main() {
     ]) {
       expect(results(query), [if (target.enabled) target], reason: query);
     }
+    expect(results('端侧模型'), isEmpty);
   });
 
   setUp(() {

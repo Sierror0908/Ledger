@@ -11,6 +11,7 @@ import 'package:flutter/rendering.dart' show OffsetLayer;
 import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ledger/book.dart';
+import 'package:ledger/services.dart' show OnlineServices;
 import 'package:material_ui/material_ui.dart' hide Flow;
 
 import 'overview_test.dart' show boot;
@@ -109,7 +110,7 @@ void main() {
           calls.add(c.method);
           if (c.method == 'configureLock') return delay = c.arguments as int;
           if (c.method == 'lockDelay') return delay;
-          if (c.method == 'semanticReady') return true;
+          if (c.method == 'semanticReady') return false;
           if (c.method == 'serviceToken') return false;
           return null;
         });
@@ -125,13 +126,16 @@ void main() {
         final host = ownerOf(t);
         await _open(t, '语音整理', 'speech-basic');
         _checked(t, 'speech-basic');
-        await _hit(t, 'speech-local');
-        _checked(t, 'speech-local');
+        expect(id('speech-local'), findsNothing);
+        expect(id('speech-online'), findsOneWidget);
+        await _hit(t, 'speech-basic');
+        _checked(t, 'speech-basic');
         await _hit(t, 'speech-follow');
         expect(id('speech-provider'), findsOneWidget);
         await _shot(t, '$style-speech');
         await back(t);
-        expect(host.prefs['speechCleanup'], 'local-v1');
+        expect(OnlineServices(host.prefs).canCleanSpeech, isFalse);
+        expect(host.prefs['speechProvider'], isNotEmpty);
         await _open(t, '应用锁', 'lock-delay--1');
         _checked(t, 'lock-delay--1');
         await _hit(t, 'lock-delay-1');

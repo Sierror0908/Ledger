@@ -76,9 +76,7 @@ pwsh -NoProfile -File app/mobile.ps1 schedule -Offline -SpeechPack (Resolve-Path
 
 下载地址、包大小和归档摘要见 [SpeechSources.kt](../app/android/app/src/main/kotlin/dev/sierror/ledger/SpeechSources.kt)。如需升级模型，同时更新 [SpeechArchive.kt](../app/android/app/src/main/kotlin/dev/sierror/ledger/SpeechArchive.kt) 的固定文件清单、归档布局、识别配置及测试。保留此前发布的语音包。
 
-### 可选端侧模型
-
-Android 运行库使用 Google Maven 的 LiteRT-LM 0.20.1。文本模型不参与 APK 构建。在「设置 → 语音与图片」展开「语音整理」或「图片整理」，选择「端侧模型」可直接下载或从文件导入。两处共用同一份模型，各自决定是否使用。导入仅接受[指定的 Qwen3 0.6B INT4 非思考版](https://huggingface.co/litert-community/Qwen3-0.6B-int4/resolve/677c3daa175e7950962460ef052355a7f92e3049/qwen3_0.6b_nothink_q4_block32_ekv1280.litertlm)，347,251,840 字节，SHA-256 为 `2df6821ec12702dafd33915e7a1a1adc7c4b053f3672fd9555dfaf3a114c4139`。两种路径共用大小和摘要校验。变更模型时同时核对来源、许可、摘要、旧缓存命名、设备兼容、冷启动耗时和纠错样例。
+从旧版升级时，检查语音转写和图片文字识别仍可独立使用。旧版整理模型的清理入口仅在应用私有目录中留有副本、未完成的下载或缓存时显示。升级本身不会删除文件。手动清理后确认原始导入文件、语音识别包和账本仍在，重启应用后清理入口消失。
 
 ## 自行签名
 

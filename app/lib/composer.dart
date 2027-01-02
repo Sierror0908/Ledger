@@ -255,7 +255,8 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
 
   late bool spoken = widget.voice;
   late IntakeDraft? recognition = widget.recognition;
-  IntakeDraft? suggestion;
+  List<IntakeDraft>? speechResult;
+  StructuredIntake? speechRequest;
   int speechGeneration = 0;
   bool refining = false;
   String? refinementError;
@@ -472,6 +473,7 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    speechRequest?.cancel();
     speechGeneration++;
     _inputChanges.dispose();
     _canDiscard.dispose();
@@ -619,7 +621,8 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
       if (recognition != null) {
         speechGeneration++;
         refining = false;
-        suggestion = null;
+        speechRequest?.cancel();
+        speechResult = null;
         refinementError = null;
       }
       if (field == _InputField.note) _editedNote = true;
@@ -735,7 +738,8 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
       keepAmount: amount.isNotEmpty,
     );
     if (!mounted || draft == null || busy) return;
-    applyIntake(draft, voice: true);
+    final fresh = !touched && !_hasDraftContent && draftable && !widget.resume;
+    applyIntake(draft, voice: true, initial: fresh);
     refineEntry();
   }
 
@@ -766,14 +770,18 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
     );
   }
 
-  void applyIntake(IntakeDraft draft, {required bool voice}) {
+  void applyIntake(
+    IntakeDraft draft, {
+    required bool voice,
+    bool initial = false,
+  }) {
     final c =
         draft.category ??
         (draft.income == cat.income
             ? cat
             : _receiptCategories(book, draft.income).firstOrNull);
     if (c == null) return;
-    refresh(() {
+    void fill() {
       cat = c;
       expandedCategory = pickedShop = null;
       flow = draft.income ? Flow.income : Flow.expense;
@@ -792,7 +800,13 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
       enterAmount(draft.incomplete ? '' : rawUnits(draft.amount, 2));
       replaceAmount = !draft.incomplete;
       if (voice) _restoredAmount = true;
-    });
+    }
+
+    if (initial) {
+      displayIntake(fill);
+    } else {
+      refresh(fill);
+    }
   }
 
   Future<void> merchant() async {
@@ -1048,7 +1062,9 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
         _restoredAmount = _storedPair = false;
         replaceAmount = false;
         spoken = false;
-        recognition = suggestion = null;
+        recognition = null;
+        speechRequest?.cancel();
+        speechResult = null;
         speechGeneration++;
         excludeBudget = false;
         pickedShop = expandedCategory = null;

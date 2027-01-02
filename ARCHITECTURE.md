@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | 记账、转账、汇率和退款 | `book.dart`、`model.dart`、`accounts.dart`、`precision.dart`、`booked_rates.dart`、`refunds.dart` | `book_test.dart`、`booked_rates_test.dart`、`refund_views_test.dart` |
 | 随手记、商家与普通录入 | `composer.dart`、`classic_composer.dart`、`merchant_editor.dart`、`draft_ticket.dart` | `quick_account_test.dart`、`entry_privacy_test.dart` |
-| 图片、语音、支付候选 | `intake.dart`、`receipt_scan.dart`、`hold_voice.dart`、`payment_receipt.dart`、`ReceiptOcr.kt`、`PaymentListener.kt` | `intake_test.dart`、`hold_voice_test.dart`、`receipt_scan_test.dart` |
+| 图片、语音、支付候选 | `intake.dart`、`structured_intake.dart`、`receipt_scan.dart`、`hold_voice.dart`、`payment_receipt.dart`、`ReceiptOcr.kt`、`PaymentListener.kt` | `intake_test.dart`、`hold_voice_test.dart`、`receipt_scan_test.dart` |
 | 周期账单、提醒及桌面组件 | `schedule.dart`、`bills.dart`、`home_widgets.dart`、`BillSchedule.kt`、`Reminders.kt`、`HomeWidgets.kt` | `bills_test.dart`、`home_widgets_test.dart`，原生 schedule 检查 |
 | 概览、日历、预算、报告 | `overview.dart`、`classic_calendar.dart`、`calendar_zoom.dart`、`budgets.dart`、`classic_report.dart`、`analysis.dart` | `calendar_report_journeys_test.dart`、`budget_detail_consistency_test.dart`、`report_interaction_test.dart` |
 | 钱包、多卡与往来 | `account_editor.dart`、`cards.dart`、`wallet.dart`、`liability.dart` | `account_editor_layout_test.dart`、`wallet_paths_test.dart` |
@@ -32,3 +32,11 @@
 - **谁拥有状态。** 许多页面通过 Dart 的 `part` 与 `extension` 共享 `_OverviewState`。先从 [main.dart](app/lib/main.dart) 和 [overview.dart](app/lib/overview.dart) 找入口，同名概念还要查调用处。不同文件仍可能修改同一偏好、缓存或异步回调。多人改同一入口时先在 Issue 分好范围。
 - **谁可以修改账本。** 识别结果、助手建议和周期计划有不同确认条件。不得因看过设置、打开通知权限或下载模型而扩大入账授权。处理迟到结果时核对账本归属，保留用户更正。
 - **哪些数据要延续。** 新持久化字段要考虑旧值、撤销、导入导出、失败重试与恢复。改展示偏好不能改变金额。新增服务先说明离线退路、授权、数据去向和包体影响。
+
+### 语音和图片如何形成草稿
+
+- 转写和 OCR 在本机完成。快速整理使用 `intake.dart` 和 `receipt_scan.dart`，无密钥也能核对和手填。简单多笔语音需每个金额都对应一项可独立识别的消费。
+- `services.dart` 分开管理语音与图片授权。图片请求只接受从 OCR 筛选出的 `ImageEvidence`。目的地改变或撤销授权后不能复用原请求。外部分享还需用户在核对页点在线整理。
+- `structured_intake.dart` 负责请求时限、取消和账本版本。模型响应交给账本层的 `speech_structured.dart` 或 `image_structured.dart`。语音金额需对应原话中的独立片段，图片金额需指回原始行号，商家、日期、分类和账户在本机核对。无法验证时保留快速结果，不把模型短句交回快速整理。
+- `receipt_cleanup.dart` 核对同一图片的两套识别结果。用户勾选或编辑后冻结该图片。`receipt_review.dart` 提供共用多笔核对界面，继续使用 `ReceiptMatch`、`postReceipts` 和 `undoReceipts` 查重、提交及撤销。模型接口没有入账能力。
+- 用 `speech_structured_test.dart`、`image_structured_test.dart` 和 `receipt_cleanup_test.dart` 验证字段与授权。用 `feature_journeys_test.dart` 和 `receipt_review_test.dart` 验证完整交互，测试不得发送真实用户数据。

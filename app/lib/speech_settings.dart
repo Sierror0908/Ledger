@@ -1,71 +1,57 @@
 part of 'main.dart';
 
-// Both tools use the same on-device model, but opt in independently.
+// Speech and receipt cleanup opt in to online processing independently.
 enum _CleanupTool {
   speech('speechCleanup', ''),
   receipt('receiptCleanup', 'basic');
 
   const _CleanupTool(this.key, this.basic);
   final String key, basic;
-  bool usesModel(Json prefs) => prefs[key] == 'local-v1';
   bool get voice => this == speech;
   SettingPage get page => voice ? SettingPage.speech : SettingPage.receipt;
   String get title => voice ? '语音整理' : '图片整理';
 
   String purpose(bool en) => voice
       ? en
-            ? 'Audio is transcribed on this device'
-            : '录音在本机转写'
+            ? 'Transcribed on device. Review drafts before saving.'
+            : '录音在本机转写，草稿确认后才入账'
       : en
-      ? 'This device reads receipt text (OCR)'
-      : '本机提取文字（OCR）';
+      ? 'Text read on device (OCR). Review drafts before saving.'
+      : '本机提取文字（OCR），草稿确认后才入账';
 
   String summary(bool en) =>
       voice ? (en ? 'On device' : '本机转写') : (en ? 'On device' : '本机识别');
 
   String quick(bool en) => voice
       ? en
-            ? 'Read amounts and payment details offline'
-            : '离线识别金额和收支'
+            ? 'Use offline rules for amounts and income or expenses'
+            : '按本机规则识别金额和收支'
       : en
-      ? 'Match amounts and merchants offline'
-      : '离线匹配金额和商家';
-
-  String local(bool en) => voice
-      ? en
-            ? 'Suggest merchants and purposes'
-            : '提取商家和用途'
-      : en
-      ? 'Suggest categories for purchases'
-      : '根据商品建议分类';
+      ? 'Match amounts and merchants with offline rules'
+      : '按本机规则匹配金额和商家';
 
   String sharedData(bool en) => voice
       ? en
-            ? 'Only the full transcript, including amounts'
+            ? 'Sends the full transcript, including amounts'
             : '仅发送转写全文（含金额）'
       : en
-      ? 'Only up to 3 merchant or product names per image'
-      : '每张图最多发送 3 个商家或商品候选词';
+      ? 'Sends filtered receipt text that may include personal information'
+      : '发送筛选后的账单文字，可能含个人信息';
 
   String disclosure(bool en) {
-    final localOnly = voice
-        ? en
-              ? 'Audio and ledger stay on this device.'
-              : '录音和账本不上传'
-        : en
-        ? 'Images, full text, amounts and ledger stay on this device.'
-        : '原图、全文、金额和账本不上传';
-    return '${sharedData(en)}\n$localOnly';
+    if (voice) {
+      return en
+          ? '${sharedData(en)}. Audio and ledger stay on this device.'
+          : '${sharedData(en)}，不上传录音和账本。';
+    }
+    return en
+        ? 'Sends filtered receipt text that may include amounts, dates, merchants, payment methods and personal information. Images and ledger stay on this device.\nFor images shared from another app, tap “Online” on the review screen to send text.'
+        : '发送筛选后的账单文字，可能含金额、日期、消费对象、付款方式和个人信息。原图和账本不上传。\n从其他应用分享的图片，在核对页点「在线整理」才会发送文字。';
   }
 }
 
 extension _SpeechOptions on _OverviewState {
-  bool get localSemantics => _CleanupTool.speech.usesModel(prefs);
-  String get speechModeLabel => online.canCleanSpeech
-      ? '在线'
-      : localSemantics
-      ? '端侧模型'
-      : '快速整理';
+  String get speechModeLabel => online.canCleanSpeech ? '在线' : '快速整理';
 
   // The combined Settings row is a chooser. Only an expanded tool counts
   // as a visit, and a draft or a dedicated shortcut still opens its target.
@@ -202,13 +188,12 @@ extension _SpeechOptions on _OverviewState {
   }
 }
 
-// One route and one local installation, with independent destinations and
-// grants. Returning to a draft must never change the other input method.
+// Returning to a draft must never change the other input method.
 class _CleanupSession {
-  bool? installed, pendingLocal, pendingOnline;
+  bool? pendingOnline;
   bool stored = false, keyFailed = false, actionBusy = false;
   _CleanupTool? checkingKey;
-  String? savingChoice;
+  _CleanupTool? savingChoice;
   int keyToken = 0;
 }
 
@@ -267,9 +252,6 @@ extension _CleanupPreferences on _OverviewState {
         state.keyFailed = false;
         state.stored = false;
         if (notifyStart && ctx.mounted) refresh();
-        final ready = state.installed ?? await _semanticReady();
-        if (!alive() || token != state.keyToken || expanded != item) return;
-        state.installed = ready;
         final found = await _checkCleanupKey(destination.root);
         if (!alive() || token != state.keyToken || expanded != item) return;
         if (destination != target(item)) {
@@ -311,6 +293,7 @@ extension _CleanupPreferences on _OverviewState {
         if (draft?.voice == true && visible()) Navigator.pop(ctx);
       }
 
+      final compact = MediaQuery.sizeOf(ctx).height < 600;
       List<Widget> choices(_CleanupTool item) {
         final destination = target(item);
         final checking = state.checkingKey == item;
@@ -334,12 +317,7 @@ extension _CleanupPreferences on _OverviewState {
                   ? (en ? 'Choose a model' : '选择整理模型')
                   : (en ? 'Set up API key' : '配置 API 密钥'))
             : ctx.uiLabel('先配置助手 API');
-        final local = state.pendingLocal ?? item.usesModel(prefs);
-        final model = state.installed == false
-            ? (en ? 'Get Qwen3 · 347 MB' : '下载 Qwen3 · 347 MB')
-            : 'Qwen3';
-        final basicSelected =
-            !local && !active && !(checking && onlineRequested);
+        final basicSelected = !active && !(checking && onlineRequested);
 
         Future<void> choose(String action) async {
           if (state.actionBusy ||
@@ -359,29 +337,13 @@ extension _CleanupPreferences on _OverviewState {
             return;
           }
           state.actionBusy = true;
-          final offline = action == 'local' || action == 'basic';
           var reload = false;
           try {
-            if (offline) {
-              final installed = state.installed ?? await _semanticReady();
-              if (!visible() || item != expanded) return;
-              state.installed = installed;
-              final ok = await _localCleanup(
-                item,
-                action,
-                installed,
-                onSaving: () {
-                  if (!ctx.mounted) return;
-                  state.pendingLocal = item.usesModel(prefs);
-                  state.pendingOnline = item.voice
-                      ? online.canCleanSpeech
-                      : online.canCleanReceipt;
-                  state.savingChoice = '${item.name}-$action';
-                  refresh();
-                },
-              );
-              if (ok && visible()) {
-                if (action == 'local') state.installed = true;
+            if (action == 'basic') {
+              state.pendingOnline = onlineRequested;
+              state.savingChoice = item;
+              refresh();
+              if (await _savePreference(item.key, item.basic) && visible()) {
                 selected();
               }
             } else if (action == 'online' && ready) {
@@ -402,12 +364,9 @@ extension _CleanupPreferences on _OverviewState {
           } finally {
             state.actionBusy = false;
             state.savingChoice = null;
-            state.pendingLocal = null;
             state.pendingOnline = null;
             if (ctx.mounted) refresh();
           }
-          // Local choices never change a credential. Reflect only the
-          // completed choice, without another round trip to the keystore.
           if (reload && visible() && expanded == item) {
             await load(item);
           }
@@ -425,23 +384,19 @@ extension _CleanupPreferences on _OverviewState {
         final onlineKey = Key('${item.name}-online');
         return [
           if (item.voice) _SpeechPackRow(this),
-          _PreferenceChoice(
-            '快速整理',
-            () => choose('basic'),
-            basicSelected,
-            detail: item.quick(en),
-            icon: LucideIcons.zap,
-            busy: state.savingChoice == '${item.name}-basic',
-            key: Key('${item.name}-basic'),
-          ),
-          _PreferenceChoice(
-            '端侧模型',
-            () => choose('local'),
-            local,
-            detail: '${item.local(en)} · $model',
-            icon: LucideIcons.sparkles,
-            busy: state.savingChoice == '${item.name}-local',
-            key: Key('${item.name}-local'),
+          KeyedSubtree(
+            key: anchors[item],
+            child: _PreferenceChoice(
+              '快速整理',
+              () => choose('basic'),
+              basicSelected,
+              detail: compact
+                  ? (en ? 'Offline rules' : '本机规则识别')
+                  : item.quick(en),
+              icon: LucideIcons.zap,
+              busy: state.savingChoice == item,
+              key: Key('${item.name}-basic'),
+            ),
           ),
           if (ready)
             _PreferenceChoice(
@@ -485,6 +440,7 @@ extension _CleanupPreferences on _OverviewState {
                   color: ctx.text.withValues(alpha: .10),
                 ),
               _Section.preferences(choices(item), space: 0),
+              _LegacyModelCleanup(this),
             ],
           );
         }
@@ -496,6 +452,8 @@ extension _CleanupPreferences on _OverviewState {
           if (!revealPending) return;
           revealPending = false;
           WidgetsBinding.instance.addPostFrameCallback((_) {
+            // Reveal the first action without jumping past the group header
+            // when the disclosure text wraps on compact screens.
             final section = anchors[item]?.currentContext;
             if (!visible() || section == null || expanded != item) return;
             final scroll = Scrollable.of(section).position;
@@ -517,14 +475,14 @@ extension _CleanupPreferences on _OverviewState {
         }
 
         return KeyedSubtree(
-          key: anchors[item],
+          key: ValueKey(item),
           child: _Section([
             Semantics(
               expanded: open,
               child: _ServiceRow(
                 item.title,
                 () => expand(item),
-                detail: open ? item.purpose(en) : item.summary(en),
+                detail: open && !compact ? item.purpose(en) : item.summary(en),
                 value: open
                     ? ''
                     : item.voice
@@ -559,228 +517,13 @@ extension _CleanupPreferences on _OverviewState {
         );
       }
 
-      final active = expanded;
-      Future<void> remove() async {
-        if (state.actionBusy || !visible() || active == null) return;
-        state.actionBusy = true;
-        try {
-          if (await _localCleanup(active, 'remove', true) && visible()) {
-            state.installed = false;
-            refresh();
-          }
-        } finally {
-          state.actionBusy = false;
-          if (ctx.mounted) refresh();
-        }
-      }
-
       return [
         if (draft != null)
           group(draft)
         else
           for (final item in _CleanupTool.values) group(item),
-        if (active != null && state.installed == true)
-          _Section.preferences([
-            _ServiceRow(
-              '移除端侧模型',
-              remove,
-              key: Key('${active.name}-remove'),
-              value: 'Qwen3 · 347 MB',
-              icon: Icons.delete_outline_rounded,
-            ),
-          ], title: en ? 'Shared by speech and images' : '语音与图片共用'),
       ];
     });
     return applied;
   }
-}
-
-extension _SharedCleanup on _OverviewState {
-  Future<bool> _semanticReady() async {
-    try {
-      return await device.invokeMethod<bool>('semanticReady') == true;
-    } on Exception {
-      return false;
-    }
-  }
-
-  Future<bool> _localCleanup(
-    _CleanupTool tool,
-    String mode,
-    bool installed, {
-    VoidCallback? onSaving,
-  }) async {
-    if (mode == 'remove') {
-      final en = context.english;
-      final effects = [
-        if (localSemantics) en ? 'Voice will use quick cleanup.' : '语音将恢复快速整理。',
-        if (localReceiptSemantics)
-          en ? 'Receipts will use quick cleanup.' : '图片将恢复快速整理。',
-      ];
-      if (!await confirmAction(
-        en ? 'Remove the shared model?' : '移除端侧模型？',
-        effects.isEmpty
-            ? (en ? 'Free up 347 MB.' : '释放约 347 MB 空间。')
-            : effects.join(en ? ' ' : ''),
-        action: en ? 'Remove' : '移除',
-        danger: true,
-      )) {
-        return false;
-      }
-      if (!mounted) return false;
-      try {
-        if (await device.invokeMethod<bool>('semanticRemove') != true) {
-          throw const FormatException();
-        }
-        if (!mounted) return false;
-        if (_CleanupTool.values.any((item) => item.usesModel(prefs))) {
-          change(() {
-            for (final item in _CleanupTool.values) {
-              if (item.usesModel(prefs)) prefs[item.key] = item.basic;
-            }
-          });
-          unawaited(persist(settingsOnly: true));
-        }
-        return true;
-      } on Exception {
-        if (mounted) notice(en ? 'Could not remove model' : '移除失败');
-      }
-      return false;
-    }
-    if (mode == 'local' && !installed) {
-      final source = await serviceSheet<String>(
-        (ctx) => Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            serviceTitle('Qwen3 · 347 MB'),
-            _ServiceRow(
-              '下载模型',
-              () => Navigator.pop(ctx, 'download'),
-              key: const Key('semantic-download'),
-              icon: Icons.download_rounded,
-              detail: ctx.uiLabel('Hugging Face · 建议使用 Wi-Fi'),
-            ),
-            _ServiceRow(
-              '从文件导入',
-              () => Navigator.pop(ctx, 'file'),
-              icon: Icons.folder_open_rounded,
-              key: const Key('semantic-file'),
-            ),
-            _ServiceRow(
-              '复制下载链接',
-              () => Navigator.pop(ctx, 'url'),
-              icon: Icons.link_rounded,
-              key: const Key('semantic-url'),
-            ),
-          ],
-        ),
-      );
-      if (!mounted || source == null) return false;
-      if (source == 'url') {
-        try {
-          final url = await device.invokeMethod<String>('semanticUrl');
-          if (url != null) {
-            await Clipboard.setData(ClipboardData(text: url));
-            if (mounted) notice(context.uiLabel('已复制模型下载链接'));
-          }
-        } on Exception {
-          if (mounted) notice(context.uiLabel('无法复制链接'));
-        }
-        return false;
-      }
-      final ok = await serviceSheet<bool>(
-        (ctx) => _SemanticDownload(file: source == 'file'),
-      );
-      if (!mounted || ok != true) {
-        if (mounted && ok == false) {
-          notice(
-            context.uiLabel(source == 'file' ? '文件不匹配，请使用指定模型' : '下载失败，可从文件导入'),
-          );
-        }
-        return false;
-      }
-    }
-    if (!mounted) return false;
-    onSaving?.call();
-    return _savePreference(tool.key, mode == 'local' ? 'local-v1' : tool.basic);
-  }
-}
-
-class _SemanticDownload extends StatefulWidget {
-  const _SemanticDownload({required this.file});
-  final bool file;
-  @override
-  State<_SemanticDownload> createState() => _SemanticDownloadState();
-}
-
-class _SemanticDownloadState extends State<_SemanticDownload> {
-  Timer? poll;
-  bool finished = false, checking = false;
-  int progress = 0;
-  @override
-  void initState() {
-    super.initState();
-    poll = Timer.periodic(const Duration(milliseconds: 400), (_) async {
-      if (checking || finished) return;
-      checking = true;
-      try {
-        final n = await device.invokeMethod<int>('semanticProgress');
-        if (mounted && n != null && n >= 0) setState(() => progress = n);
-      } on Exception {
-        /* Install reports its own result. */
-      } finally {
-        checking = false;
-      }
-    });
-    start();
-  }
-
-  Future<void> start() async {
-    bool? ok;
-    try {
-      ok = await device.invokeMethod<bool>(
-        widget.file ? 'pickSemantic' : 'semanticInstall',
-      );
-    } on Exception {
-      ok = false;
-    }
-    finished = true;
-    if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-      Navigator.pop(context, ok);
-    }
-  }
-
-  @override
-  void dispose() {
-    poll?.cancel();
-    if (!finished) {
-      unawaited(device.invokeMethod<void>('semanticCancel').catchError((_) {}));
-    }
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Qwen3 · $progress%',
-                style: type(17, weight: semibold),
-              ),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text(context.uiLabel('取消')),
-            ),
-          ],
-        ),
-        LinearProgressIndicator(value: progress / 100),
-      ],
-    ),
-  );
 }

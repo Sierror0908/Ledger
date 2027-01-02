@@ -453,7 +453,8 @@ void main() {
         if (const {
               'microphoneAccess',
               'speechInstall',
-              'semanticInstall',
+              'semanticReady',
+              'semanticRemove',
               'configureLock',
               'paymentSettings',
               'serviceToken',
@@ -749,8 +750,7 @@ void main() {
             return installed = true;
           case 'microphoneAccess':
           case 'speechRemove':
-          case 'semanticInstall':
-          case 'pickSemantic':
+          case 'semanticRemove':
             changes.add(call.method);
             return false;
           case 'semanticReady':

@@ -1,4 +1,4 @@
-import 'dart:convert' show base64Decode, base64Encode;
+import 'dart:convert' show base64Decode, base64Encode, jsonDecode;
 import 'dart:math' as math;
 import 'dart:typed_data' show ByteData;
 
@@ -20,6 +20,8 @@ part 'posting_edits.dart';
 part 'payment_receipt.dart';
 part 'matching.dart';
 part 'intake.dart';
+part 'speech_structured.dart';
+part 'image_structured.dart';
 part 'receipt_scan.dart';
 part 'refunds.dart';
 part 'merchant_shelf.dart';

@@ -139,7 +139,7 @@ void main() {
           showSetup: false,
           translate: (s) => s,
         ).expand((s) => s.$2).toList(),
-        [SettingPage.cleanup],
+        isEmpty,
       );
 
       if (!paymentCaptureEnabled) {

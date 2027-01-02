@@ -25,7 +25,6 @@ class MainActivity : FlutterActivity() {
     private val pickEmblem = 833
     private val pickStatement = 834
     private val pickReceipt = 835
-    private val pickSemantic = 836
     private val pickCardImage = 837
     private val pickReceipts = 838
     private val pickSpeech = 846
@@ -54,7 +53,6 @@ class MainActivity : FlutterActivity() {
             permission = { allowed -> channel.invokeMethod("speechAccess", allowed) }
         )
     }
-    private val semantics by lazy { VoiceSemantics(applicationContext) }
     private val reminders by lazy { Reminders(this) }
     private val secrets by lazy { Credentials(applicationContext) }
     private var ledgerLink: LedgerLink? = null
@@ -178,6 +176,40 @@ class MainActivity : FlutterActivity() {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = changed()
     }
 
+    // Only the app-private copy, interrupted download and dedicated cache
+    // from older versions. Never open the original document or accept paths.
+    private fun legacyModelFiles(remove: Boolean, reply: MethodChannel.Result) {
+        if (remove && gate.locked) {
+            reply.success(false)
+            return
+        }
+        fileWorker.execute {
+            val result = runCatching {
+                val model = File(noBackupFilesDir, "ledger-voice-q4-v1.litertlm")
+                val partial = File(noBackupFilesDir, model.name + ".part")
+                val cache = File(cacheDir, "voice-semantic-v1")
+                if (remove) {
+                    model.delete()
+                    partial.delete()
+                    clearLegacyCache(cache)
+                    !model.exists() && !partial.exists() && !cache.exists()
+                } else {
+                    model.exists() || partial.exists() || !cache.list().isNullOrEmpty()
+                }
+            }.getOrDefault(false)
+            runOnUiThread { reply.success(result) }
+        }
+    }
+
+    private fun clearLegacyCache(file: File) {
+        if (!file.exists()) return
+        // Do not follow symlinks out of the retired cache.
+        if (android.system.OsConstants.S_ISDIR(android.system.Os.lstat(file.path).st_mode)) {
+            file.listFiles()?.forEach { clearLegacyCache(it) }
+        }
+        file.delete()
+    }
+
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
         if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
@@ -215,24 +247,8 @@ class MainActivity : FlutterActivity() {
                     dictation.unload()
                     speech.remove(reply)
                 }
-                "semanticUrl" -> reply.success(VoiceSemantics.SOURCE)
-                "semanticReady" -> reply.success(semantics.ready)
-                "semanticInstall" -> semantics.install { reply.success(it) }
-                "semanticProgress" -> reply.success(semantics.progress)
-                "semanticRemove" -> semantics.remove { reply.success(it) }
-                "semanticCancel" -> { semantics.cancel(); reply.success(null) }
-                "semanticSuggest" -> if (gate.locked) reply.success(null) else
-                    semantics.suggest(call.arguments as String) { reply.success(if (gate.locked) null else it) }
-                "semanticReceipt" -> {
-                    val id = call.argument<Int>("id")
-                    val text = call.argument<String>("text")
-                    if (gate.locked || id == null || text == null) reply.success(null)
-                    else semantics.suggestReceipt(id, text) { reply.success(if (gate.locked) null else it) }
-                }
-                "semanticReceiptCancel" -> {
-                    semantics.cancelReceipt(call.arguments as Int)
-                    reply.success(null)
-                }
+                "semanticReady" -> legacyModelFiles(false, reply)
+                "semanticRemove" -> legacyModelFiles(true, reply)
                 "microphoneAccess" -> dictation.microphone(reply, call.arguments == true)
                 "dictate" -> dictation.start(reply)
                 "holdDictation" -> dictation.start(reply, held = true)
@@ -326,7 +342,7 @@ class MainActivity : FlutterActivity() {
                         reply.error("open", "无法打开系统图片选择器", null)
                     }
                 }
-                "pickBackup", "pickStatement", "pickSemantic" -> {
+                "pickBackup", "pickStatement" -> {
                     if (pending != null || speechPicker != null || exportGate.busy) {
                         reply.error("busy", "正在选择文件", null)
                         return@setMethodCallHandler
@@ -334,16 +350,10 @@ class MainActivity : FlutterActivity() {
                     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
                         .addCategory(Intent.CATEGORY_OPENABLE)
                         .setType("*/*")
-                    if (call.method != "pickSemantic") {
-                        intent.putExtra(Intent.EXTRA_MIME_TYPES, ImportText.mimeTypes(call.method == "pickStatement"))
-                    }
+                        .putExtra(Intent.EXTRA_MIME_TYPES, ImportText.mimeTypes(call.method == "pickStatement"))
                     pending = reply
                     try {
-                        startActivityForResult(intent, when (call.method) {
-                            "pickSemantic" -> pickSemantic
-                            "pickStatement" -> pickStatement
-                            else -> pickBackup
-                        })
+                        startActivityForResult(intent, if (call.method == "pickStatement") pickStatement else pickBackup)
                     } catch (_: Exception) {
                         pending = null
                         reply.error("open", "无法打开系统文件选择器", null)
@@ -528,7 +538,7 @@ class MainActivity : FlutterActivity() {
             }
             return
         }
-        if (requestCode != pickCardImage && requestCode != pickSemantic && requestCode != pickReceipt && requestCode != pickReceipts && requestCode != pickBackup && requestCode != pickEmblem && requestCode != pickStatement) return
+        if (requestCode != pickCardImage && requestCode != pickReceipt && requestCode != pickReceipts && requestCode != pickBackup && requestCode != pickEmblem && requestCode != pickStatement) return
         val reply = pending ?: return
         pending = null
         if (requestCode == pickReceipt || requestCode == pickReceipts) {
@@ -549,10 +559,6 @@ class MainActivity : FlutterActivity() {
         }
         if (uri.scheme != "content") {
             reply.error("file", "请选择有效的文档", null)
-            return
-        }
-        if (requestCode == pickSemantic) {
-            semantics.install({ contentResolver.openInputStream(uri) ?: throw IOException() }) { reply.success(it) }
             return
         }
         fileWorker.execute {
@@ -605,7 +611,6 @@ class MainActivity : FlutterActivity() {
             watchingWifi = false
             runCatching { connections.unregisterNetworkCallback(iconNetwork) }
         }
-        semantics.close()
         cancelSpeechPicker()
         speech.close()
         dictation.close()
