@@ -84,7 +84,7 @@ pwsh -NoProfile -File app/mobile.ps1 schedule -Offline -SpeechPack (Resolve-Path
 
 ```powershell
 pwsh -NoProfile -File app/mobile.ps1 publish -Architecture android-arm64
-python -B tools/prepare_source.py app/build/Ledger-1.1.3-dev.2-android-arm64-signed.apk Ledger-1.1.3-dev.2-source.zip
+python -B tools/prepare_source.py app/build/Ledger-1.1.3-android-arm64-signed.apk Ledger-1.1.3-source.zip
 ```
 
 `publish` 仅在本地签名。源码包从当前 Git 提交生成，构建前先提交并核对工作树。[GitHub Actions](../.github/workflows/ci.yml) 在推送、拉取请求和手动运行时验证测试与 ARM64 构建，不持有正式密钥，也不会自动发布。联网测试和需要本地图片样本的测试默认跳过。
