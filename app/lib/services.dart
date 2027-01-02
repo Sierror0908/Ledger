@@ -9,6 +9,7 @@ import 'package:crypto/crypto.dart' show sha256;
 import 'package:markdown/markdown.dart' as md;
 
 import 'book.dart';
+import 'game_catalog.dart';
 import 'period.dart';
 import 'ledger_plot.dart';
 export 'ledger_plot.dart';

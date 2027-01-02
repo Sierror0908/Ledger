@@ -1064,87 +1064,315 @@ extension _BrandSettings on _OverviewState {
     }
 
     await serviceSheet<void>(
-      (ctx) => ListenableBuilder(
-        listenable: cache,
-        builder: (ctx, _) => Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            serviceTitle('常用品牌图标'),
-            Text(brandProgress(cache), style: type(13, color: ctx.secondary)),
-            _ServiceRow('自动匹配', () {
-              cache.setEnabled(!cache.enabled, wifiOnly: cache.wifiOnly);
-              save();
-            }, on: cache.enabled),
-            _ServiceRow(
-              '仅用 Wi-Fi 下载',
-              cache.enabled
-                  ? () {
-                      cache.onlyWifi(!cache.wifiOnly);
-                      save();
-                    }
-                  : null,
-              on: cache.wifiOnly,
-            ),
-            _ServiceRow(
-              '浏览图标库',
-              () => browseBrands(cache),
-              icon: Icons.grid_view_rounded,
-              detail: '共 ${commonBrands.length} 个品牌 · 支持名称和简称',
-            ),
-            _ServiceRow(
-              '缓存全部图标',
-              cache.enabled
-                  ? () {
-                      cache.setAll(!cache.all);
-                      save();
-                    }
-                  : null,
-              on: cache.all,
-              detail: '关闭时只预载常用图标，其余按需下载',
-            ),
-            _ServiceRow(
-              '更新图标',
-              cache.enabled && !cache.running
-                  ? () => cache.start(force: true, refresh: true)
-                  : null,
-              icon: Icons.refresh_rounded,
-              busy: cache.running,
-            ),
-            _ServiceRow(
-              '清除图标缓存',
-              cache.clearing
-                  ? null
-                  : () async {
-                      if (!await confirmAction(
-                            '清除缓存并停用自动匹配？',
-                            '个人选图和账目会保留。',
-                            action: '清除',
-                          ) ||
-                          !mounted) {
-                        return;
-                      }
-                      await cache.clear();
-                      if (mounted) save();
-                    },
-              icon: Icons.delete_outline_rounded,
-            ),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final b
-                    in commonBrands
-                        .where((e) => cache.slot(e).value != null)
-                        .take(12))
-                  Tooltip(
-                    message: b.name,
-                    child: BrandTile(cache.slot(b).value!, 36, brand: b),
-                  ),
-              ],
-            ),
-          ],
-        ),
+      (ctx) => _BrandCacheSheet(
+        cache: cache,
+        title: serviceTitle('常用品牌图标'),
+        onBrowse: () => browseBrands(cache),
+        onSave: save,
+        onConfirmClear: () =>
+            confirmAction('清除缓存并停用自动匹配？', '个人选图和账目会保留。', action: '清除'),
       ),
+    );
+  }
+}
+
+class _BrandSelector<T> extends StatefulWidget {
+  const _BrandSelector({
+    required this.cache,
+    required this.select,
+    required this.builder,
+    this.child,
+  });
+
+  final BrandCache cache;
+  final T Function(BrandCache cache) select;
+  final Widget Function(BuildContext context, T value, Widget? child) builder;
+  final Widget? child;
+
+  @override
+  State<_BrandSelector<T>> createState() => _BrandSelectorState<T>();
+}
+
+class _BrandSelectorState<T> extends State<_BrandSelector<T>> {
+  late T _value;
+
+  @override
+  void initState() {
+    super.initState();
+    _value = widget.select(widget.cache);
+    if (!widget.cache.closed) widget.cache.addListener(_onCache);
+  }
+
+  @override
+  void didUpdateWidget(_BrandSelector<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.cache != widget.cache) {
+      if (!oldWidget.cache.closed) oldWidget.cache.removeListener(_onCache);
+      _value = widget.select(widget.cache);
+      if (!widget.cache.closed) widget.cache.addListener(_onCache);
+    } else {
+      _value = widget.select(widget.cache);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (!widget.cache.closed) widget.cache.removeListener(_onCache);
+    super.dispose();
+  }
+
+  void _onCache() {
+    if (!mounted) return;
+    final next = widget.select(widget.cache);
+    if (next != _value) {
+      setState(() => _value = next);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      widget.builder(context, _value, widget.child);
+}
+
+class _BrandCacheSheet extends StatelessWidget {
+  const _BrandCacheSheet({
+    required this.cache,
+    required this.title,
+    required this.onBrowse,
+    required this.onSave,
+    required this.onConfirmClear,
+  });
+  final BrandCache cache;
+  final Widget title;
+  final VoidCallback onBrowse, onSave;
+  final Future<bool> Function() onConfirmClear;
+
+  @override
+  Widget build(BuildContext context) {
+    final browseRow = _ServiceRow(
+      '浏览图标库',
+      onBrowse,
+      key: const Key('brand-browse'),
+      icon: Icons.grid_view_rounded,
+      detail: '共 ${cache.catalog.length} 个品牌 · 支持名称和简称',
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        KeyedSubtree(key: const Key('brand-sheet-title'), child: title),
+        _BrandSelector<String>(
+          cache: cache,
+          select: brandProgress,
+          builder: (context, label, _) => Text(
+            label,
+            key: const Key('brand-progress'),
+            style: type(13, color: context.secondary),
+          ),
+        ),
+        _BrandSelector<(bool, bool, bool)>(
+          cache: cache,
+          select: (c) => (c.enabled, c.wifiOnly, c.all),
+          child: browseRow,
+          builder: (context, state, browse) {
+            final (enabled, wifiOnly, all) = state;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _ServiceRow(
+                  '自动匹配',
+                  () {
+                    cache.setEnabled(!cache.enabled, wifiOnly: cache.wifiOnly);
+                    onSave();
+                  },
+                  key: const Key('brand-auto-toggle'),
+                  on: enabled,
+                  detail: '关闭后仍可用已缓存图标',
+                ),
+                _ServiceRow(
+                  '仅用 Wi-Fi 下载',
+                  enabled
+                      ? () {
+                          cache.onlyWifi(!cache.wifiOnly);
+                          onSave();
+                        }
+                      : null,
+                  key: const Key('brand-wifi-toggle'),
+                  on: wifiOnly,
+                ),
+                browse!,
+                _ServiceRow(
+                  '缓存全部图标',
+                  enabled
+                      ? () {
+                          cache.setAll(!cache.all);
+                          onSave();
+                        }
+                      : null,
+                  key: const Key('brand-all-toggle'),
+                  on: all,
+                  detail: '关闭时只预载常用图标，其余按需下载',
+                ),
+              ],
+            );
+          },
+        ),
+        _BrandSelector<(bool, bool, bool)>(
+          cache: cache,
+          select: (c) => (c.enabled, c.running, c.clearing),
+          builder: (context, state, _) {
+            final (enabled, running, clearing) = state;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _ServiceRow(
+                  '更新图标',
+                  enabled && !running
+                      ? () => cache.start(force: true, refresh: true)
+                      : null,
+                  key: const Key('brand-refresh'),
+                  icon: Icons.refresh_rounded,
+                  busy: running,
+                ),
+                _ServiceRow(
+                  '清除图标缓存',
+                  clearing
+                      ? null
+                      : () async {
+                          if (!await onConfirmClear() ||
+                              !context.mounted ||
+                              cache.clearing ||
+                              cache.closed) {
+                            return;
+                          }
+                          final task = cache.clear();
+                          onSave();
+                          await task;
+                        },
+                  key: const Key('brand-clear'),
+                  icon: Icons.delete_outline_rounded,
+                ),
+              ],
+            );
+          },
+        ),
+        _BrandPreview(cache),
+      ],
+    );
+  }
+}
+
+/// Preview existing cached brands first and append newly completed items only
+/// at the tail (up to 12) so earlier tiles stay pinned to their slots.
+class _BrandPreview extends StatefulWidget {
+  const _BrandPreview(this.cache);
+  final BrandCache cache;
+
+  @override
+  State<_BrandPreview> createState() => _BrandPreviewState();
+}
+
+class _BrandPreviewState extends State<_BrandPreview> {
+  static const _limit = 12;
+  final _shown = <Brand>[];
+  final _shownIds = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _sync(notify: false);
+    widget.cache.addListener(_onCache);
+  }
+
+  @override
+  void didUpdateWidget(_BrandPreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.cache != widget.cache) {
+      oldWidget.cache.removeListener(_onCache);
+      _shown.clear();
+      _shownIds.clear();
+      _sync(notify: false);
+      widget.cache.addListener(_onCache);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.cache.removeListener(_onCache);
+    super.dispose();
+  }
+
+  void _onCache() => _sync(notify: true);
+
+  void _sync({required bool notify}) {
+    final cache = widget.cache;
+    var changed = false;
+    for (var i = _shown.length - 1; i >= 0; i--) {
+      final brand = _shown[i];
+      if (cache.slots[brand.id]?.value == null) {
+        _shown.removeAt(i);
+        _shownIds.remove(brand.id);
+        changed = true;
+      }
+    }
+    if (_shown.length < _limit) {
+      for (final brand in cache.catalog) {
+        if (_shown.length >= _limit) break;
+        if (_shownIds.contains(brand.id)) continue;
+        if (cache.slots[brand.id]?.value != null) {
+          _shown.add(brand);
+          _shownIds.add(brand.id);
+          changed = true;
+        }
+      }
+    }
+    if (changed && notify && mounted) {
+      setState(() {});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_shown.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      key: const Key('brand-preview'),
+      padding: const EdgeInsets.only(top: 8),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final b in _shown)
+            _BrandPreviewTile(
+              key: ValueKey('brand-preview-${b.id}'),
+              cache: widget.cache,
+              brand: b,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BrandPreviewTile extends StatelessWidget {
+  const _BrandPreviewTile({
+    required this.cache,
+    required this.brand,
+    super.key,
+  });
+  final BrandCache cache;
+  final Brand brand;
+
+  @override
+  Widget build(BuildContext context) {
+    final notifier = cache.slots[brand.id];
+    if (notifier == null) return const SizedBox.shrink();
+    return ValueListenableBuilder<Uint8List?>(
+      valueListenable: notifier,
+      builder: (_, bytes, _) => bytes == null
+          ? const SizedBox.shrink()
+          : Tooltip(
+              message: brand.name,
+              child: BrandTile(bytes, 36, brand: brand),
+            ),
     );
   }
 }
