@@ -57,6 +57,29 @@ void main() {
   }
 
   testWidgets(
+    'home hold refuses multiple payments without changing a prior draft',
+    (t) async {
+      await start(t);
+      final previous = book.draft = {'title': '上次的早餐', 'amount': '19.50'};
+      final gesture = await hold(t, add);
+      await gesture.up();
+      await t.pump();
+      reply.complete('早餐8元，地铁8元');
+      await t.pumpAndSettle();
+      expect(find.text('多笔账单请分开说'), findsOneWidget);
+      expect(find.text('重说'), findsNothing);
+      expect(find.text('改文字'), findsNothing);
+      expect(done, findsNothing);
+      expect(find.byKey(const Key('receipt-save')), findsNothing);
+      await t.tap(find.text('知道了'));
+      await t.pumpAndSettle();
+      expect(add.hitTestable(), findsOneWidget);
+      expect(book.records, hasLength(before));
+      expect(book.draft, same(previous));
+    },
+  );
+
+  testWidgets(
     'a spoken purchase keeps merchant, item and exact fen until confirmation',
     (t) async {
       await start(t);

@@ -144,74 +144,80 @@ void main() {
       expect(b.records, hasLength(n + 1));
     },
   );
-  for (final photo in [false, true]) {
-    testWidgets(
-      'uncertain ${photo ? "screenshot" : "voice"} retains a blank, correctable amount',
-      (t) async {
-        deviceMock(
-          (call) async => switch (call.method) {
-            'dictate' => '昨天午饭三十八块地铁六元',
-            'pickReceipts' => ['支付成功\n商家：西门餐厅\n¥38.00\n¥6.00'],
-            _ => null,
-          },
-        );
-        await boot(t, classic: true, size: const Size(360, 680));
-        final b = book(t), n = b.records.length;
-        for (final k in ['tab-2', photo ? 'entry-screenshot' : 'entry-voice']) {
-          await press(t, find.byKey(Key(k)));
-        }
-        if (photo) {
-          await press(t, find.byKey(const Key('receipt-pick')));
-          await press(t, find.byKey(const Key('receipt-edit-0')));
-        }
-        expect(find.byKey(const Key('intake-price-3800')), findsOneWidget);
-        await press(t, find.byKey(const Key('key-完成')));
-        expect(b.records, hasLength(n));
-        await press(t, find.byKey(const Key('intake-price-600')));
-        await press(t, find.byKey(const Key('key-完成')));
-        if (photo) {
-          expect(b.records, hasLength(n));
-          await press(t, find.byKey(const Key('receipt-save')));
-        }
-        expect(b.records, hasLength(n + 1));
-        expect(b.records.values.last.raw, 600);
-        expect(b.records.values.last.day, photo ? 0 : -1);
-        expect(b.records.values.last.title, photo ? '西门餐厅' : '地铁');
-        if (!photo) expect(b.records.values.last.categoryId, 'train');
-        expect(t.takeException(), isNull);
-      },
+  testWidgets('an uncertain screenshot retains a blank, correctable amount', (
+    t,
+  ) async {
+    deviceMock(
+      (call) async => call.method == 'pickReceipts'
+          ? ['支付成功\n商家：西门餐厅\n¥38.00\n¥6.00']
+          : null,
     );
-  }
-  testWidgets(
-    'online speech with different dates opens one review and posts only on confirmation',
-    (t) async {
-      const transcript = '昨天早餐八块，今天地铁三块';
-      final sent = await speechSession(
-        t,
-        transcript,
-        '[{"title":"早餐","amount":"八块","date":"昨天","account":"","category":"餐饮","flow":"支出"},'
-        '{"title":"地铁","amount":"三块","date":"今天","account":"","category":"交通","flow":"支出"}]',
-      );
-      final b = book(t), n = b.records.length;
-      for (final k in ['tab-2', 'entry-voice']) {
-        await press(t, find.byKey(Key(k)));
-      }
-      expect(sent.single, {'转写': transcript});
-      expect(find.textContaining('核对语音账单'), findsOneWidget);
-      expect(find.byKey(const Key('receipt-more')), findsNothing);
-      expect(b.records, hasLength(n));
-      await press(t, find.byKey(const Key('receipt-select-ready')));
-      expect(b.records, hasLength(n));
-      await press(t, find.byKey(const Key('receipt-save')));
-      expect(b.records, hasLength(n + 2));
-      expect(b.records.values.skip(n).map((e) => (e.title, e.raw, e.day)), [
-        ('早餐', 800, -1),
-        ('地铁', 300, 0),
-      ]);
-      expect(find.byKey(const Key('key-完成')), findsNothing);
-      expect(t.takeException(), isNull);
-    },
-  );
+    await boot(t, classic: true, size: const Size(360, 680));
+    final b = book(t), n = b.records.length;
+    for (final k in [
+      'tab-2',
+      'entry-screenshot',
+      'receipt-pick',
+      'receipt-edit-0',
+    ]) {
+      await press(t, find.byKey(Key(k)));
+    }
+    expect(find.byKey(const Key('intake-price-3800')), findsOneWidget);
+    await press(t, find.byKey(const Key('key-完成')));
+    expect(b.records, hasLength(n));
+    await press(t, find.byKey(const Key('intake-price-600')));
+    await press(t, find.byKey(const Key('key-完成')));
+    expect(b.records, hasLength(n));
+    await press(t, find.byKey(const Key('receipt-save')));
+    final saved = b.records.values.skip(n).single;
+    expect((saved.raw, saved.day, saved.title), (600, 0, '西门餐厅'));
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('multi-entry dictation stops before any online request', (
+    t,
+  ) async {
+    const transcript = '昨天早餐八块，今天地铁三块';
+    final sent = await speechSession(t, transcript, '[]');
+    final b = book(t), n = b.records.length;
+    for (final k in ['tab-2', 'entry-voice']) {
+      await press(t, find.byKey(Key(k)));
+    }
+    expect(sent, isEmpty);
+    expect(find.text('多笔账单请分开说'), findsOneWidget);
+    expect(find.text('重说'), findsNothing);
+    expect(find.text('改文字'), findsNothing);
+    await press(t, find.text('知道了'));
+    expect(find.byKey(const Key('key-完成')), findsNothing);
+    expect(find.byKey(const Key('tab-2')).hitTestable(), findsOneWidget);
+    expect(find.byKey(const Key('receipt-save')), findsNothing);
+    expect(b.records, hasLength(n));
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('a multi-row response never replaces the quick single entry', (
+    t,
+  ) async {
+    const transcript = '昨天早餐八块';
+    final sent = await speechSession(
+      t,
+      transcript,
+      '[{"title":"早餐","amount":"八块","date":"昨天","account":"","category":"餐饮","flow":"支出"},'
+      '{"title":"地铁","amount":"三块","date":"今天","account":"","category":"交通","flow":"支出"}]',
+    );
+    final b = book(t), n = b.records.length;
+    for (final k in ['tab-2', 'entry-voice']) {
+      await press(t, find.byKey(Key(k)));
+    }
+    expect(sent.single, {'转写': transcript});
+    expect(find.byKey(const Key('intake-suggest')), findsNothing);
+    expect(find.byKey(const Key('receipt-save')), findsNothing);
+    expect(b.records, hasLength(n));
+    await press(t, find.byKey(const Key('key-完成')));
+    final saved = b.records.values.skip(n).single;
+    expect((saved.raw, saved.day, saved.income), (800, -1, false));
+  });
+
   testWidgets(
     'an online speech suggestion is optional and preserves money and date',
     (t) async {

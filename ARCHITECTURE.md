@@ -35,8 +35,8 @@
 
 ### 语音和图片如何形成草稿
 
-- 转写和 OCR 在本机完成。快速整理使用 `intake.dart` 和 `receipt_scan.dart`，无密钥也能核对和手填。简单多笔语音需每个金额都对应一项可独立识别的消费。
+- 转写和 OCR 在本机完成。快速整理使用 `intake.dart` 和 `receipt_scan.dart`，无密钥也能核对和手填。语音快速整理和在线整理都只接受单笔收支，遇到多笔提示分开说。
 - `services.dart` 分开管理语音与图片授权。图片请求只接受从 OCR 筛选出的 `ImageEvidence`。目的地改变或撤销授权后不能复用原请求。外部分享还需用户在核对页点在线整理。
 - `structured_intake.dart` 负责请求时限、取消和账本版本。模型响应交给账本层的 `speech_structured.dart` 或 `image_structured.dart`。语音金额需对应原话中的独立片段，图片金额需指回原始行号，商家、日期、分类和账户在本机核对。无法验证时保留快速结果，不把模型短句交回快速整理。
-- `receipt_cleanup.dart` 核对同一图片的两套识别结果。用户勾选或编辑后冻结该图片。`receipt_review.dart` 提供共用多笔核对界面，继续使用 `ReceiptMatch`、`postReceipts` 和 `undoReceipts` 查重、提交及撤销。模型接口没有入账能力。
+- `receipt_cleanup.dart` 核对同一图片的两套识别结果。用户勾选或编辑后冻结该图片。`receipt_review.dart` 提供图片多笔核对界面，继续使用 `ReceiptMatch`、`postReceipts` 和 `undoReceipts` 查重、提交及撤销。模型接口没有入账能力。
 - 用 `speech_structured_test.dart`、`image_structured_test.dart` 和 `receipt_cleanup_test.dart` 验证字段与授权。用 `feature_journeys_test.dart` 和 `receipt_review_test.dart` 验证完整交互，测试不得发送真实用户数据。

@@ -163,18 +163,24 @@ void main() {
   test(
     'structured online speech uses independent consent and no other data',
     () async {
-      const words = '早餐八块，地铁四元';
-      Future<List<IntakeDraft>?> speech() =>
+      const words = '早餐八块';
+      Future<IntakeDraft?> speech() =>
           session.speech(words, permitted: () => true);
       expect(await speech(), isNull);
       expect(sent, isEmpty);
       online.prefs['respondOnline'] = true;
       online.prefs['speechCleanup'] = online.speechScope;
-      answer = '[{"title":"早餐","amount":"八块","date":"","flow":"支出","account":"","category":"餐饮"},{"title":"地铁","amount":"四元","date":"","flow":"支出","account":"","category":"交通"}]';
-      expect((await speech())?.map((e) => e.amount), [800, 400]);
+      expect(await session.speech('早餐八块，地铁四元', permitted: () => true), isNull);
+      expect(sent, isEmpty);
+      const breakfast =
+          '{"title":"早餐","amount":"八块","date":"","flow":"支出","account":"","category":"餐饮"}';
+      answer = '[$breakfast]';
+      expect((await speech())?.amount, 800);
       final messages = sent.single['messages'] as List;
       expect(messages.first['content'], SpeechStructured.instruction);
       expect(jsonDecode(messages.last['content']), {'转写': words});
+      answer = '[$breakfast,$breakfast]';
+      expect(await speech(), isNull);
       answer = '早餐8元，地铁4元';
       expect(await speech(), isNull);
       expect(book.records, isEmpty);

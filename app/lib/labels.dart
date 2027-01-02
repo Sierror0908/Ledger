@@ -118,6 +118,7 @@ const _englishLabels = <String, String>{
   '请改用键盘输入': 'Use the keyboard instead',
   '准备离线语音…': 'Preparing voice input…',
   '请说一笔收支': 'Say one expense or income',
+  '多笔账单请分开说': 'Say each transaction separately',
   '这笔请手动填写': 'Enter this transaction manually',
   '请核对付款状态': 'Check payment status',
   '请确认收支方向': 'Check income or expense',

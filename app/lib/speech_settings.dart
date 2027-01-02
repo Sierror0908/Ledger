@@ -13,8 +13,8 @@ enum _CleanupTool {
 
   String purpose(bool en) => voice
       ? en
-            ? 'Transcribed on device. Review drafts before saving.'
-            : '录音在本机转写，草稿确认后才入账'
+            ? 'Transcribed on device. Say one entry at a time and review before saving.'
+            : '录音在本机转写。一次说一笔，确认后才入账'
       : en
       ? 'Text read on device (OCR). Review drafts before saving.'
       : '本机提取文字（OCR），草稿确认后才入账';

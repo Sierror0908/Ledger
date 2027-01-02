@@ -257,7 +257,7 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
 
   late bool spoken = widget.voice;
   late IntakeDraft? recognition = widget.recognition;
-  List<IntakeDraft>? speechResult;
+  IntakeDraft? speechResult;
   StructuredIntake? speechRequest;
   int speechGeneration = 0;
   bool refining = false;
@@ -738,6 +738,7 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
     final draft = await owner.spokenDraft(
       transcript: transcript,
       keepAmount: amount.isNotEmpty,
+      editor: ModalRoute.of(context),
     );
     if (!mounted || draft == null || busy) return;
     final fresh = !touched && !_hasDraftContent && draftable && !widget.resume;

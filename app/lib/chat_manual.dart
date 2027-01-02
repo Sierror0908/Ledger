@@ -37,7 +37,7 @@ final ledgerHelp = Map<String, (String, String)>.unmodifiable({
   ),
   'voice': (
     SettingPage.gestures.command,
-    '先装「语音识别包」，按住底部加号说话，松开看草稿，上滑取消。若打开随手记，在${SettingPage.gestures.path} → 长按加号改为「语音记账」。',
+    '先装「语音识别包」，按住底部加号说「昨天咖啡十二块五」，松开看草稿，上滑取消。一次说一笔，多笔请分开说。若打开随手记，在${SettingPage.gestures.path} → 长按加号改为「语音记账」。',
   ),
   'correction': ('', '语音草稿里点「改文字」校对，金额也可直接用键盘重填。确认无误再点「完成」。'),
   'speechPack': (
@@ -46,15 +46,15 @@ final ledgerHelp = Map<String, (String, String)>.unmodifiable({
   ),
   'capture': (
     SettingPage.cleanup.command,
-    '${SettingPage.cleanup.path}，语音整理和图片整理分别设置。快速整理在本机处理。启用在线整理后，语音发送转写全文（含金额），图片发送筛选后的账单文字，可能含金额、日期、消费对象、付款方式和个人信息。不发送原图、录音或账本。草稿确认后才入账。',
+    '${SettingPage.cleanup.path}，语音整理和图片整理分别设置。语音一次记一笔，图片可核对多笔。快速整理在本机处理。启用在线整理后，语音发送转写全文（含金额），图片发送筛选后的账单文字，可能含金额、日期、消费对象、付款方式和个人信息。不发送原图、录音或账本。草稿确认后才入账。',
   ),
   'speech': (
     SettingPage.speech.command,
-    '${SettingPage.speech.path}。先用「语音识别包」在本机转写，默认按本机规则快速整理。开启「在线整理」后，转写文字会发给你选择的服务，整理成一笔或多笔草稿。逐笔核对后再保存。',
+    '语音一次记一笔，多笔请分开说。先用「语音识别包」在本机转写，默认按本机规则快速整理。在${SettingPage.speech.path}开启「在线整理」后，转写文字会发给你选择的服务。两种方式都要核对草稿后再保存。',
   ),
   'speechOnline': (
     SettingPage.speech.command,
-    '${SettingPage.speech.path} → 在线整理。关闭「跟随助手配置」可另选服务商和模型。录音在本机转写。同意后向所选服务发送本次转写全文，包括说出的金额，不发送录音或账本。整理成一笔或多笔草稿，确认后才入账。',
+    '${SettingPage.speech.path} → 在线整理。关闭「跟随助手配置」可另选服务商和模型。录音在本机转写。同意后向所选服务发送本次转写全文，包括说出的金额，不发送录音或账本。语音一次记一笔，多笔请分开说。草稿确认后才入账。',
   ),
   'receiptCleanup': (
     SettingPage.receipt.command,

@@ -2,7 +2,7 @@ import 'book.dart';
 import 'services.dart';
 
 /// Cancellable, read-only extraction. The editor owns the quick draft and
-/// decides whether to present a verified batch. No device or UI dependencies.
+/// decides whether to present a suggestion. No device or UI dependencies.
 final class StructuredIntake {
   StructuredIntake(
     this.book,
@@ -17,7 +17,7 @@ final class StructuredIntake {
     _generation++;
   }
 
-  Future<List<IntakeDraft>?> speech(
+  Future<IntakeDraft?> speech(
     String transcript, {
     required bool Function() permitted,
   }) async {
@@ -37,15 +37,21 @@ final class StructuredIntake {
     return _extract(
       permitted: () => permitted() && service.canCleanReceipt,
       send: (current) => service.cleanImage(evidence, permitted: current),
-      decode: (reply) =>
-          ImageStructured.decodePrepared(book, evidence.lines, reply),
+      decode: (reply) {
+        final rows = ImageStructured.decodePrepared(
+          book,
+          evidence.lines,
+          reply,
+        );
+        return rows.isEmpty ? null : rows;
+      },
     );
   }
 
-  Future<List<T>?> _extract<T>({
+  Future<T?> _extract<T>({
     required bool Function() permitted,
     required Future<String> Function(bool Function()) send,
-    required List<T> Function(String) decode,
+    required T? Function(String) decode,
   }) async {
     final id = ++_generation, revision = book.revision;
     bool current() =>
@@ -54,8 +60,7 @@ final class StructuredIntake {
       if (!current()) return null;
       final reply = await send(current).timeout(deadline);
       if (!current() || reply.length > 10000) return null;
-      final result = decode(reply);
-      return result.isEmpty ? null : result;
+      return decode(reply);
     } on Exception {
       return null;
     } finally {

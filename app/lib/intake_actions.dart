@@ -17,7 +17,7 @@ extension _IntakeActions on _ComposerState {
       return;
     }
     if (!owner.online.canCleanSpeech) {
-      displayIntake(() => speechResult = draft.quickBatch);
+      displayIntake(() => speechResult = null);
       return;
     }
     final epoch = owner.privacyEpoch.value;
@@ -49,40 +49,14 @@ extension _IntakeActions on _ComposerState {
     displayIntake(() {
       refining = false;
       if (!visible) return;
-      speechResult = proposed ?? draft.quickBatch;
+      speechResult = proposed;
       refinementError = proposed == null ? '未能整理' : null;
     });
-    if (visible &&
-        proposed != null &&
-        proposed.length > 1 &&
-        !touched &&
-        spoken &&
-        draftable) {
-      await reviewSpoken(proposed);
-    }
   }
 
-  Future<void> reviewSpoken(List<IntakeDraft> drafts) async {
-    if (busy || done || owner.hidden || !identical(speechResult, drafts)) {
-      return;
-    }
-    if (drafts.length == 1) {
-      applyIntake(drafts.single, voice: true);
-      return;
-    }
-    final posted = await owner.reviewBatch(spoken: drafts);
-    if (!posted || !mounted || done) return;
-    // The batch has been booked. Never leave the original voice draft ready
-    // for another submission or remove an unrelated saved manual draft.
-    if (spoken && !touched && draftable) {
-      done = true;
-      Navigator.pop(context);
-    } else {
-      displayIntake(() {
-        speechResult = null;
-        recognition = null;
-      });
-    }
+  void useSpeechSuggestion(IntakeDraft draft) {
+    if (busy || done || owner.hidden || !identical(speechResult, draft)) return;
+    applyIntake(draft, voice: true);
   }
 
   Widget intakeActions(BuildContext ctx) {
@@ -136,18 +110,14 @@ extension _IntakeActions on _ComposerState {
                         if (prompt != null)
                           TextButton.icon(
                             key: const Key('intake-suggest'),
-                            onPressed: () => reviewSpoken(prompt),
+                            onPressed: () => useSpeechSuggestion(prompt),
                             icon: Icon(
                               Icons.auto_awesome_rounded,
                               size: 16,
                               color: ctx.link,
                             ),
                             label: Text(
-                              prompt.length > 1
-                                  ? (ctx.english
-                                        ? 'Review ${prompt.length} entries'
-                                        : '核对 ${prompt.length} 笔')
-                                  : '${ctx.english ? "Use" : "填入"} · ${prompt.single.title} ${cash(prompt.single.amount, "CNY")}',
+                              '${ctx.english ? "Use" : "填入"} · ${prompt.title} ${cash(prompt.amount, "CNY")}',
                               style: type(
                                 15,
                                 weight: semibold,
@@ -160,25 +130,11 @@ extension _IntakeActions on _ComposerState {
                             TextButton(
                               key: Key('intake-price-$n'),
                               onPressed: () => refresh(() {
-                                final item = draft.items[n];
-                                if (item != null &&
-                                    title.isEmpty &&
-                                    flow == Flow.expense &&
-                                    pickedShop == null) {
-                                  title = item.title;
-                                  suggestNote(item.note);
-                                  if (item.category != null) {
-                                    cat = item.category!;
-                                  }
-                                  expandedCategory = null;
-                                }
                                 enterAmount(rawUnits(n, 2));
                                 replaceAmount = true;
                               }),
                               child: Text(
-                                draft.items[n] == null
-                                    ? cash(n, 'CNY')
-                                    : '${draft.items[n]!.title} ¥${rawUnits(n, 2)}',
+                                cash(n, 'CNY'),
                                 style: type(
                                   15,
                                   weight: semibold,
@@ -204,9 +160,8 @@ extension _IntakeActions on _ComposerState {
                 child: CircularProgressIndicator(strokeWidth: 1.5),
               )
             else if (refinementError != null ||
-                (draft.items.isEmpty &&
-                    (incomplete ||
-                        (!draft.recognizedShop && draft.category == null))))
+                incomplete ||
+                (!draft.recognizedShop && draft.category == null))
               IconButton(
                 tooltip: ctx.uiLabel(refinementError ?? '语音整理'),
                 key: const Key('entry-cleanup'),

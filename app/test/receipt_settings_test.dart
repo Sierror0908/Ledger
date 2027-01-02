@@ -542,6 +542,10 @@ void main() {
         });
         await mount(t, book, prefs, narrow: narrow, english: english);
         await _open(t, '语音整理');
+        expect(
+          find.textContaining(english ? 'one entry at a time' : '一次说一笔'),
+          findsOneWidget,
+        );
         _rowLayout(t, 'cleanup-voice');
         if (!narrow) _rowLayout(t, 'speech-pack', status: true);
         _rowLayout(t, 'receipt-settings', status: true);
@@ -591,6 +595,7 @@ void main() {
       expect(by('speech-local'), findsNothing);
       expect(by('speech-online'), findsOneWidget);
       expect(find.textContaining('按本机规则识别金额和收支'), findsOneWidget);
+      expect(find.textContaining('一次说一笔'), findsOneWidget);
       expect(by('speech-pack'), findsOneWidget);
       expect(by('receipt-basic'), findsNothing);
       await pop(t);
@@ -664,6 +669,8 @@ void main() {
       await hit(t, by('speech-online'));
       expect(find.textContaining('转写全文'), findsWidgets);
       expect(find.textContaining('api.deepseek.com'), findsWidgets);
+      expect(find.textContaining('一次记一笔，多笔请分开说'), findsOneWidget);
+      expect(find.textContaining('一笔或多笔草稿'), findsNothing);
       await hit(t, find.text('取消'));
       expect(prefs[Online.chat.key], isNot(true));
       await hit(t, by('speech-online'));

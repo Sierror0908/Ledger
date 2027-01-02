@@ -60,14 +60,41 @@ void main() {
     ]) {
       expect(parse(line).amount, fen, reason: line);
     }
-    final two = IntakeDraft.parse(b, '早餐8块5毛3，地铁6元2角5分', review: true);
-    expect(two.incomplete, isTrue);
-    expect(two.candidates, [853, 625]);
-    expect(two.items[853]?.title, '早餐');
-    expect(two.items[625]?.title, '地铁');
-    expect(two.quickBatch?.map((d) => d.amount), [853, 625]);
-    expect(IntakeDraft.parse(b, '原价九十九实付八十元', review: true).quickBatch, isNull);
+    expect(IntakeDraft.parse(b, '原价九十九实付八十元', review: true).amount, 8000);
   });
+
+  test(
+    'one utterance cannot combine purchases or reuse an income direction',
+    () {
+      for (final words in [
+        '早餐8块5毛3，地铁6元2角5分',
+        '昨晚地铁六元晚饭四十块',
+        '昨天午饭三十八块地铁六元',
+        '早餐8元，地铁8元',
+        '早餐8元地铁3元，一共11元',
+        '兼职收入300元，晚上打车20元',
+        '地铁三元，工资到账五千元',
+        '买了十块面包，又花了八元买牛奶',
+        '两笔一共花了50元',
+        '昨天地铁三元，今天咖啡十元',
+        '八点早餐八元，九点地铁三元',
+      ]) {
+        expect(
+          () => IntakeDraft.parse(b, words, review: true),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'prompt',
+              '多笔账单请分开说',
+            ),
+          ),
+          reason: words,
+        );
+        expect(SpeechStructured.canAttempt(words), isFalse, reason: words);
+      }
+      expect(b.records, isEmpty);
+    },
+  );
 
   test('spoken amounts, dates and payer are a draft only', () {
     final coffee = parse('昨天瑞幸九块九，用招行卡');
@@ -102,19 +129,9 @@ void main() {
       expect(part.incomplete, true, reason: text);
       expect(part.candidates, isEmpty, reason: text);
     }
-    final several = IntakeDraft.parse(b, '昨晚地铁六元晚饭四十块', review: true);
-    expect(several.candidates, [600, 4000]);
-    expect(several.day, -1);
-    expect(several.amount, 0);
   });
 
-  test('never merge numbers around a merchant or accept invented text', () {
-    final mixed = IntakeDraft.parse(b, '昨天午饭三十八块地铁六元', review: true);
-    expect(mixed.amount, 0);
-    expect(mixed.candidates, [3800, 600]);
-    expect(mixed.items[600]?.title, '地铁');
-    expect(mixed.items[3800]?.title, '午饭');
-    expect(mixed.quickBatch?.map((d) => d.day), [-1, -1]);
+  test('never accept an invented title', () {
     final d = IntakeDraft.parse(b, '昨天在小区附近给猫买了点口粮一百二十块', review: true);
     expect(d.suggestedTitle(b, '瑞幸咖啡'), isNull);
     expect(d.suggestedTitle(b, '89'), isNull);
@@ -217,21 +234,56 @@ void main() {
     return owner.book as LedgerBook;
   }
 
-  testWidgets('quick voice can review two clear expenses without a service', (
+  testWidgets('multiple entries show only an acknowledgement and return home', (
     t,
   ) async {
     final b = await startVoice(t, ['昨天午饭三十八块地铁六元']);
     final n = b.records.length;
-    await hitKey(t, 'intake-suggest');
+    expect(find.text('多笔账单请分开说'), findsOneWidget);
+    expect(find.text('重说'), findsNothing);
+    expect(find.text('改文字'), findsNothing);
+    expect(find.byKey(const Key('intake-suggest')), findsNothing);
+    expect(find.byKey(const Key('intake-price-600')), findsNothing);
+    await t.tap(find.text('知道了'));
+    await t.pumpAndSettle();
     expect(b.records, hasLength(n));
-    await hitKey(t, 'receipt-select-ready');
-    expect(b.records, hasLength(n));
-    await hitKey(t, 'receipt-save');
-    expect(b.records.values.skip(n).map((e) => (e.title, e.raw, e.day)), [
-      ('午饭', 3800, -1),
-      ('地铁', 600, -1),
-    ]);
+    expect(find.byKey(const Key('key-完成')), findsNothing);
+    expect(find.byKey(const Key('tab-2')).hitTestable(), findsOneWidget);
   });
+
+  testWidgets(
+    'multi-entry acknowledgement from calendar preserves manual input',
+    (t) async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        device,
+        (call) async => call.method == 'dictate' ? '地铁3元，早餐8元' : null,
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(device, null));
+      setBookDay(sampleDay);
+      await t.pumpWidget(const Ledger());
+      await t.pumpAndSettle();
+      final dynamic owner = t.state(find.byType(Overview));
+      final book = owner.book as LedgerBook;
+      final n = book.records.length;
+      await hitKey(t, 'tab-1');
+      expect(owner.tab, 1);
+      await hitKey(t, 'tab-2');
+      // The microphone is available before typing an amount.
+      await t.enterText(find.byKey(const Key('entry-note')), '午休出门');
+      await t.testTextInput.receiveAction(TextInputAction.done);
+      await t.pumpAndSettle();
+      await hitKey(t, 'entry-voice');
+      expect(find.text('多笔账单请分开说'), findsOneWidget);
+      await t.tap(find.text('知道了'));
+      await t.pumpAndSettle();
+      expect(owner.tab, 0);
+      expect(find.byKey(const Key('key-完成')), findsNothing);
+      expect(book.records, hasLength(n));
+      expect(book.draft?['note'], '午休出门');
+    },
+  );
 
   testWidgets('voice shopping keeps an edited note when repeating the price', (
     t,
@@ -271,7 +323,7 @@ void main() {
     final b = await startVoice(t, ['京东买了巧克力十二块', '早餐十块地铁六块']);
     final count = b.records.length;
     await hitKey(t, 'entry-voice');
-    expect(find.text('请确认一笔实付金额'), findsOneWidget);
+    expect(find.text('多笔账单请分开说'), findsOneWidget);
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     expect(b.records, hasLength(count));
@@ -280,20 +332,18 @@ void main() {
     expect((saved.title, saved.note, saved.raw), ('京东', '巧克力', 1200));
   });
 
-  testWidgets(
-    'picking a named purchase fills only its own item, never auto-posts',
-    (t) async {
-      final b = await startVoice(t, ['京东买了毛巾十八元，淘宝买了毯子七十二元']);
-      final count = b.records.length;
-      expect(find.byKey(const Key('entry-cleanup')), findsNothing);
-      await hitKey(t, 'intake-price-7200');
-      expect(b.records, hasLength(count));
-      expect(find.text('毯子'), findsOneWidget);
-      await hitKey(t, 'key-完成');
-      final saved = b.records.values.last;
-      expect((saved.title, saved.note, saved.raw), ('淘宝', '毯子', 7200));
-    },
-  );
+  testWidgets('mixed income and expenses offer neither a price nor a batch', (
+    t,
+  ) async {
+    final b = await startVoice(t, ['兼职收入300元，晚上打车20元']);
+    final count = b.records.length;
+    expect(find.text('多笔账单请分开说'), findsOneWidget);
+    expect(find.byKey(const Key('intake-price-2000')), findsNothing);
+    expect(find.byKey(const Key('receipt-select-ready')), findsNothing);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(b.records, hasLength(count));
+  });
 
   testWidgets(
     'retry replaces draft, keypad corrects it, double Done posts once',
@@ -315,23 +365,23 @@ void main() {
     },
   );
 
-  testWidgets(
-    'ambiguous speech can be corrected as text before explicit confirmation',
-    (t) async {
-      final b = await startVoice(t, ['早餐八块打车三十']);
-      final count = b.records.length;
-      await t.tap(find.text('改文字'));
-      await t.pumpAndSettle();
-      await t.enterText(find.byType(EditableText).last, '昨天早餐八块五');
-      await t.tap(find.text('填入草稿'));
-      await t.pumpAndSettle();
-      expect(b.records, hasLength(count));
-      await hitKey(t, 'key-完成');
-      expect(b.records, hasLength(count + 1));
-      expect(b.records.values.last.raw, 850);
-      expect(b.records.values.last.day, -1);
-    },
-  );
+  testWidgets('other speech warnings still allow correcting the text', (
+    t,
+  ) async {
+    final b = await startVoice(t, ['早餐八块未支付']);
+    expect(find.text('重说'), findsOneWidget);
+    final count = b.records.length;
+    await t.tap(find.text('改文字'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(EditableText).last, '昨天早餐八块五');
+    await t.tap(find.text('填入草稿'));
+    await t.pumpAndSettle();
+    expect(b.records, hasLength(count));
+    await hitKey(t, 'key-完成');
+    expect(b.records, hasLength(count + 1));
+    expect(b.records.values.last.raw, 850);
+    expect(b.records.values.last.day, -1);
+  });
 
   testWidgets('empty transcription and dismissed editor leave no posting', (
     t,

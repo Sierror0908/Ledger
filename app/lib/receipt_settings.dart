@@ -34,9 +34,14 @@ extension _CleanupConsent on _OverviewState {
                 ? 'Receipt cleanup now sends more than names. Please review the change.'
                 : '图片整理要发送的内容已超出商家或商品名称，请重新确认。',
           item.disclosure(en),
-          en
-              ? 'Review one or more drafts before saving.'
-              : '整理成一笔或多笔草稿，确认后才入账。',
+          if (item.voice)
+            en
+                ? 'Say one entry at a time. Review the draft before saving.'
+                : '一次记一笔，多笔请分开说。草稿确认后才入账。'
+          else
+            en
+                ? 'Review one or more drafts before saving.'
+                : '整理成一笔或多笔草稿，确认后才入账。',
           if (!enabled)
             en
                 ? 'This enables network access for the assistant.'

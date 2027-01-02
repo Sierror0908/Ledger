@@ -353,7 +353,7 @@ void main() {
           final grip = await t.startGesture(origin);
           await t.pump(const Duration(milliseconds: 420));
           await t.pump();
-          owner.speechProgress.value = '地铁三块，咖啡十二块五';
+          owner.speechProgress.value = '昨天咖啡十二块五';
           for (var i = 0; i < 6; i++) {
             owner.heldVoice.level(i.isEven ? .32 : .7);
             await t.pump();

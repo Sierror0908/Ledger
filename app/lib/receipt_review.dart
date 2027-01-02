@@ -1,16 +1,10 @@
 part of 'main.dart';
 
 extension _CaptureReceipts on _OverviewState {
-  Future<bool> scanReceipt({bool shared = false}) =>
-      reviewBatch(shared: shared);
-
-  Future<bool> reviewBatch({
-    bool shared = false,
-    List<IntakeDraft>? spoken,
-  }) async {
+  Future<bool> scanReceipt({bool shared = false}) async {
     final target = book;
     final saved = await receiptPanel<Entries>(
-      (_) => _BatchReview(this, shared, spoken),
+      (_) => _BatchReview(this, shared),
     );
     if (saved == null || !mounted || !identical(book, target)) return false;
     final en = context.english;
@@ -30,8 +24,7 @@ extension _CaptureReceipts on _OverviewState {
 }
 
 class _ScanRow {
-  _ScanRow(this.image, this.scan, this.entry, {this.voice = false});
-  final bool voice;
+  _ScanRow(this.image, this.scan, this.entry);
   final int image;
   final ReceiptScan? scan;
   Entry entry;
@@ -66,20 +59,17 @@ class _ScanRow {
 
   bool get needsReview =>
       !corrected &&
-      (voice
-          ? entry.raw <= 0 || entry.title.isEmpty || entry.categoryId.isEmpty
-          : scan == null ||
-                entry.raw <= 0 ||
-                !scan!.hasDate ||
-                !scan!.hasTime ||
-                scan!.uncertainFlow ||
-                scan!.inferredYear ||
-                scan!.warning != null ||
-                scan!.draft.title.isEmpty ||
-                entry.title.isEmpty);
+      (scan == null ||
+          entry.raw <= 0 ||
+          !scan!.hasDate ||
+          !scan!.hasTime ||
+          scan!.uncertainFlow ||
+          scan!.inferredYear ||
+          scan!.warning != null ||
+          scan!.draft.title.isEmpty ||
+          entry.title.isEmpty);
   String? issue(bool en) {
     if (corrected) return null;
-    if (voice) return needsReview ? (en ? 'Review details' : '请补全信息') : null;
     final read = scan;
     if (read == null) {
       return en ? 'Could not read · Enter manually' : '未识别 · 手动补录';
@@ -104,8 +94,7 @@ class _ScanRow {
 }
 
 class _BatchReview extends StatefulWidget {
-  const _BatchReview(this.owner, this.shared, this.spoken);
-  final List<IntakeDraft>? spoken;
+  const _BatchReview(this.owner, this.shared);
   final _OverviewState owner;
   final bool shared;
   @override
@@ -117,7 +106,6 @@ class _BatchReviewState extends State<_BatchReview> {
   late final ledger = host.book;
   late final epoch = host.privacyEpoch.value;
   final rows = <_ScanRow>[];
-  bool get voice => widget.spoken != null;
   final inputs = <int, ReceiptInput>{};
   final organized = <int, Object?>{};
   late final request = StructuredIntake(ledger, host.online);
@@ -139,19 +127,7 @@ class _BatchReviewState extends State<_BatchReview> {
   @override
   void initState() {
     super.initState();
-    if (widget.spoken case final drafts?) {
-      for (final draft in drafts) {
-        rows.add(
-          _ScanRow(
-            0,
-            null,
-            seed(draft).copy(time: draft.clock ?? host.manualTime),
-            voice: true,
-          ),
-        );
-      }
-      flagMatches();
-    } else if (widget.shared) {
+    if (widget.shared) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (ready) read(shared: true);
       });
@@ -190,7 +166,7 @@ class _BatchReviewState extends State<_BatchReview> {
   }
 
   Future<void> configure() async {
-    if (!ready || busy || reading || voice) return;
+    if (!ready || busy || reading) return;
     final previous = host.prefs['receiptCleanup'];
     ++generation;
     request.cancel();
@@ -213,7 +189,7 @@ class _BatchReviewState extends State<_BatchReview> {
   }
 
   Future<void> organize() async {
-    if (!ready || voice || busy || !online) return;
+    if (!ready || busy || !online) return;
     final stamp = host.prefs['receiptCleanup'];
     final pending = [
       for (final item in inputs.entries)
@@ -272,7 +248,7 @@ class _BatchReviewState extends State<_BatchReview> {
   }
 
   Future<void> read({bool shared = false}) async {
-    if (reading || busy || !ready || voice) return;
+    if (reading || busy || !ready) return;
     request.cancel();
     setState(() {
       ++generation;
@@ -471,23 +447,21 @@ class _BatchReviewState extends State<_BatchReview> {
                 Expanded(
                   child: fitText(
                     [
-                      voice
-                          ? (en ? 'Voice entries' : '核对语音账单')
-                          : context.uiLabel(reviewing ? '核对账单' : '图片识别'),
+                      context.uiLabel(reviewing ? '核对账单' : '图片识别'),
                       if (ledger.demo) en ? 'Sample' : '示例',
                     ].join(' · '),
                     type(22, weight: strong),
                     alignment: Alignment.centerLeft,
                   ),
                 ),
-                if (!voice && !reading && !busy && reviewing)
+                if (!reading && !busy && reviewing)
                   IconButton(
                     key: const Key('receipt-mode-edit'),
                     tooltip: context.uiLabel('图片整理'),
                     onPressed: configure,
                     icon: Icon(Icons.tune_rounded, color: context.secondary),
                   ),
-                if (!voice && reviewing && !busy && !reading)
+                if (reviewing && !busy && !reading)
                   IconButton(
                     key: const Key('receipt-more'),
                     tooltip: en ? 'Add images' : '继续添加',
@@ -563,11 +537,7 @@ class _BatchReviewState extends State<_BatchReview> {
                 children: [
                   Expanded(
                     child: Text(
-                      voice
-                          ? (en
-                                ? '${rows.length} entries'
-                                : '共 ${rows.length} 笔')
-                          : en
+                      en
                           ? '$images images · ${rows.length} items'
                           : '$images 张图 · ${rows.length} 条',
                       style: type(
@@ -773,14 +743,12 @@ class _BatchReviewState extends State<_BatchReview> {
     final title = e.title.isEmpty ? (en ? 'No merchant' : '商家待补充') : e.title;
     final details = [
       if (images > 1) en ? 'Image ${row.image}' : '图 ${row.image}',
-      if (voice || row.corrected || row.scan?.hasDate == true)
-        stamp(dateAt(e.day)),
-      if ((voice || row.corrected || row.scan?.hasTime == true) &&
-          e.time.isNotEmpty)
+      if (row.corrected || row.scan?.hasDate == true) stamp(dateAt(e.day)),
+      if ((row.corrected || row.scan?.hasTime == true) && e.time.isNotEmpty)
         e.time,
       if (e.subtype.isNotEmpty && e.subtype != e.title)
         context.uiLabel(e.subtype),
-      if (voice || row.scan != null || row.corrected)
+      if (row.scan != null || row.corrected)
         e.account.isEmpty
             ? (en ? 'Unlinked' : '无账户')
             : ledger.nameOf(e.account),

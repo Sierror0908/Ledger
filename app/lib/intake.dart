@@ -1,5 +1,9 @@
 part of 'book.dart';
 
+final class MultipleSpeechEntries extends FormatException {
+  const MultipleSpeechEntries() : super('多笔账单请分开说');
+}
+
 /// Interprets one user-supplied sentence. No disk writes, posting or network.
 class IntakeDraft {
   const IntakeDraft({
@@ -13,7 +17,6 @@ class IntakeDraft {
     this.clock,
     this.approximate = false,
     this.candidates = const [],
-    this.items = const {},
     this.transcript,
     this.recognizedShop = false,
   });
@@ -25,37 +28,9 @@ class IntakeDraft {
   // A partial draft has no amount (zero) until the person fills it in.
   // Never persist the recognition text or alternative numbers.
   final List<int> candidates;
-  final Map<int, IntakeDraft> items;
   final String? transcript;
   final bool approximate, recognizedShop;
   bool get incomplete => amount == 0;
-
-  /// Offer a batch only when every price has its own independently verified
-  /// item. A leading day can qualify the whole list. A trailing account or
-  /// an ambiguous price still requires the single-entry chooser.
-  List<IntakeDraft>? get quickBatch {
-    if (!incomplete ||
-        items.length < 2 ||
-        items.length != candidates.length ||
-        items.values.first.day != day ||
-        items.values.any((d) => d.account != null || d.income) ||
-        items.values.skip(1).any((d) => d.day != 0)) {
-      return null;
-    }
-    return [
-      for (final d in items.values)
-        IntakeDraft(
-          amount: d.amount,
-          day: day,
-          clock: d.clock,
-          title: d.title,
-          account: null,
-          category: d.category,
-          income: false,
-          note: d.note,
-        ),
-    ];
-  }
 
   /// OCR never supplies posting instructions. Require a payment cue or a
   /// uniquely labelled amount and ignore order IDs, card numbers and totals.
@@ -268,49 +243,6 @@ class IntakeDraft {
     );
   }
 
-  // Attach a label only when *every* clause independently parses and
-  // agrees with the corresponding candidate. Never combine two purchases.
-  static Map<int, IntakeDraft> _items(
-    LedgerBook book,
-    String input,
-    List<int> prices,
-  ) {
-    if (prices.length < 2 ||
-        RegExp('原价|实际|折扣|优惠|不是|不对|说错|减免|合计|到账|收入|工资').hasMatch(input)) {
-      return const {};
-    }
-    const digit = r'[0-9零〇一二两三四五六七八九]';
-    final end = RegExp(
-      '((?:块钱?|元)(?:$digit{1,2}(?:[毛角]$digit?)?分?钱?)?)(?:[，、,。]|然后|还|又|和)*',
-    );
-    final parts = <String>[];
-    var i = 0;
-    for (final m in end.allMatches(input)) {
-      final stop = m.start + m[1]!.length;
-      parts.add(input.substring(i, stop));
-      i = m.end;
-    }
-    if (input.substring(i).trim().isNotEmpty) parts.add(input.substring(i));
-    if (parts.length != prices.length) return const {};
-    final items = <int, IntakeDraft>{};
-    try {
-      for (final (idx, line) in parts.indexed) {
-        final item = IntakeDraft.parse(book, line);
-        if (item.amount != prices[idx] ||
-            item.title.isEmpty ||
-            item.income ||
-            item.title.length > 8 ||
-            item.category == null) {
-          return const {};
-        }
-        items[item.amount] = item;
-      }
-    } on FormatException {
-      return const {};
-    }
-    return Map.unmodifiable(items);
-  }
-
   /// Speech and image drafts share saved merchant rules and visible categories.
   static Category? categoryHint(
     LedgerBook book,
@@ -398,7 +330,7 @@ class IntakeDraft {
         .replaceAll('今晚', '今天晚上')
         .replaceAll('前晚', '前天晚上');
     final days = RegExp('前天|昨天|今天').allMatches(text).toList();
-    if (days.length > 1) throw const FormatException('请确认日期');
+    if (days.length > 1) throw const MultipleSpeechEntries();
     final day = text.contains('前天')
         ? -2
         : text.contains('昨天')
@@ -500,37 +432,30 @@ class IntakeDraft {
         }
       }
     }
-    final money = _SpokenMoney.read(text);
+    final money = _SpokenMoney.read(text)..requireSingle();
     final income = _SpeechIntent.isIncome('$shop ${money.text}');
     final price = money.price;
     final valid = price != null;
     if (!valid && !review) {
       throw const FormatException('请确认一笔实付金额');
     }
-    final several = !valid && money.count > 1;
-    var suggested = several
-        ? ''
-        : shop.isNotEmpty
-        ? shop
-        : money.label;
+    var suggested = shop.isNotEmpty ? shop : money.label;
     if (suggested.length > 60) {
       if (!review) throw const FormatException('请精简商家名称');
       suggested = '';
     }
-    final category = several
-        ? null
-        : categoryHint(book, suggested, income: income, original: text);
-    final choices = money.candidates;
+    final category = categoryHint(
+      book,
+      suggested,
+      income: income,
+      original: text,
+    );
     return IntakeDraft(
       amount: price ?? 0,
       transcript: review ? input : null,
       recognizedShop: shop.isNotEmpty && suggested.isNotEmpty,
       clock: timing.clock,
       approximate: timing.approximate,
-      candidates: choices,
-      items: !valid && choices.length == money.count
-          ? _items(book, input, choices)
-          : const {},
       day: day,
       title: suggested,
       note: valid && shop.isNotEmpty && !income ? money.product : '',
@@ -552,9 +477,16 @@ abstract final class _SpeechIntent {
     r'refund|transfer|withdraw|repay|borrow',
     caseSensitive: false,
   );
+  static final _multipleEntries = RegExp(
+    r'(?:[两二三四五六七八九十2-9]|\d{2,}|多|几)笔|[元块角毛分0-9].*(?:另一笔|再记一笔|又一笔)',
+  );
+  // A price before 又花/另付 may otherwise be read as a quantity (买了十块面包).
+  static final _anotherPayment = RegExp(
+    '[${_SpokenMoney._digits}][块元].*(?:又花|另付|再花|又付|再付).*[${_SpokenMoney._digits}][块元]',
+  );
   static final _unsupported = RegExp(
     r'美元|港币|港元|日元|欧元|美金|英镑|美刀|[$€£]|USD|HKD|JPY|EUR|GBP|dollars?|euros?|'
-    r'[两二三四五六七八九十2-9]笔|明天|后天|上周|上个|[0-9零〇一二两三四五六七八九十](?:月|号|日)|tomorrow',
+    r'明天|后天|上周|上个|[0-9零〇一二两三四五六七八九十](?:月|号|日)|tomorrow',
     caseSensitive: false,
   );
   static final _unpaid = RegExp(
@@ -592,6 +524,9 @@ abstract final class _SpeechIntent {
         .replaceAll(RegExp(r'(?<=\d)\s+(?=\d)'), ',')
         .replaceAll(RegExp(r'\s+'), '')
         .replaceAll('，', ',');
+    if (_multipleEntries.hasMatch(text) || _anotherPayment.hasMatch(text)) {
+      throw const MultipleSpeechEntries();
+    }
     if (_otherFlow.hasMatch(text) || _unsupported.hasMatch(text)) {
       throw const FormatException('这笔请手动填写');
     }
@@ -619,11 +554,16 @@ abstract final class _SpeechIntent {
 /// Remove non-price spans before composing amounts. Keep separators in place
 /// so removing an order number or a merchant can never join two prices.
 class _SpokenMoney {
-  const _SpokenMoney(this.text, this.price, this.count, this.candidates);
+  const _SpokenMoney(this.text, this.price, this.count);
   final String text;
   final int? price;
   final int count;
-  final List<int> candidates;
+
+  // Count occurrences, not distinct amounts. A correction or a discounted
+  // purchase already has one unambiguous settlement from _select.
+  void requireSingle() {
+    if (count > 1 && price == null) throw const MultipleSpeechEntries();
+  }
 
   static const _digits = '0-9零〇一二两三四五六七八九十百千万';
   static final _numbers = RegExp('[$_digits]+');
@@ -683,7 +623,7 @@ class _SpokenMoney {
     if (uncertain ||
         amounts.isEmpty ||
         amounts.any((a) => a == null || a <= 0 || a > maxUnits)) {
-      return _SpokenMoney(text, null, matches.length, const []);
+      return _SpokenMoney(text, null, matches.length);
     }
     final parts = [
       for (var i = 0; i < matches.length; i++)
@@ -696,15 +636,12 @@ class _SpokenMoney {
     // A separate, explicitly stated total can still be used.
     if (_notTotal.hasMatch(text) &&
         (selected == null || !_settled.hasMatch(parts[selected]))) {
-      return _SpokenMoney(text, null, matches.length, const []);
+      return _SpokenMoney(text, null, matches.length);
     }
     return _SpokenMoney(
       text,
       selected == null ? null : amounts[selected],
       amounts.length,
-      selected == null && amounts.length > 1
-          ? amounts.cast<int>().toSet().take(6).toList()
-          : const [],
     );
   }
 
@@ -805,7 +742,7 @@ class _SpeechClock {
     var approximate = false;
     final period = _part.firstMatch(text)?[0];
     final result = text.replaceAllMapped(_time, (m) {
-      if (clock != null) throw const FormatException('请确认时间');
+      if (clock != null) throw const MultipleSpeechEntries();
       var hour = _read(m[1]!);
       final minute = m[2] != null
           ? _read(m[2]!)

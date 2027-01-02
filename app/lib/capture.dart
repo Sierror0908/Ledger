@@ -185,6 +185,7 @@ extension _Capture on _OverviewState {
   Future<IntakeDraft?> spokenDraft({
     String? transcript,
     bool keepAmount = false,
+    ModalRoute<dynamic>? editor,
   }) async {
     final original = book;
     final epoch = privacyEpoch.value;
@@ -199,23 +200,44 @@ extension _Capture on _OverviewState {
           throw const FormatException('请确认一笔实付金额');
         }
         return next;
-      } on FormatException catch (error) {
-        // A single-entry parser cannot represent two dates or two accounts.
-        // Start with an empty, non-postable draft while the model works.
-        if (!keepAmount &&
-            !hidden &&
-            online.canCleanSpeech &&
-            SpeechStructured.canAttempt(phrase)) {
-          return IntakeDraft(
-            amount: 0,
-            day: 0,
-            title: '',
-            account: '',
-            category: null,
-            income: false,
-            transcript: phrase,
+      } on MultipleSpeechEntries catch (error) {
+        final acknowledged = await serviceSheet<bool>(
+          (ctx) => Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  ctx.uiLabel(error.message),
+                  textAlign: TextAlign.center,
+                  style: type(18, weight: strong),
+                ),
+                const SizedBox(height: 20),
+                _Button(
+                  '知道了',
+                  () => Navigator.pop(ctx, true),
+                  primary: true,
+                  fill: true,
+                ),
+              ],
+            ),
+          ),
+        );
+        if (acknowledged == true && current() && (editor?.isCurrent ?? true)) {
+          // Close only the originating editor and read-only pages. Normal
+          // disposal preserves an unfinished manual draft.
+          Navigator.of(context).popUntil(
+            (route) =>
+                route.isFirst ||
+                (route != editor &&
+                    !_OverviewState._readOnlyRoutes.contains(
+                      route.settings.name,
+                    )),
           );
+          if (tab != 0 && ModalRoute.isCurrentOf(context) == true) navigate(0);
         }
+        return null;
+      } on FormatException catch (error) {
         final correction = await serviceSheet<String>(
           (ctx) => Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),

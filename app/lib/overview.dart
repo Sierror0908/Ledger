@@ -72,6 +72,24 @@ class _OverviewState extends State<Overview>
 
   OverlayEntry? message;
   double drawerDistance = 0;
+  // Never unwind an unrelated editor, confirmation or picker.
+  static const _readOnlyRoutes = {
+    'preferences',
+    'search',
+    'receipt',
+    'day-ledger',
+    'calendar-year',
+    'report-detail',
+    'templates',
+    'categories',
+    'plans',
+    'plan-details',
+    'projection',
+    'loans',
+    'loan-details',
+    'payment-details',
+  };
+
   Future<void> externalAction({bool offerSetup = false}) async {
     if (!mounted || widget.library == null) return;
     final next = await device.invokeMethod<String>('consumeRoute');
@@ -101,30 +119,12 @@ class _OverviewState extends State<Overview>
         }.contains(next)) {
       return;
     }
-    // Only discard read-only navigation. An unnamed form, confirmation or
-    // picker is deliberately kept alive, including any partially typed input.
-    const safe = {
-      'preferences',
-      'search',
-      'receipt',
-      'day-ledger',
-      'calendar-year',
-      'report-detail',
-      'templates',
-      'categories',
-      'plans',
-      'plan-details',
-      'projection',
-      'loans',
-      'loan-details',
-      'payment-details',
-    };
     var root = false;
     var atPlans = false;
     Navigator.of(context).popUntil((route) {
       root = route.isFirst;
       atPlans = next == 'plans' && route.settings.name == 'plans';
-      return root || atPlans || !safe.contains(route.settings.name);
+      return root || atPlans || !_readOnlyRoutes.contains(route.settings.name);
     });
     if (atPlans) return;
     if (!root) {
