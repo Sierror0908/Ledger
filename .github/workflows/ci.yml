@@ -9,81 +9,41 @@ on:
 
 permissions:
   contents: read
+  statuses: read
 
 concurrency:
-  group: android-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: android-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' }}
 
 jobs:
-  verify:
+  android:
+    # Only PRs publish the required check. A concurrent push must not block it.
+    name: ${{ github.event_name == 'pull_request' && 'verify' || github.event_name == 'push' && 'metadata' || 'manual-android' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
+      - name: Choose checks for the merged tree
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/ci.py --plan
+      - name: Verify metadata and companion tools
+        if: steps.plan.outputs.mode != 'full'
+        run: python3 -B tools/ci.py --quick
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: steps.plan.outputs.mode == 'full'
         with:
           distribution: temurin
           java-version: '17'
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        if: steps.plan.outputs.mode == 'full'
         with:
           channel: stable
           flutter-version: '3.50.4'
-      - name: Check license, tag and companion tools
-        run: |
-          cmp LICENSE app/assets/AGPL-3.0.txt
-          cmp docs/images/ledger.svg app/assets/ledger.svg
-          version=$(sed -En 's/^version: ([0-9]+\.[0-9]+\.[0-9]+(-dev\.[1-9][0-9]{0,5})?)\+.*/\1/p' app/pubspec.yaml)
-          test -n "$version"
-          echo "LEDGER_BUILD_VERSION=$version" >> "$GITHUB_ENV"
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            test "$GITHUB_REF_NAME" = "v$version"
-          fi
-          python3 -B tools/test_ledger_mcp.py
-          python3 -B tools/test_ledger_phone.py
-      - name: Analyze and test
-        working-directory: app
-        run: |
-          flutter pub get --enforce-lockfile
-          flutter analyze --no-pub
-          flutter test --no-pub --reporter expanded
-      - name: Test opt-in payment capture separately
-        working-directory: app
-        run: >-
-          flutter test --no-pub --reporter expanded --dart-define=LEDGER_PAYMENT_CAPTURE=true
-          test/payment_flow_test.dart test/release29_test.dart test/setup_checklist_test.dart
-          test/chat_manual_test.dart test/settings_catalog_test.dart
-      - name: Compile Android ARM64 with a disposable test key
-        working-directory: app
-        run: flutter build apk --release --no-pub --target-platform android-arm64
-      - name: Check the normal build excludes payment services
-        working-directory: app
-        run: |
-          python3 -B - <<'PY'
-          from pathlib import Path
-          from xml.etree import ElementTree
-
-          # Check AGP's final package input after all manifest overlays.
-          root = Path('build/app/intermediates/packaged_manifests/release')
-          manifests = list(root.rglob('AndroidManifest.xml'))
-          if not manifests:
-              raise SystemExit('Missing packaged release manifest')
-          android = '{http://schemas.android.com/apk/res/android}'
-          for manifest in manifests:
-              for service in ElementTree.parse(manifest).iter('service'):
-                  name = service.get(android + 'name', '')
-                  if (name.split('.')[-1] in {'PaymentListener', 'PaymentResultService'} or
-                          service.get(android + 'permission') in {
-                              'android.permission.BIND_NOTIFICATION_LISTENER_SERVICE',
-                              'android.permission.BIND_ACCESSIBILITY_SERVICE'}):
-                      raise SystemExit(f'Unexpected capture service in {manifest}: {name}')
-          PY
-      - name: Check payment parsing and reminders
-        shell: pwsh
-        run: ./app/mobile.ps1 schedule -Offline
-      - name: Verify source packaging
-        run: |
-          version="$LEDGER_BUILD_VERSION"
-          cp app/build/app/outputs/flutter-apk/app-release.apk "app/build/Ledger-$version-android-arm64.apk"
-          python3 tools/prepare_source.py "app/build/Ledger-$version-android-arm64.apk" "$RUNNER_TEMP/source.zip"
+      - name: Verify Android, tests and source packaging
+        if: steps.plan.outputs.mode == 'full'
+        run: python3 -B tools/ci.py
