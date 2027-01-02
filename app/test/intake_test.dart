@@ -352,14 +352,16 @@ void main() {
       final count = b.records.length;
       await hitKey(t, 'entry-voice');
       expect(b.records, hasLength(count));
-      await hitKey(t, 'key-5');
+      // The sample day already has a 5 yuan metro ride at 08:21. Avoid
+      // opening duplicate review when this test runs around that time.
+      await hitKey(t, 'key-7');
       final done = find.byKey(const Key('key-完成'));
       await t.tap(done);
       await t.tap(done, warnIfMissed: false);
       await t.pumpAndSettle();
       expect(b.records, hasLength(count + 1));
       final saved = b.records.values.last;
-      expect(saved.raw, 500);
+      expect(saved.raw, 700);
       expect(saved.day, 0);
       expect(saved.title, '地铁');
     },
