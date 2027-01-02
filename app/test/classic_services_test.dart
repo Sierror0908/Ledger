@@ -864,6 +864,90 @@ void main() {
   }
 
   testWidgets(
+    'ChatGPT speech and receipt cleanup require separate consent without an API key',
+    (t) async {
+      await start(t);
+      final dynamic host = t.state(find.byType(Overview));
+      final service = host.online as OnlineServices;
+      service.prefs.addAll({
+        'provider': 'chatgpt',
+        'chatgpt.binding': 'demo',
+        'model.chatgpt': 'demo-model',
+      });
+      service.setAllowed(Online.chat, true);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(device, (call) async {
+            if (call.method != 'serviceToken') return null;
+            if (call.arguments['operation'] == 'exists') return false;
+            expect(call.arguments['operation'], 'read');
+            expect(call.arguments['scope'], 'oauth:chatgpt.v1');
+            return jsonEncode({
+              'accounts': [
+                {
+                  'binding': 'demo',
+                  'access_token': 'demo-access',
+                  'scope': 'resource.invoke chatgpt.tokens.use.direct',
+                },
+              ],
+            });
+          });
+      await go(t, '图片整理');
+      await hit(t, 'receipt-online');
+      expect(service.canCleanReceipt, isFalse);
+      await t.tap(find.text('允许'));
+      await t.pumpAndSettle();
+      expect(service.canCleanReceipt, isTrue);
+      expect(service.canCleanSpeech, isFalse);
+      await hit(t, 'cleanup-voice');
+      await hit(t, 'speech-online');
+      expect(service.canCleanSpeech, isTrue);
+      await hit(t, 'speech-follow');
+      expect(service.speechDestination.usesPlan, isFalse);
+      expect(service.canCleanSpeech, isFalse);
+      expect(service.canCleanReceipt, isTrue);
+      service.prefs['chatgpt.binding'] = 'another';
+      expect(service.canCleanReceipt, isFalse);
+    },
+  );
+
+  testWidgets(
+    'ChatGPT preview does not access a book or replace API credentials on cancel',
+    (t) async {
+      await start(t, compact: true, stored: true);
+      final dynamic host = t.state(find.byType(Overview));
+      final service = host.online as OnlineServices;
+      service.prefs['provider'] = 'openai';
+      service.prefs['model.openai'] = 'test-model';
+      final prior = service.assistant;
+      final ops = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(device, (call) async {
+            if (call.method == 'serviceToken') {
+              final op = call.arguments['operation'];
+              ops.add('$op ${call.arguments['scope']}');
+              return op == 'exists' ? true : null;
+            }
+            if (call.method == 'chatgptBrowser') {
+              fail('cancel must not launch a browser');
+            }
+            return null;
+          });
+      await go(t, '助手设置');
+      await hit(t, 'assistant-chatgpt');
+      expect(find.text('Continue with ChatGPT'), findsOneWidget);
+      await hit(t, 'chatgpt-login');
+      await back(t);
+      expect(service.assistant, prior);
+      expect(service.enabled(Online.chat), false);
+      expect(ops.where((o) => !o.startsWith('exists ')), [
+        'read oauth:chatgpt.v1',
+      ]);
+      expect(by('assistant-key'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'assistant selects a fetched ID before saving, without asking twice',
     (t) async {
       final requests = <Uri>[];

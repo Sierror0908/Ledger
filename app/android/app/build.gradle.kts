@@ -154,6 +154,7 @@ flutter {
 }
 
 dependencies {
+    implementation("androidx.browser:browser:1.9.0")
     speechCompression("org.apache.commons:commons-compress:1.27.1@jar")
     speechCompression("commons-io:commons-io:2.16.1@jar")
     cpuAar("com.google.ai.edge.litert:litert:2.4.1@aar")

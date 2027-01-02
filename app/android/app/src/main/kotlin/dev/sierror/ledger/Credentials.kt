@@ -28,12 +28,14 @@ internal class Credentials(context: Context) {
     }
     private fun encode(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_WRAP)
     fun access(scope: String, operation: String, value: String?): Any? {
-        require(scope == "coingecko" || (scope.startsWith("chat:https://") && scope.length <= 400))
+        val oauth = scope == "oauth:chatgpt.v1"
+        require(oauth || scope == "coingecko" || (scope.startsWith("chat:https://") && scope.length <= 400))
         if (operation == "exists") return saved.contains(scope)
         if (operation == "remove") return saved.edit().remove(scope).commit()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         if (operation == "write") {
-            require(!value.isNullOrEmpty() && value.length <= 4096)
+            val limit = if (oauth) 512 * 1024 else 4096
+            require(!value.isNullOrEmpty() && value.length <= limit)
             cipher.init(Cipher.ENCRYPT_MODE, key())
             cipher.updateAAD(scope.toByteArray())
             val seal = encode(cipher.iv) + "." + encode(cipher.doFinal(value.toByteArray()))

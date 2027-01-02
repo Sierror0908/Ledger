@@ -33,6 +33,7 @@ extension ChatEffort on OnlineServices {
   List<String> get efforts => _supported(model);
   List<String> _supported(String model, {bool speech = false}) {
     final target = speech ? speechDestination : assistant;
+    if (target.usesPlan) return const [];
     if (!validModelId(model)) return const [];
     final String endpoint;
     try {

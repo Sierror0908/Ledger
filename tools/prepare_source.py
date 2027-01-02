@@ -24,7 +24,7 @@ FILES = {
     '.github/pull_request_template.md',
     '.github/ISSUE_TEMPLATE/config.yml', '.github/ISSUE_TEMPLATE/01-bug.yml',
     '.github/ISSUE_TEMPLATE/02-idea.yml', '.github/ISSUE_TEMPLATE/03-handoff.yml',
-    'docs/build.md', 'docs/images/ledger.svg', 'docs/images/version.svg',
+    'docs/build.md', 'docs/chatgpt.md', 'docs/images/ledger.svg', 'docs/images/version.svg',
     'docs/images/android.svg', 'docs/images/flutter.svg', 'docs/images/license.svg',
     'docs/images/overview.png', 'docs/images/calendar.png', 'docs/images/report.png',
     'docs/images/entry.png', 'docs/images/wallet.png', 'docs/images/categories.png',

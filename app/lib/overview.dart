@@ -157,6 +157,7 @@ class _OverviewState extends State<Overview>
   late final online = OnlineServices(
     prefs,
     token: (scope) => accessKey<String>(scope, 'read'),
+    chatGpt: _chatGpt,
     transport: widget.transport,
   );
   final updating = <Online>{};

@@ -1,7 +1,7 @@
 part of 'main.dart';
 
 extension _ClassicSettings on _OverviewState {
-  Future<bool> _hasServiceKey() => savedKey(online.root);
+  Future<bool> _hasServiceKey() => _hasCredential(online.assistant);
 
   // A settings row and its search command always open the same page.
   (IconData, String, Future<void> Function()) _setting(

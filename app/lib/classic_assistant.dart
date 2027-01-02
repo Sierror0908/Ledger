@@ -214,7 +214,9 @@ extension _ClassicChat on _AssistantState {
                   ),
                   const SizedBox(height: 4),
                 ],
-                if (waiting)
+                if (waiting && _streamText.isNotEmpty && !owner.hidden)
+                  Text(_streamText, style: type(14.7, height: 1.54))
+                else if (waiting)
                   const _ThinkingDots()
                 else if (!user && local != null && local != '本机')
                   _ChatMarkdown(text!)
@@ -852,7 +854,8 @@ const _compatibleVendors = ['silicon', 'doubao', 'openai', 'router'];
 
 extension _ClassicAssistantSetup on _OverviewState {
   String get _vendor => _vendorType(online.providerId);
-  String _vendorType(String id) => _primaryVendors.contains(id) ? id : 'custom';
+  String _vendorType(String id) =>
+      id == 'chatgpt' || _primaryVendors.contains(id) ? id : 'custom';
   List<_ChatMode> _modes(String vendor) => switch (vendor) {
     'gemini' => _geminiModes,
     'deepseek' => _deepModes,
@@ -926,6 +929,10 @@ extension _ClassicAssistantSetup on _OverviewState {
     AiDestination currentTarget() =>
         voice ? online.speechDestination : online.assistant;
     final target = currentTarget();
+    if (target.usesPlan) {
+      if (!stored || voice) return assistantSettings(inside: true);
+      return _choosePlanModel(target.binding);
+    }
     final activeId = target.model, endpoint = target.root;
     final vendor = _vendorType(target.providerId);
     Future<void> apply(String id) async {
@@ -1078,11 +1085,12 @@ extension _ClassicAssistantSetup on _OverviewState {
     prefs['provider'] ??= 'deepseek';
     _seedDefaults(online.providerId);
     bool stored = false, checking = true, busy = false;
-    final firstRoot = online.root;
+    var waiting = false;
+    final firstTarget = online.assistant;
     VoidCallback? redraw;
     unawaited(
-      savedKey(firstRoot).then((value) {
-        if (!mounted || firstRoot != online.root || !checking) return;
+      _hasCredential(firstTarget).then((value) {
+        if (!mounted || firstTarget != online.assistant || !checking) return;
         stored = value;
         checking = false;
         redraw?.call();
@@ -1097,6 +1105,7 @@ extension _ClassicAssistantSetup on _OverviewState {
         final chat = online.enabled(Online.chat);
         final active = chat && prefs['respondOnline'] == true && stored;
         final keep = prefs['rememberChat'] != false;
+        final plan = online.assistant.usesPlan;
 
         Future<void> run(Future<void> Function() action) async {
           if (busy) return;
@@ -1104,15 +1113,27 @@ extension _ClassicAssistantSetup on _OverviewState {
           checking = false;
           try {
             await action();
-            if (!mounted || !ctx.mounted) return;
-            stored = await savedKey(online.root);
+          } on ServiceCancelled {
+            // Leaving settings or cancelling the browser ends the attempt.
+          } catch (e) {
+            if (ctx.mounted && mounted) {
+              notice(e is ServiceFailure ? e.message : '操作未完成，请重试');
+            }
           } finally {
+            if (ctx.mounted && mounted) {
+              stored = await _hasCredential(online.assistant);
+            }
             busy = false;
             if (ctx.mounted) refresh();
           }
         }
 
+        Future<void> account() => _manageChatGpt(ctx, (value) {
+          waiting = value;
+          refresh();
+        });
         Future<void> credentials() async {
+          if (plan) return account();
           await serviceSheet<void>(
             (inner) => _CredentialSheet(this, stored),
             bottom: 16,
@@ -1128,19 +1149,36 @@ extension _ClassicAssistantSetup on _OverviewState {
               value: name,
               key: const Key('assistant-provider'),
             ),
+            if (!plan)
+              _ServiceRow(
+                'API 密钥',
+                () => run(credentials),
+                icon: Icons.key_rounded,
+                value: stored ? '已保存' : '未设置',
+                key: const Key('assistant-key'),
+              ),
             _ServiceRow(
-              'API 密钥',
-              () => run(credentials),
-              icon: Icons.key_rounded,
-              value: stored ? '已保存' : '未设置',
-              key: const Key('assistant-key'),
+              waiting
+                  ? (ctx.english ? 'Cancel sign-in' : '取消登录')
+                  : plan && stored
+                  ? (ctx.english ? 'ChatGPT account' : 'ChatGPT 账号')
+                  : (ctx.english ? 'Sign in with ChatGPT' : '使用 ChatGPT 账号登录'),
+              waiting ? _chatGpt.cancelLogin : () => run(account),
+              icon: Icons.account_circle_outlined,
+              value: waiting
+                  ? ''
+                  : plan && stored
+                  ? (ctx.english ? 'Signed in' : '已登录')
+                  : (ctx.english ? 'Preview' : '预览'),
+              key: const Key('assistant-chatgpt'),
             ),
             _ServiceRow(
               '模型',
-              () => run(() => _pickModel(stored)),
+              () => run(() => plan && !stored ? account() : _pickModel(stored)),
               icon: Icons.memory_outlined,
               value:
-                  model?.title ?? (online.model.isEmpty ? '选择' : online.model),
+                  (plan ? prefs['chatgpt.display'] as String? : model?.title) ??
+                  (online.model.isEmpty ? '选择' : online.model),
               key: const Key('assistant-model'),
             ),
             if (online.effort != null)
@@ -1173,6 +1211,22 @@ extension _ClassicAssistantSetup on _OverviewState {
               on: active,
               key: const Key('assistant-online'),
             ),
+            if (plan && stored)
+              _ServiceRow(
+                ctx.english ? 'Manage usage' : '管理用量',
+                () => sourcePage(_usageUrl),
+                detail: _chatGpt.limited(online.assistant.binding)
+                    ? (ctx.english ? 'Usage limit reached' : '已达限额，暂停请求')
+                    : active
+                    ? (ctx.english ? 'Using ChatGPT plan' : '正在使用 ChatGPT 套餐')
+                    : 'ChatGPT',
+                icon: Icons.open_in_new,
+              ),
+            if (plan && stored && _chatGpt.limited(online.assistant.binding))
+              _ServiceRow(ctx.english ? 'Resume requests' : '恢复请求', () {
+                _chatGpt.resume(online.assistant.binding);
+                refresh();
+              }, icon: Icons.play_arrow_rounded),
           ], space: 18),
           _Section([
             _ServiceRow(
@@ -1215,6 +1269,7 @@ extension _ClassicAssistantSetup on _OverviewState {
         ('思考强度', '支持的模型可在输入框内切换。强度越高，通常等待越久，也可能增加费用。'),
       ],
     );
+    if (waiting) _chatGpt.cancelLogin();
   }
 }
 

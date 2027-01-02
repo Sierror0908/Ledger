@@ -43,7 +43,7 @@ extension _CleanupConsent on _OverviewState {
       );
       if (!ok || !current()) return false;
     }
-    if (!await savedKey(target.root) ||
+    if (!await _hasCredential(target) ||
         !current() ||
         target !=
             (item.voice

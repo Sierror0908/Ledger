@@ -42,6 +42,8 @@ function Test-LedgerSchedule {
     $tests += 'android/app/src/test/kotlin/dev/sierror/ledger/SpeechArchiveTest.kt'
     $production += 'android/app/src/main/kotlin/dev/sierror/ledger/UpdateAsset.kt'
     $tests += 'android/app/src/test/kotlin/dev/sierror/ledger/UpdateAssetTest.kt'
+    $production += 'android/app/src/main/kotlin/dev/sierror/ledger/ChatGptSignature.kt'
+    $tests += 'android/app/src/test/kotlin/dev/sierror/ledger/ChatGptSignatureTest.kt'
     $output = Join-Path $PSScriptRoot 'build/ledger-tests'
     New-Item -Path $output -ItemType Directory -Force | Out-Null
     $jar = Join-Path $output 'schedule.jar'
@@ -84,6 +86,8 @@ function Test-LedgerSchedule {
     if ($LASTEXITCODE -ne 0) { throw 'Speech archive checks failed.' }
     java -cp $runtimePath dev.sierror.ledger.UpdateAssetTestKt
     if ($LASTEXITCODE -ne 0) { throw 'Update asset checks failed.' }
+    java -cp $runtimePath dev.sierror.ledger.ChatGptSignatureTestKt
+    if ($LASTEXITCODE -ne 0) { throw 'ChatGPT signature checks failed.' }
 }
 
 if ($Action -eq 'lint') {

@@ -107,8 +107,12 @@ extension _SpeechOptions on _OverviewState {
       _setVoiceProfile(
         follow
             ? _voicePreset(
-                last is String && providers.containsKey(last)
+                last is String &&
+                        last != 'chatgpt' &&
+                        providers.containsKey(last)
                     ? last
+                    : target.usesPlan
+                    ? 'deepseek'
                     : target.providerId,
               )
             : null,
@@ -208,7 +212,7 @@ extension _CleanupPreferences on _OverviewState {
     Future<bool> prepare(_CleanupTool item) async {
       state.installed ??= await _semanticReady();
       if (!mounted || !identical(ledger, book)) return false;
-      state.stored = await savedKey(target(item).root);
+      state.stored = await _hasCredential(target(item));
       return mounted && identical(ledger, book);
     }
 
@@ -301,7 +305,7 @@ extension _CleanupPreferences on _OverviewState {
             }
           } finally {
             if (visible()) {
-              state.stored = await savedKey(target(item).root);
+              state.stored = await _hasCredential(target(item));
               if (visible()) refresh();
             }
             state.busy = false;

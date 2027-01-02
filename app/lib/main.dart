@@ -49,6 +49,7 @@ import 'tag_motion.dart';
 import 'ticket_detents.dart';
 
 part 'dates.dart';
+part 'chatgpt_settings.dart';
 part 'range.dart';
 
 part 'paper.dart';
