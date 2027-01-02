@@ -73,6 +73,20 @@ void main() {
       expect(() => StatementPreview.read(b, '字段未知'), throwsFormatException);
     },
   );
+  test('a backup cannot be appended even with a transactions array', () {
+    final source = LedgerBook.blank();
+    for (final backup in [
+      encodeBook(source),
+      {'cungen4': {}, 'txns': []},
+    ]) {
+      final file = jsonEncode({...backup, 'transactions': []});
+      expect(
+        () => StatementPreview.read(source, file),
+        throwsA(isA<StatementBackup>()),
+      );
+    }
+    expect(source.records, isEmpty);
+  });
   test(
     'external exports reject transfers, unconfirmed rows, wrong money and time',
     () {
@@ -186,7 +200,7 @@ void main() {
     await tap(t, 'tab-4');
     await t.tap(find.byIcon(Icons.settings_outlined));
     await t.pumpAndSettle();
-    await tap(t, 'book-settings');
+    await tap(t, 'budget-settings');
     final target = key('settings-budget-focus');
     await t.tapAt(t.getRect(target).centerLeft + const Offset(28, 0));
     await t.pumpAndSettle();

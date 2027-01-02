@@ -7,11 +7,12 @@ class _GridHeading extends StatelessWidget {
     this.add, {
     this.filter,
     this.hint = true,
+    this.showAdd = true,
   });
   final String title, addKey;
   final VoidCallback add;
   final Widget? filter;
-  final bool hint;
+  final bool hint, showAdd;
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.fromLTRB(16, 6, 16, 14),
@@ -33,20 +34,25 @@ class _GridHeading extends StatelessWidget {
                     ? (context.english ? 'Hold and drag to reorder' : '长按拖动排序')
                     : null,
                 child: Text(
-                  title,
+                  context.uiLabel(title),
                   textAlign: TextAlign.center,
                   style: type(20, weight: strong, color: context.text),
                 ),
               ),
             ),
-            ActionIcon(
-              Icons.add_rounded,
-              '添加$title',
-              add,
-              key: Key(addKey),
-              fill: context.surface,
-              raised: true,
-            ),
+            if (showAdd)
+              ActionIcon(
+                Icons.add_rounded,
+                context.english
+                    ? 'Add · ${context.uiLabel(title)}'
+                    : '添加$title',
+                add,
+                key: Key(addKey),
+                fill: context.surface,
+                raised: true,
+              )
+            else
+              const SizedBox.square(dimension: 48),
           ],
         ),
         if (filter != null) ...[const SizedBox(height: 10), filter!],
@@ -55,43 +61,19 @@ class _GridHeading extends StatelessWidget {
   );
 }
 
-// The whole tile remains draggable. This grip adds no extra tap target.
-class _OrderGrip extends StatelessWidget {
-  const _OrderGrip();
-  @override
-  Widget build(BuildContext context) =>
-      Icon(Icons.drag_handle_rounded, size: 16, color: context.secondary);
-}
-
-class _OrderCaption extends StatelessWidget {
-  const _OrderCaption(this.text, this.size, {required this.sortable});
-  final String text;
-  final double size;
-  final bool sortable;
-  @override
-  Widget build(BuildContext context) => FittedBox(
-    fit: BoxFit.scaleDown,
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(text, style: type(size, color: context.secondary)),
-        if (sortable) ...[const SizedBox(width: 4), const _OrderGrip()],
-      ],
-    ),
-  );
-}
-
+// Drag anywhere on a tile or use its accessibility actions to move one place.
 class _ArrangeGrid<T extends Object> extends StatefulWidget {
   const _ArrangeGrid({
     super.key,
     this.header,
+    this.footer,
     required this.items,
     required this.columns,
     required this.height,
     required this.cell,
     required this.reorder,
   });
-  final Widget? header;
+  final Widget? header, footer;
   final List<T> items;
   final int columns;
   final double height;
@@ -114,7 +96,12 @@ class _ArrangeGridState<T extends Object> extends State<_ArrangeGrid<T>> {
     slivers: [
       if (widget.header != null) SliverToBoxAdapter(child: widget.header),
       SliverPadding(
-        padding: const EdgeInsets.fromLTRB(14, 4, 14, 28),
+        padding: EdgeInsets.fromLTRB(
+          14,
+          4,
+          14,
+          widget.footer == null ? 28 : 14,
+        ),
         sliver: SliverGrid.builder(
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: widget.columns,
@@ -183,6 +170,13 @@ class _ArrangeGridState<T extends Object> extends State<_ArrangeGrid<T>> {
           },
         ),
       ),
+      if (widget.footer != null)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 28),
+            child: widget.footer,
+          ),
+        ),
     ],
   );
 }

@@ -27,6 +27,7 @@ internal class SpeechArchive(private val root: File) {
         )
         private val names = parts.keys + setOf("NOTICE.txt", "Apache-2.0.txt")
         private val total = parts.values.sumOf { it.size }
+        val installSpace = total + 16_777_216L
         private const val maxZip = 176L * 1024 * 1024
         private const val upstream = "sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-int8-2026-06-05/"
         private const val tarSize = 170526720L
@@ -70,21 +71,36 @@ internal class SpeechArchive(private val root: File) {
         input: InputStream, length: Long, checkActive: () -> Unit,
         beginCommit: () -> Unit = checkActive, source: SpeechSource?,
         progress: (Double) -> Unit,
+    ) = stage(input, length, checkActive, beginCommit, source, null, progress)
+
+    fun installDownloaded(file: File, download: SpeechDownload, progress: (Double) -> Unit) {
+        file.inputStream().use { input ->
+            stage(input, file.length(), download::checkActive, download::beginCommit, download.source, file, progress)
+        }
+    }
+
+    private fun stage(
+        input: InputStream, length: Long, checkActive: () -> Unit,
+        beginCommit: () -> Unit, source: SpeechSource?, staged: File?, progress: (Double) -> Unit,
     ) {
         require(length < 0 || length in 1..maxZip)
         require(source == null || length < 0 || length == source.size)
         checkActive()
         clean()
+        val archive = staged ?: incoming
         val next = spare
         val expected = source?.size ?: (if (length > 0) length else maxZip)
         val buffer = ByteArray(64 * 1024)
         try {
-            if (!next.mkdirs() || root.usableSpace < total + expected + 16_777_216L) throw Storage()
+            val required = installSpace + if (staged == null) expected else 0L
+            if (!next.mkdirs() || root.usableSpace < required) throw Storage()
             // A hand-made ZIP can differ in compression, ordering and license text.
             // Only the exact pinned upstream file may enter the bzip2 decoder.
             val hash = if (source != null || length < 0 || length == SpeechSource.MODELSCOPE.size)
                 MessageDigest.getInstance("SHA-256") else null
-            incoming.outputStream().use { output ->
+            // The background worker has already staged the HTTP response. Verify
+            // in place so a killed extraction can be retried without downloading again.
+            (if (staged == null) incoming.outputStream() else null).use { output ->
                 var size = 0L
                 while (true) {
                     checkActive()
@@ -93,7 +109,7 @@ internal class SpeechArchive(private val root: File) {
                     size += n
                     require(n > 0 && size <= expected)
                     hash?.update(buffer, 0, n)
-                    output.write(buffer, 0, n)
+                    output?.write(buffer, 0, n)
                     progress(.8 * size / expected)
                 }
                 require((length < 0 && source == null) || size == expected)
@@ -106,11 +122,11 @@ internal class SpeechArchive(private val root: File) {
                 done += count
                 progress(.8 + .19 * done / total)
             }
-            if (incoming.length() == SpeechSource.MODELSCOPE.size && digest == SpeechSource.MODELSCOPE.sha256) {
-                unpackUpstream(next, buffer, checkActive, onBytes)
+            if (archive.length() == SpeechSource.MODELSCOPE.size && digest == SpeechSource.MODELSCOPE.sha256) {
+                unpackUpstream(archive, next, buffer, checkActive, onBytes)
             } else {
-                verifyDirectory()
-                unpackZip(next, buffer, checkActive, onBytes)
+                verifyDirectory(archive)
+                unpackZip(archive, next, buffer, checkActive, onBytes)
             }
             require(done == total && complete(next))
             synchronized(modelLock) {
@@ -125,8 +141,8 @@ internal class SpeechArchive(private val root: File) {
 
     // Reject oversized central directories, ZIP64, split/truncated archives and
     // trailing payloads before ZipFile can allocate entries from untrusted counts.
-    private fun verifyDirectory() {
-        RandomAccessFile(incoming, "r").use { file ->
+    private fun verifyDirectory(archive: File) {
+        RandomAccessFile(archive, "r").use { file ->
             val end = file.length() - 22L
             require(end >= 4 && file.readInt() == 0x504b0304)
             file.seek(end)
@@ -140,8 +156,8 @@ internal class SpeechArchive(private val root: File) {
         }
     }
 
-    private fun unpackZip(dir: File, buffer: ByteArray, checkActive: () -> Unit, onBytes: (Int) -> Unit) {
-        ZipFile(incoming).use { source ->
+    private fun unpackZip(archive: File, dir: File, buffer: ByteArray, checkActive: () -> Unit, onBytes: (Int) -> Unit) {
+        ZipFile(archive).use { source ->
             val remaining = names.toMutableSet()
             for (entry in source.entries()) {
                 checkActive()
@@ -185,9 +201,9 @@ internal class SpeechArchive(private val root: File) {
 
     // Fixed, whole-file-pinned GNU tar only. Do not extract paths, metadata or
     // bundled test data. Avoid the general tar reader's API 26 file dependencies.
-    private fun unpackUpstream(dir: File, buffer: ByteArray, checkActive: () -> Unit, onBytes: (Int) -> Unit) {
+    private fun unpackUpstream(archive: File, dir: File, buffer: ByteArray, checkActive: () -> Unit, onBytes: (Int) -> Unit) {
         val remaining = parts.keys.toMutableSet()
-        incoming.inputStream().buffered(buffer.size).use { compressed ->
+        archive.inputStream().buffered(buffer.size).use { compressed ->
             DataInputStream(BZip2CompressorInputStream(compressed)).use { tar ->
                 var left = tarSize
                 fun discard(count: Long, zeros: Boolean = false) {

@@ -1,5 +1,33 @@
 part of 'main.dart';
 
+// The empty list, quick sheet and overview all use one compact action.
+class _AddQuick extends StatelessWidget {
+  const _AddQuick(this.onPressed, {super.key});
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => Align(
+    alignment: Alignment.center,
+    child: TextButton.icon(
+      onPressed: onPressed,
+      style: TextButton.styleFrom(
+        foregroundColor: context.link,
+        backgroundColor: context.link.withValues(
+          alpha: context.dark ? .16 : .08,
+        ),
+        minimumSize: const Size(48, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+        shape: const StadiumBorder(),
+      ),
+      icon: const Icon(Icons.bolt_rounded, size: 20),
+      label: Text(
+        context.uiLabel('添加随手记'),
+        style: type(15, weight: semibold, color: context.link),
+      ),
+    ),
+  );
+}
+
 Widget _shopMark(
   BuildContext ctx,
   LedgerBook book,
@@ -112,14 +140,25 @@ extension _ClassicTemplates on _OverviewState {
                     'quick-add',
                     () => editItem(null),
                     hint: items.length > 1,
+                    showAdd: items.isNotEmpty,
                   ),
                   if (items.isEmpty)
-                    _ReceiptAction('添加随手记', () => editItem(null)),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 26, 16, 0),
+                      child: _AddQuick(
+                        () => editItem(null),
+                        key: const Key('quick-add'),
+                      ),
+                    ),
                   Expanded(
                     child: _ArrangeGrid<QuickItem>(
                       items: items,
                       columns: _wideQuickTiles(ctx) ? 1 : 2,
-                      height: 74 + MediaQuery.textScalerOf(ctx).scale(29),
+                      // Keep the center tap below both 48 dp action buttons.
+                      height: math.max(
+                        104,
+                        75 + MediaQuery.textScalerOf(ctx).scale(29),
+                      ),
                       reorder: reorder,
                       cell: (ctx, i) {
                         final t = items[i],
@@ -136,7 +175,7 @@ extension _ClassicTemplates on _OverviewState {
                             onTap: () => editItem(t),
                             borderRadius: BorderRadius.circular(18),
                             child: Padding(
-                              padding: const EdgeInsets.fromLTRB(10, 3, 6, 8),
+                              padding: const EdgeInsets.fromLTRB(11, 2, 6, 8),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
@@ -190,10 +229,10 @@ extension _ClassicTemplates on _OverviewState {
                                     ),
                                   ),
                                   Expanded(
-                                    child: _OrderCaption(
+                                    child: fitText(
                                       t.active ? subtitle : '已停用 · $subtitle',
-                                      12,
-                                      sortable: items.length > 1,
+                                      type(12, color: ctx.secondary),
+                                      alignment: Alignment.centerLeft,
                                     ),
                                   ),
                                 ],
@@ -405,7 +444,7 @@ extension _ClassicTemplates on _OverviewState {
           Widget caption(String value) => Padding(
             padding: const EdgeInsets.fromLTRB(4, 16, 0, 9),
             child: Text(
-              value,
+              ctx.uiLabel(value),
               style: type(13, color: secondary, weight: strong),
             ),
           );
@@ -553,7 +592,10 @@ extension _ClassicTemplates on _OverviewState {
                         onChanged: (s) => refresh(() => name = s),
                         maxLength: 64,
                         style: type(15, color: fg),
-                        decoration: _receiptFieldDecoration(ctx, '名称（选填）'),
+                        decoration: _receiptFieldDecoration(
+                          ctx,
+                          ctx.uiLabel('名称（选填）'),
+                        ),
                       ),
                       caption('金额'),
                       GestureDetector(
@@ -593,45 +635,44 @@ extension _ClassicTemplates on _OverviewState {
                           ),
                         ),
                       ),
-                      caption('分类'),
-                      Material(
-                        color: ctx.surface,
-                        borderRadius: BorderRadius.circular(20),
-                        child: _ChoiceFold(
-                          key: ValueKey('quick-cat-$income'),
-                          id: 'quick-cat',
-                          selectedIndex: types.indexWhere((c) => c.id == id),
-                          itemCount: types.length,
-                          minItemWidth: math.max(56, em * 3 + 12),
-                          maxColumns: _categoryColumns,
-                          spacing: 5,
-                          reduce: reduce,
-                          itemBuilder: (ctx, index) => SizedBox(
-                            height: 47 + em,
-                            child: categoryTiles.tile(ctx, types[index]),
-                          ),
+                      _ChoiceFold(
+                        title: ctx.uiLabel('分类'),
+                        key: ValueKey('quick-cat-$income'),
+                        id: 'quick-cat',
+                        selectedIndex: types.indexWhere((c) => c.id == id),
+                        itemCount: types.length,
+                        minItemWidth: math.max(56, em * 3 + 12),
+                        maxColumns: _categoryColumns,
+                        spacing: 5,
+                        reduce: reduce,
+                        itemBuilder: (ctx, index) => SizedBox(
+                          height: 47 + em,
+                          child: categoryTiles.tile(ctx, types[index]),
                         ),
                       ),
                       if (subs.isNotEmpty)
-                        Padding(
+                        KeyedSubtree(
                           key: ValueKey('quick-children-$id'),
-                          padding: const EdgeInsets.only(top: 8),
-                          child: _choicePills('quick-sub', [
-                            for (final c in subs)
-                              chip(
-                                c.name,
-                                category.id == c.id,
-                                () => chooseCategory(c),
-                                key: Key('quick-sub-${c.id}'),
-                                icon: _receiptLook(c).$2,
-                              ),
-                          ], width: 89),
+                          child: _choicePills(
+                            'quick-sub',
+                            ctx.english ? 'Subcategory' : '二级分类',
+                            [
+                              for (final c in subs)
+                                chip(
+                                  c.name,
+                                  category.id == c.id,
+                                  () => chooseCategory(c),
+                                  key: Key('quick-sub-${c.id}'),
+                                  icon: _receiptLook(c).$2,
+                                ),
+                            ],
+                            width: 89,
+                          ),
                         ),
                       if (!income) ...[
-                        caption('商家'),
-                        _choicePills('quick-shop', [
+                        _choicePills('quick-shop', ctx.uiLabel('商家'), [
                           chip(
-                            '不选',
+                            ctx.uiLabel('不选'),
                             shop.isEmpty,
                             () => apply(() => shop = ''),
                             key: const Key('quick-clear-shop'),
@@ -656,63 +697,67 @@ extension _ClassicTemplates on _OverviewState {
                           ),
                         ], width: 117),
                       ],
-                      caption(income ? '收款账户' : '支付方式'),
-                      _choicePills('quick-account', [
-                        chip(
-                          ctx.uiLabel('每次选择'),
-                          askAccount,
-                          () => chooseAccount('', ask: true),
-                          key: const Key('quick-each-time'),
-                          icon: Icons.touch_app_outlined,
-                        ),
-                        for (final a in cards)
+                      _choicePills(
+                        'quick-account',
+                        ctx.uiLabel(income ? '收款账户' : '支付方式'),
+                        [
                           chip(
-                            a.name,
-                            a.id == account,
-                            () => chooseAccount(a.id),
-                            image: _ReceiptAccountIcon(a, size: 26),
-                            key: Key('quick-account-${a.id}'),
+                            ctx.uiLabel('每次选择'),
+                            askAccount,
+                            () => chooseAccount('', ask: true),
+                            key: const Key('quick-each-time'),
+                            icon: Icons.touch_app_outlined,
                           ),
-                        chip(
-                          '新账户',
-                          false,
-                          () async {
-                            final a = await editAccount(
-                              initialCurrency: code(),
-                            );
-                            if (a != null) chooseAccount(a.id);
-                          },
-                          icon: Icons.add_rounded,
-                          key: const Key('quick-new-account'),
-                        ),
-                        chip(
-                          '不绑定账户',
-                          account.isEmpty && !askAccount,
-                          () => chooseAccount(''),
-                          icon: Icons.remove_circle_outline,
-                          key: const Key('quick-unbound'),
-                        ),
-                      ], width: 119),
+                          for (final a in cards)
+                            chip(
+                              a.name,
+                              a.id == account,
+                              () => chooseAccount(a.id),
+                              image: _ReceiptAccountIcon(a, size: 26),
+                              key: Key('quick-account-${a.id}'),
+                            ),
+                          chip(
+                            '新账户',
+                            false,
+                            () async {
+                              final a = await editAccount(
+                                initialCurrency: code(),
+                              );
+                              if (a != null) chooseAccount(a.id);
+                            },
+                            icon: Icons.add_rounded,
+                            key: const Key('quick-new-account'),
+                          ),
+                          chip(
+                            '不绑定账户',
+                            account.isEmpty && !askAccount,
+                            () => chooseAccount(''),
+                            icon: Icons.remove_circle_outline,
+                            key: const Key('quick-unbound'),
+                          ),
+                        ],
+                        width: 119,
+                      ),
                       const SizedBox(height: 10),
                       _Option(
-                        '类型',
+                        ctx.uiLabel('类型'),
                         () => apply(() {
                           income = !income;
                           category = recommended();
                           shop = '';
                         }),
-                        value: income ? '收入' : '支出',
+                        value: ctx.uiLabel(income ? '收入' : '支出'),
                       ),
-                      _Option('备注', () async {
+                      _Option(ctx.uiLabel('备注'), () async {
                         final result = await input(
-                          '备注',
+                          ctx.uiLabel('备注'),
                           initial: note,
                           max: 500,
                         );
                         if (result != null) apply(() => note = result);
                       }, value: note),
                       _Option(
-                        '在概览显示',
+                        ctx.uiLabel('在概览显示'),
                         () => apply(() => enabled = !enabled),
                         flag: enabled,
                       ),
@@ -800,9 +845,9 @@ extension _QuickPanel on _OverviewState {
               ),
             ),
             if (items.isEmpty)
-              _ReceiptAction('添加随手记', () {
+              _AddQuick(() {
                 Navigator.pop(ctx);
-                templatesPage();
+                classicTemplateForm(null);
               })
             else ...[
               const SizedBox(height: 10),

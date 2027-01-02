@@ -12,6 +12,7 @@ import 'package:ledger/storage.dart';
 import 'package:ledger/services.dart';
 
 import 'overview_test.dart' show boot;
+import 'payment_harness.dart' show PaymentFixture;
 
 void main() {
   setUp(() => setBookDay(sampleDay));
@@ -173,35 +174,39 @@ void main() {
       return null;
     });
     await boot(t, classic: true);
-    await show(t, '支付通知记账');
-    expect(find.text('测试中 · 可能漏记，请核对账单'), findsOneWidget);
+    await show(t, '自动记账');
+    expect(key('payment-beta'), findsNothing);
     expect(find.textContaining('示例账本不接收'), findsOneWidget);
     expect(calls.where((k) => k.startsWith('payment')), isEmpty);
-  });
-  testWidgets('payment beta warning fits dark narrow screens and large type', (
-    t,
-  ) async {
-    await boot(
-      t,
-      classic: true,
-      night: true,
-      size: const Size(320, 640),
-      scale: 1.7,
-    );
-    await show(t, '支付通知记账');
-    final warning = key('payment-beta');
-    final text = find.descendant(of: warning, matching: find.byType(Text));
-    expect(t.widget<Text>(text).data, '测试中 · 可能漏记，请核对账单');
-    expect(t.getRect(warning).contains(t.getRect(text).bottomRight), isTrue);
-    expect(t.getRect(warning).bottom, lessThan(640));
-    final dynamic app = t.state(find.byType(Ledger));
-    app.chooseLocale('en');
-    await t.pumpAndSettle();
-    expect(t.widget<Text>(text).data, contains('Some payments may be missed'));
-    expect(t.getRect(warning).contains(t.getRect(text).bottomRight), isTrue);
-    expect(t.getRect(warning).bottom, lessThan(640));
-    expect(t.takeException(), isNull);
-  });
+  }, skip: !paymentCaptureEnabled);
+  testWidgets(
+    'compact payment beta label fits dark narrow screens and large type',
+    (t) async {
+      t.platformDispatcher.textScaleFactorTestValue = 1.7;
+      t.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+      addTearDown(t.platformDispatcher.clearAllTestValues);
+      await PaymentFixture().start(t, size: const Size(320, 640));
+      await show(t, '自动记账');
+      final warning = key('payment-beta');
+      expect(t.widget<Text>(warning).data, '测试中');
+      expect(t.getRect(warning).right, lessThanOrEqualTo(320));
+      expect(
+        t.getRect(warning).bottom,
+        lessThan(t.getRect(key('notice-wx')).top),
+      );
+      final dynamic app = t.state(find.byType(Ledger));
+      app.chooseLocale('en');
+      await t.pumpAndSettle();
+      expect(t.widget<Text>(warning).data, 'Beta');
+      expect(t.getRect(warning).right, lessThanOrEqualTo(320));
+      expect(
+        t.getRect(warning).bottom,
+        lessThan(t.getRect(key('notice-wx')).top),
+      );
+      expect(t.takeException(), isNull);
+    },
+    skip: !paymentCaptureEnabled,
+  );
   testWidgets(
     'personal ledger only acknowledges notification after durable write',
     (t) async {
@@ -244,8 +249,8 @@ void main() {
       expect(cold.book.records.length, 1);
       expect(cold.book.balance('card'), 7800);
       expect(find.byType(Overview), findsOneWidget);
-      await show(t, '支付通知记账');
-      expect(find.text('测试中 · 可能漏记，请核对账单'), findsOneWidget);
+      await show(t, '自动记账');
+      expect(find.text('测试中'), findsOneWidget);
       expect(key('notice-wx'), findsOneWidget);
       await t.pumpWidget(const SizedBox());
       // Opening a search result saves the recent action in the background.
@@ -260,5 +265,6 @@ void main() {
       expect(flushed, isTrue);
       expect(lib.failed, isFalse, reason: lib.problem);
     },
+    skip: !paymentCaptureEnabled,
   );
 }

@@ -822,7 +822,7 @@ class _CalendarLedgerState extends State<_CalendarLedger>
     );
   }
 
-  Widget scheduled(Entry bill, {required bool monthly}) {
+  Widget scheduled(Entry bill, {required bool monthly, bool grouped = false}) {
     final date = shortDate(dateAt(bill.day));
     final status = monthly ? _when(bill.day) : bill.category;
     // The stub already describes the payment state. In a narrow ticket
@@ -830,7 +830,9 @@ class _CalendarLedgerState extends State<_CalendarLedger>
     final compact =
         MediaQuery.sizeOf(context).width < 350 ||
         MediaQuery.textScalerOf(context).scale(14) > 16;
-    final caption = compact && monthly && bill.day > 2
+    final caption = grouped
+        ? '${bill.time}  ·  $status'
+        : compact && monthly && bill.day > 2
         ? date
         : '$date  ·  $status';
     return Padding(

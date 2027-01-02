@@ -152,7 +152,7 @@ class _ReceiptReviewState extends State<_ReceiptReview> {
     final previous = host.prefs['receiptCleanup'];
     ++generation;
     setState(() => organizing = false);
-    await host.receiptSettings();
+    await host.receiptSettings(fromDraft: true);
     if (!ready) return;
     final changed = previous != host.prefs['receiptCleanup'];
     setState(() {
@@ -296,14 +296,14 @@ class _ReceiptReviewState extends State<_ReceiptReview> {
 
   // Selection is always explicit, even for a single high-confidence receipt.
   void flagMatches() {
-    final seen = <(int, int, Flow, String), Entries>{};
+    final seen = <(int, Flow, String), Entries>{};
     for (final row in rows) {
       final e = row.entry;
       if (e.raw <= 0) {
         row.similar = false;
         continue;
       }
-      final bucket = seen[(e.day, e.raw, e.flow, e.unit)] ??= [];
+      final bucket = seen[(e.raw, e.flow, e.unit)] ??= [];
       final match = ReceiptMatch.find(
         ledger,
         e,
@@ -311,7 +311,9 @@ class _ReceiptReviewState extends State<_ReceiptReview> {
         candidates: bucket,
       );
       row.similar =
-          match != null || ReceiptMatch.find(ledger, e, cautious: true) != null;
+          match != null ||
+          ReceiptMatch.find(ledger, e, cautious: true) != null ||
+          ReceiptMatch.pendingBill(ledger, e) != null;
       bucket.add(e);
     }
   }
@@ -371,6 +373,18 @@ class _ReceiptReviewState extends State<_ReceiptReview> {
           if (!keep) {
             row.selected = false;
             continue;
+          }
+        } else if (ReceiptMatch.pendingBill(ledger, e) case final due?) {
+          final keep = await host.archiveConfirm(
+            en ? 'Add a separate expense?' : '另记一笔支出？',
+            en
+                ? 'This may be the scheduled charge for ${due.title}. Adding it separately will leave the bill pending.'
+                : '这可能是「${due.title}」的本期扣款。另记一笔后，原账单仍会待扣。',
+            en ? 'Add separately' : '另记一笔',
+          );
+          if (!ready || !keep) return;
+          if (ledger.revision != revision) {
+            throw const FormatException('账本已更新，请重新核对');
           }
         }
         accepted.add(e);
@@ -434,12 +448,13 @@ class _ReceiptReviewState extends State<_ReceiptReview> {
             child: Row(
               children: [
                 Expanded(
-                  child: Text(
+                  child: fitText(
                     [
                       context.uiLabel(reviewing ? '核对账单' : '图片识别'),
                       if (ledger.demo) en ? 'Sample' : '示例',
                     ].join(' · '),
-                    style: type(22, weight: strong),
+                    type(22, weight: strong),
+                    alignment: Alignment.centerLeft,
                   ),
                 ),
                 if (!reading && !busy && reviewing)

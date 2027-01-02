@@ -180,8 +180,8 @@ class _Segments extends StatelessWidget {
                                 onTap: () => pick(i),
                                 child: Center(
                                   child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 4,
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal: glass ? 10 : 4,
                                     ),
                                     child: fitText(
                                       context.uiLabel(names[i]),

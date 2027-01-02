@@ -8,6 +8,7 @@ class _SettingsGlyph extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final shade = switch (icon) {
+      Icons.dashboard_outlined ||
       LucideIcons.book_open ||
       LucideIcons.list_checks ||
       LucideIcons.circle_play ||
@@ -21,7 +22,9 @@ class _SettingsGlyph extends StatelessWidget {
       LucideIcons.palette ||
       LucideIcons.laptop ||
       LucideIcons.sparkles => const Color(0xff8057ae),
-      LucideIcons.bell || LucideIcons.lightbulb => const Color(0xffaa611a),
+      LucideIcons.bell_ring ||
+      LucideIcons.bell ||
+      LucideIcons.lightbulb => const Color(0xffaa611a),
       _ => null,
     };
     final tone = shade == null
@@ -78,9 +81,55 @@ class _ServiceRow extends StatelessWidget {
     );
     final interactive = tap != null || hold != null || busy || on != null;
     final label = Text(context.uiLabel(title), style: style);
-    // Lay out at the requested text scale. A long value can take a line of
-    // its own rather than squeezing both it and the label into tiny text.
     final showValue = value.isNotEmpty && !busy && on == null;
+
+    // The value belongs to the whole row, including any wrapped description.
+    // Give it up to half of the text area, leaving the rest for the caption.
+    Widget contents() {
+      final caption = detail.isEmpty
+          ? label
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                label,
+                const SizedBox(height: 2.5),
+                Text(
+                  detail,
+                  style: type(13, color: context.secondary, height: 1.385),
+                ),
+              ],
+            );
+      if (!showValue) return caption;
+      final status = Text(
+        context.uiLabel(value),
+        style: endStyle,
+        textAlign: detail.isEmpty ? TextAlign.start : TextAlign.end,
+      );
+      if (detail.isEmpty) {
+        // A long provider, account or model name can use its own line.
+        return OverflowBar(
+          alignment: MainAxisAlignment.spaceBetween,
+          spacing: 10,
+          overflowSpacing: 3,
+          overflowAlignment: OverflowBarAlignment.start,
+          children: [label, status],
+        );
+      }
+      return LayoutBuilder(
+        builder: (ctx, box) => Row(
+          children: [
+            Expanded(child: caption),
+            const SizedBox(width: 8),
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: (box.maxWidth - 8) / 2),
+              child: status,
+            ),
+          ],
+        ),
+      );
+    }
+
     return Semantics(
       button: interactive,
       enabled: interactive ? !busy && (tap != null || hold != null) : null,
@@ -103,58 +152,33 @@ class _ServiceRow extends StatelessWidget {
                 _SettingsGlyph(icon!, ink, key: iconKey),
                 const SizedBox(width: 10),
               ],
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (showValue)
-                      OverflowBar(
-                        alignment: MainAxisAlignment.spaceBetween,
-                        spacing: 10,
-                        overflowSpacing: 3,
-                        overflowAlignment: OverflowBarAlignment.start,
-                        children: [
-                          label,
-                          Text(context.uiLabel(value), style: endStyle),
-                        ],
-                      )
-                    else
-                      label,
-                    if (detail.isNotEmpty) ...[
-                      const SizedBox(height: 2.5),
-                      Text(
-                        detail,
-                        style: type(
-                          13,
-                          color: context.secondary,
-                          height: 1.385,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
+              Expanded(child: contents()),
               if (trailing != null ||
                   on != null ||
                   busy ||
                   (tap != null && chevron))
-                SizedBox(width: showValue ? 2 : 9),
+                SizedBox(width: showValue ? 4 : 8),
               if (busy)
                 const SizedBox.square(
-                  dimension: 23,
+                  dimension: 24,
                   child: CircularProgressIndicator(strokeWidth: 2.15),
                 )
               else if (on != null)
                 Opacity(opacity: muted ? .64 : 1, child: _Toggle(on!))
               else ...[
-                ?trailing,
+                if (trailing != null)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minWidth: 24),
+                    child: trailing,
+                  ),
                 if (chevron && tap != null) ...[
-                  const SizedBox(width: 3),
-                  Icon(
-                    Icons.chevron_right_rounded,
-                    size: 18,
-                    color: context.secondary.withValues(alpha: .8),
+                  SizedBox(
+                    width: 24,
+                    child: Icon(
+                      Icons.chevron_right_rounded,
+                      size: 18,
+                      color: context.secondary.withValues(alpha: .8),
+                    ),
                   ),
                 ],
               ],
@@ -193,9 +217,10 @@ class _PreferenceChoice extends StatelessWidget {
       detail: detail,
       busy: busy,
       chevron: false,
+      // A change of selection must never reflow the description.
       trailing: selected
           ? Icon(Icons.check_rounded, color: context.link, size: 23)
-          : null,
+          : const SizedBox.shrink(),
     ),
   );
 }

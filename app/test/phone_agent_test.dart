@@ -107,7 +107,7 @@ void main() {
       expect(reply.text, contains('结余'));
       expect(reply.rows, isNotEmpty);
       expect(b.answer('本月小结', hidden: true).rows, isEmpty);
-      expect(b.answer('电脑 MCP 怎么连').action, '电脑助手');
+      expect(b.answer('电脑 MCP 怎么连').action, '连接电脑');
     },
   );
   const channel = MethodChannel('dev.sierror.ledger/link');

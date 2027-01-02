@@ -66,11 +66,77 @@ void main() {
       await expectLater(run('本月消费'), throwsA(isA<ServiceFailure>()));
     },
   );
+  test(
+    'ordinary chat and meal ideas need neither ledger nor full guide',
+    () async {
+      book.add(item(1350).copy(title: '私密商家'));
+      for (final q in ['你好', '早餐吃什么好？', '周末晚餐有什么推荐？', '哪家好吃？']) {
+        answer('{"answer":"普通聊天"}');
+        final plan = await run(q);
+        expect(plan.answer, '普通聊天', reason: q);
+        expect(plan.fields, isEmpty);
+        expect(plan.proposal, isNull);
+        expect(jsonDecode(requests.last['messages'][1]['content']), {'问题': q});
+      }
+      expect(requests, hasLength(4));
+      expect(jsonEncode(requests), isNot(contains('私密商家')));
+      expect(jsonEncode(requests), isNot(contains(ledgerHelp['film']!.$2)));
+      expect(requests.first['messages'][0]['content'], contains('不索要授权'));
+    },
+  );
+
+  test(
+    'unverified interface advice goes to the installed manual once',
+    () async {
+      for (final (question, response) in [
+        ('这个选项在哪里？', '{"answer":"我找不到这个选项"}'),
+        ('这个开关呢？', '点开旧菜单里的开关就可以'),
+        ('Where is this control?', '{"answer":"I am not sure"}'),
+      ]) {
+        answer(response);
+        answer('{"topics":["gestures"]}');
+        final plan = await run(question);
+        expect(plan.help, 'gestures', reason: question);
+        expect(plan.fields, isEmpty);
+        expect(requests.last.containsKey('tools'), isFalse);
+        expect(
+          jsonDecode(requests.last['messages'][1]['content']).keys,
+          unorderedEquals(['问题', '本版本说明书']),
+        );
+      }
+      expect(requests, hasLength(6));
+    },
+  );
+
+  test(
+    'a guessed amount or refusal is a read request, never evidence',
+    () async {
+      for (final (question, field) in [
+        ('昨天有哪些消费？', ChatField.details),
+        ('昨天我在哪里消费？', ChatField.details),
+        ('昨天具体花在什么地方？', ChatField.details),
+        ('昨天我买了什么？', ChatField.details),
+        ('昨天花了多少？', ChatField.summary),
+      ]) {
+        answer('{"answer":"我看不到明细，可能消费了999元"}');
+        final plan = await run(question);
+        expect(plan.answer, isNull, reason: question);
+        expect(plan.fields, {field}, reason: question);
+        expect(plan.period!.start, -1);
+        expect(plan.period!.end, -1);
+        expect(jsonDecode(requests.last['messages'][1]['content']), {
+          '问题': question,
+        });
+      }
+      expect(requests, hasLength(5));
+    },
+  );
+
   test('direct help quotes the installed chapter even when the model guesses wrong', () async {
     answer('{"answer":"本版本不支持关闭保护膜"}');
     final plan = await run('卡的保护膜怎么关闭');
     expect(plan.help, 'film');
-    expect(ledgerHelp[plan.help]!.$1, '外观');
+    expect(ledgerHelp[plan.help]!.$1, '应用锁');
     expect(jsonEncode(requests.single), contains(ledgerHelp['film']!.$2));
     expect(
       jsonEncode(requests.single),

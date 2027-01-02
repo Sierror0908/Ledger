@@ -17,22 +17,67 @@ class StatementTrace {
     : budgetIndex = allowance.forBook(statement.book);
   final ClassicStatement statement;
   final SpendingIndex budgetIndex;
-  late final int last =
-      statement.span.contains(0) && !statement.rows.any((e) => e.day > 0)
-      ? 0
-      : statement.span.end;
+  // A period has a fixed calendar width. Only days through today may
+  // produce current samples. Future-dated rows stay in their booked report.
+  late final int last = math.min(0, statement.span.end);
+  late final bool hasActuals = statement.rows.any((e) => e.day <= last);
   late final List<StatementSample> points = _points();
 
+  double fraction(int day) => _fraction(statement.span, day);
+  static double _fraction(DaySpan span, int day) =>
+      span.length == 1 ? .5 : (day - span.start) / (span.length - 1);
+
+  int? nearest(double fraction) {
+    if (points.isEmpty) return null;
+    // The final bucket may be shorter than the regular step.
+    final day = statement.span.start + fraction * (statement.span.length - 1);
+    var lo = 0, hi = points.length - 1;
+    while (lo < hi) {
+      final m = (lo + hi) ~/ 2;
+      if (day * 2 < points[m].bucket.end + points[m + 1].bucket.end) {
+        hi = m;
+      } else {
+        lo = m + 1;
+      }
+    }
+    return lo;
+  }
+
+  // The dashed comparison is the complete previous period. Keep it separate
+  // from the same-elapsed-day totals used for deltas and category details.
+  late final DaySpan? previousPeriod = statement.shifted(-1);
+  late final List<({double fraction, int total})> guide = _guide();
+  List<({double fraction, int total})> _guide() {
+    final prior = previousPeriod;
+    if (prior == null || prior.start > 0) return const [];
+    final observed = DaySpan(prior.start, math.min(prior.end, 0));
+    final r = statement;
+    if (r.stats.coverage(observed, flow: r.flow).missing > 0) return const [];
+    final rows = observed == r.previous
+        ? r.before
+        : r.stats.rows(observed, flow: r.flow);
+    if (rows.isEmpty) return const [];
+    final step = (prior.length / 92).ceil();
+    return [
+      for (int i = observed.start; i <= observed.end; i += step)
+        _guidePoint(prior, math.min(i + step - 1, observed.end)),
+    ];
+  }
+
+  ({double fraction, int total}) _guidePoint(DaySpan prior, int day) => (
+    fraction: _fraction(prior, day),
+    total: statement.stats.total(prior.start, day, statement.incoming ? 1 : 0),
+  );
+
+  late final int _step = (statement.span.length / 92).ceil();
   List<StatementSample> _points() {
     final r = statement, old = r.previous;
     final start = r.span.start;
-    final length = last - start + 1;
     // One point per date for short periods. Bound work for long custom
     // selections, retaining every posting in a contiguous bucket.
-    final step = (length / 92).ceil();
     final list = <StatementSample>[];
-    for (int first = start; first <= last; first += step) {
-      final end = math.min(first + step - 1, last);
+    for (int first = start; first <= last; first += _step) {
+      final end = math.min(first + _step - 1, last);
       final current = DaySpan(start, end);
       final prior = old == null
           ? null
@@ -117,39 +162,37 @@ class StatementTrace {
   }
 }
 
-class _ReportFocus extends StatefulWidget {
-  const _ReportFocus(this.page, this.statement, this.hidden, this.custom);
-  final _StatementPageState page;
-  final ClassicStatement statement;
+// The chart and its budget/change tiles can be far apart or independently
+// recycled by the report list. Keep one cursor and one calculation per
+// statement so moving the chart never rebuilds the rest of the report.
+class _ReportCursor extends ValueNotifier<(int?, bool)> {
+  _ReportCursor(this.trace, this.hidden, this.custom) : super((null, false));
+  final StatementTrace trace;
   final bool hidden, custom;
+}
+
+class _ReportFocus extends StatefulWidget {
+  const _ReportFocus(this.page, this.focus, {this.highlights = false});
+  final _StatementPageState page;
+  final _ReportCursor focus;
+  final bool highlights;
+  bool get hidden => focus.hidden;
+  bool get custom => focus.custom;
   @override
   State<_ReportFocus> createState() => _ReportFocusState();
 }
 
 class _ReportFocusState extends State<_ReportFocus> {
   _StatementPageState get page => widget.page;
-  ClassicStatement get r => widget.statement;
-  late StatementTrace trace = StatementTrace(r, page.host.budgetIndex);
-  int? cursor;
-  bool difference = false;
-  @override
-  void didUpdateWidget(_ReportFocus old) {
-    super.didUpdateWidget(old);
-    if (old.statement != r ||
-        old.hidden != widget.hidden ||
-        old.custom != widget.custom) {
-      trace = StatementTrace(r, page.host.budgetIndex);
-      cursor = null;
-      difference = false;
-    }
-  }
+  StatementTrace get trace => widget.focus.trace;
+  ClassicStatement get r => trace.statement;
+  int? get cursor => widget.focus.value.$1;
+  bool get difference => widget.focus.value.$2;
 
-  // The default point represents the whole period. Explicitly selecting
-  // even that last point should still allow drilling into its date.
   void move(int? i) {
     if (i == cursor) return;
     page.host.tick();
-    setState(() => cursor = i);
+    widget.focus.value = (i, difference);
   }
 
   void openDate(DaySpan span, {bool budget = false}) {
@@ -223,27 +266,47 @@ class _ReportFocusState extends State<_ReportFocus> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.focus,
+    builder: (_, _) => _content(),
+  );
+
+  Widget _content() {
     final active =
         !widget.hidden &&
-        r.rows.isNotEmpty &&
+        trace.hasActuals &&
         r.stats.coverage(r.span, flow: r.flow).missing == 0;
     final full = trace.points.length - 1;
-    final i = active ? cursor ?? full : full;
-    final p = trace.points[i];
+    final i = active ? cursor ?? full : null;
+    final p = i == null ? null : trace.points[i];
+    final inspecting = cursor != null && p != null;
     final canDelta = active && trace.canCompare;
     final showDelta = canDelta && difference;
-    final budget =
-        !widget.custom &&
-        !r.incoming &&
-        (r.period == Period.month || r.period == Period.week);
-    final leader = canDelta ? trace.leaders[i] : null;
+    if (widget.highlights) {
+      final budget =
+          !widget.custom &&
+          !r.incoming &&
+          (r.period == Period.month || r.period == Period.week);
+      final leader = canDelta ? trace.leaders[i!] : null;
+      if (!budget && leader == null) return const SizedBox.shrink();
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (budget) Expanded(child: budgetTile(inspecting ? p : null)),
+            if (budget && leader != null) const SizedBox(width: 10),
+            if (leader != null) Expanded(child: changeTile(p!, leader)),
+          ],
+        ),
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         page.summary(
-          active ? p : null,
-          focused: i != full,
+          inspecting ? p : null,
+          focused: inspecting && (i != full || r.rows.first.day > 0),
           delta: showDelta,
           selector: canDelta
               ? _StatementChoice(
@@ -253,28 +316,16 @@ class _ReportFocusState extends State<_ReportFocus> {
                   showDelta ? 1 : 0,
                   (n) {
                     page.host.tick();
-                    setState(() => difference = n == 1);
+                    widget.focus.value = (cursor, n == 1);
                   },
                   width: 132,
                   reduce: page.still,
                   tag: 'measure',
                 )
               : null,
-          graph: active && full > 0 ? chart(i, showDelta) : null,
+          graph: widget.hidden ? null : chart(i, showDelta),
         ),
-        if (budget || leader != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (budget) Expanded(child: budgetTile(p)),
-                if (budget && leader != null) const SizedBox(width: 10),
-                if (leader != null) Expanded(child: changeTile(p, leader)),
-              ],
-            ),
-          ),
-        if (active && full > 0)
+        if (p != null)
           page._reportResize(
             200,
             cursor == null ? const SizedBox.shrink() : focusedRow(p),
@@ -283,7 +334,7 @@ class _ReportFocusState extends State<_ReportFocus> {
     );
   }
 
-  Widget chart(int i, bool delta) {
+  Widget chart(int? i, bool delta) {
     final pts = trace.points;
     final limit = widget.custom ? null : r.traceBudget;
     final showLimit = limit != null && !delta;
@@ -292,34 +343,63 @@ class _ReportFocusState extends State<_ReportFocus> {
       return '${p.bucket.label}，${delta ? '差额' : '累计'}${page.money(delta ? p.delta : p.total)}';
     }
 
+    final en = context.english;
+    final hasGuide = !delta && trace.guide.isNotEmpty;
+    final guideLabel = widget.custom
+        ? (en ? 'Previous' : '上期')
+        : switch (r.period) {
+            Period.week => en ? 'Last week' : '上周',
+            Period.month when r.regularMonth => en ? 'Last month' : '上月',
+            Period.year => en ? 'Last year' : '去年',
+            _ => en ? 'Previous' : '上期',
+          };
+    final blank = i == null && !hasGuide && !showLimit;
+    final empty = r.span.start > 0
+        ? (en ? 'Upcoming' : '本期尚未开始')
+        : trace.hasActuals
+        ? (en ? 'Add missing rates to see the trend' : '补全汇率后可查看趋势')
+        : en
+        ? (r.incoming ? 'No income yet' : 'No spending yet')
+        : '暂无${r.direction}';
     return LayoutBuilder(
       builder: (ctx, box) {
         final size = Size(box.maxWidth, 148);
-        int nearest(Offset p) =>
-            (((p.dx - 20) / (size.width - 40)) * (pts.length - 1))
-                .round()
-                .clamp(0, pts.length - 1);
+        void inspect(Offset pos) =>
+            move(trace.nearest((pos.dx - 20) / (size.width - 40)));
+        final canAdvance = i != null && i + 1 < pts.length;
+        final canGoBack = i != null && i > 0;
         return Semantics(
-          slider: true,
+          slider: i != null,
           excludeSemantics: true,
-          label: showLimit
-              ? '${r.direction}时间线，预算 ${page.money(limit)}'
-              : '${r.direction}时间线',
-          value: describe(i),
-          onTap: () => openDate(pts[i].bucket),
-          onIncrease: i + 1 < pts.length ? () => move(i + 1) : null,
-          onDecrease: i > 0 ? () => move(i - 1) : null,
-          increasedValue: i + 1 < pts.length ? describe(i + 1) : null,
-          decreasedValue: i > 0 ? describe(i - 1) : null,
+          label: [
+            '${r.direction}时间线',
+            r.span.label,
+            if (hasGuide) en ? '$guideLabel, dashed' : '$guideLabel · 虚线',
+            if (showLimit) '预算 ${page.money(limit)}',
+          ].join('，'),
+          value: i == null ? empty : describe(i),
+          onTap: i == null ? null : () => openDate(pts[i].bucket),
+          onIncrease: canAdvance ? () => move(i + 1) : null,
+          onDecrease: canGoBack ? () => move(i - 1) : null,
+          increasedValue: canAdvance ? describe(i + 1) : null,
+          decreasedValue: canGoBack ? describe(i - 1) : null,
           child: GestureDetector(
             key: const Key('report-trace'),
             behavior: HitTestBehavior.opaque,
             excludeFromSemantics: true,
-            onTapUp: (d) => move(nearest(d.localPosition)),
-            onHorizontalDragStart: (d) => move(nearest(d.localPosition)),
-            onHorizontalDragUpdate: (d) => move(nearest(d.localPosition)),
-            onLongPressStart: (d) => move(nearest(d.localPosition)),
-            onLongPressMoveUpdate: (d) => move(nearest(d.localPosition)),
+            onTapUp: i == null ? null : (d) => inspect(d.localPosition),
+            onHorizontalDragStart: i == null
+                ? null
+                : (d) => inspect(d.localPosition),
+            onHorizontalDragUpdate: i == null
+                ? null
+                : (d) => inspect(d.localPosition),
+            onLongPressStart: i == null
+                ? null
+                : (d) => inspect(d.localPosition),
+            onLongPressMoveUpdate: i == null
+                ? null
+                : (d) => inspect(d.localPosition),
             child: Stack(
               children: [
                 RepaintBoundary(
@@ -342,27 +422,50 @@ class _ReportFocusState extends State<_ReportFocus> {
                     ),
                   ),
                 ),
-                if (showLimit)
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    top: 1,
-                    height: 17,
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: KeyedSubtree(
-                          key: const Key('report-trace-budget'),
-                          child: page.legend(
-                            '预算 ${page.money(limit)}',
-                            page.budgetInk,
-                            rule: true,
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: blank ? 46 : 1,
+                  height: blank ? 25 : 17,
+                  child: FittedBox(
+                    alignment: blank ? Alignment.center : Alignment.centerLeft,
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      children: [
+                        if (i == null)
+                          Text(
+                            empty,
+                            key: const Key('report-trace-empty'),
+                            style: type(blank ? 14 : 12, color: page.quiet),
                           ),
-                        ),
-                      ),
+                        if (hasGuide) ...[
+                          if (i == null) const SizedBox(width: 12),
+                          CustomPaint(
+                            size: const Size(17, 1),
+                            painter: _StatementRule(page.quiet),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            guideLabel,
+                            key: const Key('report-trace-guide'),
+                            style: type(12, color: page.quiet),
+                          ),
+                        ],
+                        if (showLimit) ...[
+                          if (i == null || hasGuide) const SizedBox(width: 12),
+                          KeyedSubtree(
+                            key: const Key('report-trace-budget'),
+                            child: page.legend(
+                              '预算 ${page.money(limit)}',
+                              page.budgetInk,
+                              rule: true,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
+                ),
               ],
             ),
           ),
@@ -468,7 +571,7 @@ class _ReportFocusState extends State<_ReportFocus> {
         height:
             130 +
             math.max(0.0, MediaQuery.textScalerOf(context).scale(33) - 36),
-        padding: const EdgeInsets.fromLTRB(14, 11, 12, 8),
+        padding: const EdgeInsets.fromLTRB(14, 9, 12, 2),
         decoration: BoxDecoration(
           color: context.surface,
           borderRadius: BorderRadius.circular(22),
@@ -496,11 +599,11 @@ class _ReportFocusState extends State<_ReportFocus> {
     );
   }
 
-  Widget budgetTile(StatementSample p) {
+  Widget budgetTile(StatementSample? p) {
     final weekly = r.period == Period.week;
     final b = r.budget;
     final follows = b.span == r.span;
-    final span = follows ? p.current : b.span;
+    final span = follows && p != null ? p.current : b.span;
     final spent = trace.budgetIndex.sum(span, 0);
     final prices = trace.budgetIndex.coverage(span, flow: Flow.expense);
     final over = spent > b.limit;
@@ -530,10 +633,7 @@ class _ReportFocusState extends State<_ReportFocus> {
           b.enabled &&
               !weekly &&
               !widget.hidden &&
-              (r.traceBudget == null ||
-                  difference ||
-                  trace.points.length == 1 ||
-                  r.rows.isEmpty)
+              (r.traceBudget == null || difference)
           ? '$title  ${page.money(b.limit)}'
           : title,
       amount: amount,
@@ -576,7 +676,7 @@ class _ReportFocusState extends State<_ReportFocus> {
             page.track(math.max(0, spent) / b.limit, tone, 7),
           if (!weekly)
             SizedBox(
-              height: 40,
+              height: 48,
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -604,6 +704,7 @@ class _ReportFocusState extends State<_ReportFocus> {
                       key: 'classic-cap-list',
                     ),
                   ),
+                  if (crossing != null) const SizedBox(width: 10),
                   if (crossing != null)
                     Expanded(
                       child: page.action(
@@ -629,7 +730,7 @@ class _ReportFocusState extends State<_ReportFocus> {
                         b.perDay != null &&
                         !b.over &&
                         prices.exact &&
-                        p == trace.points.last
+                        (p == null || p == trace.points.lastOrNull)
                     ? '每天可用 ${page.money(b.perDay!)}'
                     : page.money(b.limit),
                 12.5,
@@ -734,39 +835,46 @@ class _TracePainter extends CustomPainter {
     this.budgetInk,
   );
   final StatementTrace trace;
-  final int at;
+  final int? at;
   final double phase;
   final Color quiet, tone, paper, budgetInk;
   final int? limit;
   @override
   void paint(Canvas c, Size s) {
-    final pts = trace.points;
+    final selected = at;
+    final pts = selected == null ? const <StatementSample>[] : trace.points;
+    final guide = trace.guide;
     const left = 20.0;
-    final top = limit == null ? 23.0 : 30.0 - 7 * phase;
+    final top = limit == null && guide.isEmpty ? 23.0 : 30.0 - 7 * phase;
     final bottom = s.height - 31;
-    final step = (s.width - 2 * left) / (pts.length - 1);
-    double x(int i) => left + step * i;
+    double x(double fraction) => left + (s.width - 2 * left) * fraction;
+    double currentX(int index) => x(trace.fraction(pts[index].bucket.end));
     double high = (limit ?? 0) * (1 - phase), low = 0;
     final values = <double>[];
     for (final p in pts) {
       final v = p.total + (p.delta - p.total) * phase;
-      final old = trace.canCompare ? p.previous * (1 - phase) : 0.0;
-      high = math.max(high, math.max(v, old));
-      low = math.min(low, math.min(v, old));
+      high = math.max(high, v);
+      low = math.min(low, v);
       values.add(v);
+    }
+    for (final p in guide) {
+      final amount = p.total * (1 - phase);
+      high = math.max(high, amount);
+      low = math.min(low, amount);
     }
     double y(num n) =>
         bottom - (n - low) / math.max(1, high - low) * (bottom - top);
-    Path line(double Function(int) f) {
-      final path = Path()..moveTo(left, f(0));
-      for (int i = 1; i < pts.length; i++) {
+    Path line(int length, double Function(int) dx, double Function(int) dy) {
+      final path = Path()..moveTo(dx(0), dy(0));
+      for (int i = 1; i < length; i++) {
+        final step = (dx(i) - dx(i - 1)) * .37;
         path.cubicTo(
-          x(i - 1) + step * .37,
-          f(i - 1),
-          x(i) - step * .37,
-          f(i),
-          x(i),
-          f(i),
+          dx(i - 1) + step,
+          dy(i - 1),
+          dx(i) - step,
+          dy(i),
+          dx(i),
+          dy(i),
         );
       }
       return path;
@@ -778,60 +886,73 @@ class _TracePainter extends CustomPainter {
     for (double dx = left; dx < s.width - left; dx += 6) {
       c.drawLine(Offset(dx, y(0)), Offset(dx + 2, y(0)), axis);
     }
-    if (trace.canCompare && phase < 1) {
-      final guide = line((i) => y(pts[i].previous * (1 - phase)));
+    if (guide.isNotEmpty && phase < 1) {
+      final guidePath = line(
+        guide.length,
+        (i) => x(guide[i].fraction),
+        (i) => y(guide[i].total * (1 - phase)),
+      );
       final paint = Paint()
         ..color = quiet.withValues(alpha: .65 * (1 - phase))
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.45;
-      for (final metric in guide.computeMetrics()) {
+      if (guide.length == 1) {
+        c.drawCircle(
+          Offset(x(guide.first.fraction), y(guide.first.total * (1 - phase))),
+          2.5,
+          paint,
+        );
+      }
+      for (final metric in guidePath.computeMetrics()) {
         for (double n = 0; n < metric.length; n += 8) {
           c.drawPath(metric.extractPath(n, n + 4), paint);
         }
       }
     }
-    final path = line((i) => y(values[i]));
-    final area = Path.from(path)
-      ..lineTo(s.width - left, y(0))
-      ..lineTo(left, y(0))
-      ..close();
-    final pigment = Paint()
-      ..shader = ui.Gradient.linear(Offset(0, top), Offset(0, bottom), [
-        tone.withValues(alpha: .32),
-        tone.withValues(alpha: .028),
-      ]);
-    final stroke = Paint()
-      ..color = tone
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.8
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-    void draw() {
-      c.drawPath(area, pigment);
-      c.drawPath(path, stroke);
-    }
+    if (selected != null && pts.length > 1) {
+      final path = line(pts.length, currentX, (i) => y(values[i]));
+      final area = Path.from(path)
+        ..lineTo(currentX(pts.length - 1), y(0))
+        ..lineTo(currentX(0), y(0))
+        ..close();
+      final pigment = Paint()
+        ..shader = ui.Gradient.linear(Offset(0, top), Offset(0, bottom), [
+          tone.withValues(alpha: .32),
+          tone.withValues(alpha: .028),
+        ]);
+      final stroke = Paint()
+        ..color = tone
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.8
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
+      void draw() {
+        c.drawPath(area, pigment);
+        c.drawPath(path, stroke);
+      }
 
-    if (at < pts.length - 1) {
-      c.save();
-      c.clipRect(Rect.fromLTRB(x(at), 0, s.width, s.height));
-      pigment.shader = ui.Gradient.linear(Offset.zero, Offset(0, bottom), [
-        tone.withValues(alpha: .09),
-        tone.withValues(alpha: .01),
-      ]);
-      stroke.color = tone.withValues(alpha: .24);
-      draw();
-      c.restore();
-      c.save();
-      c.clipRect(Rect.fromLTRB(0, 0, x(at), s.height));
-      pigment.shader = ui.Gradient.linear(Offset(0, top), Offset(0, bottom), [
-        tone.withValues(alpha: .32),
-        tone.withValues(alpha: .028),
-      ]);
-      stroke.color = tone;
-      draw();
-      c.restore();
-    } else {
-      draw();
+      if (selected < pts.length - 1) {
+        c.save();
+        c.clipRect(Rect.fromLTRB(currentX(selected), 0, s.width, s.height));
+        pigment.shader = ui.Gradient.linear(Offset.zero, Offset(0, bottom), [
+          tone.withValues(alpha: .09),
+          tone.withValues(alpha: .01),
+        ]);
+        stroke.color = tone.withValues(alpha: .24);
+        draw();
+        c.restore();
+        c.save();
+        c.clipRect(Rect.fromLTRB(0, 0, currentX(selected), s.height));
+        pigment.shader = ui.Gradient.linear(Offset(0, top), Offset(0, bottom), [
+          tone.withValues(alpha: .32),
+          tone.withValues(alpha: .028),
+        ]);
+        stroke.color = tone;
+        draw();
+        c.restore();
+      } else {
+        draw();
+      }
     }
     void label(
       String value,
@@ -869,31 +990,57 @@ class _TracePainter extends CustomPainter {
     if (limit != null && phase == 0) {
       _BudgetRule(budgetInk, paper).draw(c, left, s.width - left, y(limit!));
     }
-    final focus = Offset(x(at), y(values[at]));
-    c.drawLine(
-      focus,
-      Offset(x(at), bottom + 6),
-      Paint()
-        ..color = tone.withValues(alpha: .65)
-        ..strokeWidth = 1.1,
-    );
-    c.drawCircle(focus, 10, Paint()..color = tone.withValues(alpha: .15));
-    c.drawCircle(focus, 5.9, Paint()..color = paper);
-    c.drawCircle(focus, 4, Paint()..color = tone);
-    String stamp(int i) {
-      final date = dateAt(pts[i].bucket.end);
-      if (trace.statement.span.length > 31) return '${date.month}/${date.day}';
+    if (selected != null) {
+      final focus = Offset(currentX(selected), y(values[selected]));
+      c.drawLine(
+        focus,
+        Offset(focus.dx, bottom + 6),
+        Paint()
+          ..color = tone.withValues(alpha: .65)
+          ..strokeWidth = 1.1,
+      );
+      c.drawCircle(focus, 10, Paint()..color = tone.withValues(alpha: .15));
+      c.drawCircle(focus, 5.9, Paint()..color = paper);
+      c.drawCircle(focus, 4, Paint()..color = tone);
+    }
+
+    final r = trace.statement;
+    final span = r.span;
+    String stamp(int day) {
+      final date = dateAt(day);
+      if (span.length > 366) return '${date.year}/${date.month}';
+      if (r.start.month != r.end.month || r.start.year != r.end.year) {
+        return '${date.month}/${date.day}';
+      }
       return '${date.day}日';
     }
 
-    final ticks = math.min(5, pts.length);
+    final chosen = selected == null ? null : pts[selected].bucket.end;
+    final focusX = chosen == null ? null : x(trace.fraction(chosen));
+    final gap = span.length > 366 ? 65.0 : 45.0;
+    // Both endpoints stay visible when the current marker is only a day
+    // away from a boundary. Keep the marker at its true date on the curve.
+    final showPill =
+        chosen != null &&
+        (chosen == span.start ||
+            chosen == span.end ||
+            (focusX! - left > gap && s.width - left - focusX > gap));
+    final ticks = math.min(
+      span.length,
+      math.min(5, ((s.width - 2 * left) / gap).floor() + 1),
+    );
     for (int k = 0; k < ticks; k++) {
-      final j = (k * (pts.length - 1) / (ticks - 1)).round();
-      if ((x(j) - x(at)).abs() > 48) {
-        label(stamp(j), x(j), s.height - 12, quiet);
+      final day = ticks == 1
+          ? span.start
+          : span.start + (k * (span.length - 1) / (ticks - 1)).round();
+      final xx = x(trace.fraction(day));
+      if (!showPill || (xx - focusX!).abs() >= gap) {
+        label(stamp(day), xx, s.height - 12, quiet);
       }
     }
-    label(stamp(at), x(at), s.height - 12, paper, selected: true);
+    if (showPill) {
+      label(stamp(chosen), focusX!, s.height - 12, paper, selected: true);
+    }
   }
 
   @override

@@ -79,6 +79,7 @@ class _SearchHits {
       .where(
         (d) =>
             d.title.toLowerCase() == _commandTitle(query) ||
+            ctx.uiLabel(d.label).toLowerCase() == query ||
             ctx.uiLabel(d.title).toLowerCase() == query,
       )
       .firstOrNull;
@@ -312,7 +313,7 @@ class _SearchHits {
         group([
           result(
             Icon(shortcut.icon, color: ctx.link),
-            ctx.uiLabel(shortcut.title),
+            ctx.uiLabel(shortcut.label),
             '功能',
             () => view.launch(shortcut),
             selected: true,

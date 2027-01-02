@@ -30,12 +30,21 @@ abstract final class LedgerGuide {
     return null;
   }
 
+  // Retry only apparent UI questions. A user's transaction query must not
+  // turn into a manual lookup just because its answer mentioned uncertainty.
+  static final _interface = RegExp(
+    r'Ledger|本软件|这个应用|界面|这个功能|页面|怎么开|怎么关|怎么用|怎么设置|入口|哪个菜单|按钮|怎么调|这个选项|这个开关|菜单里|this (?:app|setting|option|button|menu|control)',
+    caseSensitive: false,
+  );
+  static final _unverified = RegExp(
+    r"不知道|不清楚|不确定|不了解|无法|不支持|找不到|没有这个|可能|设置|点击|点开|打开|进入|关闭|菜单|not sure|don't know|unsupported|go to|tap |settings",
+    caseSensitive: false,
+  );
+
   static bool unsure(String text, String answer) =>
-      RegExp(
-        'Ledger|本软件|这个应用|界面|这个功能|页面|怎么开|怎么关|怎么用|怎么设置|入口|在哪个菜单|按钮|怎么调',
-        caseSensitive: false,
-      ).hasMatch(text) &&
-      RegExp('不知道|不清楚|不确定|不了解|无法|不支持|可能|设置|点击|打开|进入|关闭').hasMatch(answer);
+      _interface.hasMatch(text) &&
+      !_ledgerQuery.hasMatch(text.toLowerCase().replaceAll(_separators, '')) &&
+      _unverified.hasMatch(answer);
 
   static final chapters = {
     for (final e in ledgerHelp.entries) e.key: e.value.$2,

@@ -797,7 +797,9 @@ extension _ClassicCategorySettings on _OverviewState {
             refresh(() {});
           }
 
-          final scale = MediaQuery.textScalerOf(ctx).scale(14) / 14;
+          final scaler = MediaQuery.textScalerOf(ctx);
+          final nameHeight = (scaler.scale(14) * 1.18).ceilToDouble();
+          final countHeight = (scaler.scale(11.5) * 1.18).ceilToDouble();
           return Material(
             color: ctx.sheet,
             child: SafeArea(
@@ -820,8 +822,19 @@ extension _ClassicCategorySettings on _OverviewState {
                     child: _ArrangeGrid<Category>(
                       key: ValueKey('catalog-$income'),
                       items: categories,
-                      columns: _categoryColumns,
-                      height: 64 + 32 * scale,
+                      footer: !income && categories.any((c) => !c.hidden)
+                          ? _Section.preferences([
+                              settingRow(SettingPage.merchants, () {
+                                if (ctx.mounted) refresh(() {});
+                              }),
+                            ], space: 0)
+                          : null,
+                      columns:
+                          MediaQuery.sizeOf(ctx).width < 340 ||
+                              scaler.scale(14) > 14 * 1.35
+                          ? 3
+                          : _categoryColumns,
+                      height: 65 + nameHeight + countHeight,
                       reorder: reorder,
                       cell: (ctx, i) {
                         final c = categories[i], n = counts[c.id] ?? 0;
@@ -849,25 +862,23 @@ extension _ClassicCategorySettings on _OverviewState {
                                           selected: false,
                                         ),
                                     const SizedBox(height: 6),
-                                    Flexible(
-                                      child: FittedBox(
-                                        fit: BoxFit.scaleDown,
-                                        child: Text(
-                                          _receiptLabel(c),
-                                          style: type(
-                                            14,
-                                            weight: strong,
-                                            color: ctx.text,
-                                          ),
+                                    SizedBox(
+                                      height: nameHeight,
+                                      child: fitText(
+                                        _receiptLabel(c),
+                                        type(
+                                          14,
+                                          weight: strong,
+                                          color: ctx.text,
                                         ),
                                       ),
                                     ),
                                     const SizedBox(height: 2),
-                                    Flexible(
-                                      child: _OrderCaption(
+                                    SizedBox(
+                                      height: countHeight,
+                                      child: fitText(
                                         c.hidden ? '已隐藏' : '$n 笔',
-                                        11,
-                                        sortable: categories.length > 1,
+                                        type(11.5, color: ctx.secondary),
                                       ),
                                     ),
                                   ],
@@ -1135,7 +1146,9 @@ extension _ClassicCategorySettings on _OverviewState {
                   ),
                 ),
                 if (old != null && parentId.isEmpty) ...[
-                  if (!old.income)
+                  // The picker only lists visible categories. A hidden one
+                  // would silently select a different category.
+                  if (!old.income && !old.hidden)
                     _Option(
                       '常用商家',
                       () async {
@@ -1174,21 +1187,13 @@ extension _ClassicCategorySettings on _OverviewState {
                           child: _Option(
                             c.name,
                             () => child(c),
-                            leading: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (children.length > 1) ...[
-                                  const _OrderGrip(),
-                                  const SizedBox(width: 8),
-                                ],
+                            leading:
                                 _categoryArt(c, 32) ??
-                                    _ReceiptEmblem(
-                                      _receiptLook(c),
-                                      frame: false,
-                                      size: 32,
-                                    ),
-                              ],
-                            ),
+                                _ReceiptEmblem(
+                                  _receiptLook(c),
+                                  frame: false,
+                                  size: 32,
+                                ),
                             value: c.hidden ? '已隐藏' : '',
                           ),
                         );

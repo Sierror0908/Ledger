@@ -408,7 +408,7 @@ extension _CardManagement on _OverviewState {
                     editing: old,
                   );
                   if (label == null) {
-                    refresh(() => error = '请填写不重复的账户名');
+                    refresh(() => error = name.isEmpty ? '请填写账户名称' : '账户名称已存在');
                     return;
                   }
                   if (number.isNotEmpty &&
@@ -562,37 +562,144 @@ extension _CardManagement on _OverviewState {
     }
   }
 
-  Future<void> accountsPage() => panel(
-    '账户管理',
-    (ctx) => StatefulBuilder(
-      builder: (ctx, update) {
-        return Column(
-          children: [
-            _Section([
-              for (final a in book.accounts)
-                _Option(
-                  a.name,
-                  () async {
-                    await accountActions(a);
-                    if (ctx.mounted) update(() {});
+  Widget _managedAccount(BuildContext ctx, Account a, VoidCallback open) {
+    final masked = hidden || classic && covered(a);
+    String balance() {
+      final n = book.balance(a.id);
+      // A separate currency code is always visible. Some fonts lack the
+      // lira and bitcoin glyphs. Avoid duplicate codes for other tokens.
+      final showSymbol =
+          a.unit != 'BTC' && a.unit != 'TRY' && !symbolOf(a.unit).endsWith(' ');
+      return showSymbol
+          ? cash(n, a.unit)
+          : cash(n, a.unit).replaceFirst(symbolOf(a.unit), '');
+    }
+
+    final amount = !a.track
+        ? (ctx.english ? 'Not tracked' : '未跟踪')
+        : masked
+        ? '••••'
+        : balance();
+    final info = [
+      if (a.archived) ctx.english ? 'Archived' : '已归档',
+      if (a.showTail)
+        '${ctx.uiLabel(a.type.label)}  ·  ${a.tail}'
+      else
+        ctx.uiLabel(a.type.label),
+    ].join(' · ');
+    final name = Text(
+      a.name,
+      style: type(15.5, weight: semibold),
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+    );
+    final detail = fitText(
+      info,
+      type(12.5, color: ctx.secondary),
+      alignment: Alignment.centerLeft,
+    );
+    final value = fitText(
+      amount,
+      type(15.5, color: a.track ? ctx.text : ctx.secondary, weight: semibold),
+      alignment: Alignment.centerRight,
+    );
+    final unit = Text(a.unit, style: type(12.5, color: ctx.secondary));
+    return Semantics(
+      button: true,
+      excludeSemantics: true,
+      onTap: open,
+      label: [
+        a.name,
+        info,
+        a.unit,
+        if (masked && a.track)
+          ctx.english ? 'Balance hidden' : '余额已隐藏'
+        else
+          amount,
+      ].join('，'),
+      child: GestureDetector(
+        key: Key('manage-account-${a.id}'),
+        onTap: open,
+        behavior: HitTestBehavior.opaque,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 11, 10, 11),
+          child: Row(
+            children: [
+              _AccountEmblem(a, 32),
+              const SizedBox(width: 11),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (ctx, box) {
+                    final font = MediaQuery.textScalerOf(ctx).scale(15.5);
+                    // Leave signed and high-precision amounts a full row on small
+                    // screens. Never elide the sign or the least significant digits.
+                    if (box.maxWidth < font * 14 || amount.length > 14) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          name,
+                          const SizedBox(height: 3),
+                          detail,
+                          const SizedBox(height: 5),
+                          Row(
+                            children: [
+                              unit,
+                              const SizedBox(width: 8),
+                              Expanded(child: value),
+                            ],
+                          ),
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        Expanded(
+                          flex: 5,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [name, const SizedBox(height: 3), detail],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          flex: 4,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [value, const SizedBox(height: 3), unit],
+                          ),
+                        ),
+                      ],
+                    );
                   },
-                  value: a.archived ? '已归档' : a.subtitle,
-                  leading: _AccountEmblem(a, 32),
-                  key: Key('manage-account-${a.id}'),
                 ),
-            ]),
-            _Button(
-              '添加账户',
-              () async {
-                await editAccount();
-                if (ctx.mounted) update(() {});
-              },
-              fill: true,
-              icon: Icons.add_rounded,
-            ),
-          ],
-        );
-      },
+              ),
+              const SizedBox(width: 5),
+              Icon(Icons.chevron_right_rounded, size: 18, color: ctx.secondary),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> accountsPage() => panel(
+    context.uiLabel('账户管理'),
+    (_) => ListenableBuilder(
+      listenable: ledgerRevision,
+      builder: (ctx, _) => Column(
+        children: [
+          _Section([
+            for (final a in book.accounts)
+              _managedAccount(ctx, a, () => accountActions(a)),
+          ]),
+          _Button(
+            ctx.uiLabel('添加账户'),
+            () => editAccount(),
+            fill: true,
+            icon: Icons.add_rounded,
+          ),
+        ],
+      ),
     ),
   );
 }

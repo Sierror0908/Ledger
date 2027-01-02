@@ -70,7 +70,7 @@ void main() {
       await tap(t, const Key('quick-manage'));
       expect(id('quick-add'), findsOneWidget);
       expect(find.text('长按拖动排序'), findsNothing);
-      expect(find.byIcon(Icons.drag_handle_rounded), findsWidgets);
+      expect(find.byIcon(Icons.drag_handle_rounded), findsNothing);
       await tap(t, const Key('quick-add'));
       await t.enterText(id('quick-name'), '冰拿铁');
       await t.pumpAndSettle();
@@ -149,7 +149,7 @@ void main() {
       await tap(t, const Key('dock-search'));
       await reveal(t, 'action-分类');
       expect(find.text('长按拖动排序'), findsNothing);
-      expect(find.byIcon(Icons.drag_handle_rounded), findsWidgets);
+      expect(find.byIcon(Icons.drag_handle_rounded), findsNothing);
       await tap(t, '收入');
       expect(id('catalog-true'), findsOneWidget);
       await tap(t, '支出');

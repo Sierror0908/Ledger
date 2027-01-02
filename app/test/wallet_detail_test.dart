@@ -82,7 +82,10 @@ Future<void> _choose(WidgetTester t, String id, String choice) async {
   await hit(t, choice);
   await hit(t, toggle);
   expect(key(choice), findsOneWidget);
-  expect(t.getCenter(key(choice)).dy, closeTo(t.getCenter(key(toggle)).dy, .5));
+  // A folded selection is in the first row below the disclosure header.
+  final gap = t.getTopLeft(key(choice)).dy - t.getBottomLeft(key(toggle)).dy;
+  expect(gap, inInclusiveRange(0, 32));
+  expect(t.getSize(key(choice)).height, greaterThanOrEqualTo(48));
 }
 
 Finder header(int i) =>

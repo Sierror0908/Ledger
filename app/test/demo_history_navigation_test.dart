@@ -10,6 +10,96 @@ import 'bills_test.dart' show by, hit;
 import 'recovery_test.dart' show expense;
 
 void main() {
+  for (final action in ['看看设置', '稍后']) {
+    testWidgets(
+      'switch ledger · $action · offer once, no changes to permissions',
+      (t) async {
+        final root = (await t.runAsync(
+          () => Directory.systemTemp.createTemp('ledger-profile-'),
+        ))!;
+        final messenger = t.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(device, (call) async => null);
+        t.view.devicePixelRatio = 1;
+        t.view.physicalSize = const Size(360, 760);
+        final lib = Library(root, clock: () => sampleDay);
+        addTearDown(() async {
+          messenger.setMockMethodCallHandler(device, null);
+          t.view.reset();
+          setBookDay(sampleDay);
+          await root.delete(recursive: true);
+        });
+        await t.runAsync(lib.open);
+        await t.pumpWidget(Ledger(library: lib));
+        await t.pumpAndSettle();
+        final entries = lib.book.records.length;
+        Future<void> settings() async {
+          await hit(t, by('dock-search'));
+          await hit(t, find.text('全部设置'));
+          await hit(t, by('sample-settings'));
+        }
+
+        Future<void> approve(bool demo) async {
+          await hit(t, find.text('切换'));
+          for (var i = 0; i < 250 && lib.book.demo != demo; i++) {
+            await t.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 20)),
+            );
+            await t.pump(const Duration(milliseconds: 40));
+          }
+          await t.pumpAndSettle();
+          expect(lib.book.demo, demo);
+          expect(t.takeException(), isNull);
+        }
+
+        await settings();
+        await hit(t, by('switch-to-personal'));
+        await hit(t, find.text('取消'));
+        expect(find.text('开始记账前'), findsNothing);
+        expect(lib.book.demo, isTrue);
+        await hit(t, by('switch-to-personal'));
+        await approve(false);
+        expect(find.text('开始记账前'), findsOneWidget);
+        expect(lib.book.records, isEmpty);
+        expect(lib.preferences['setup.preferences.invited'], true);
+        expect(lib.preferences['respondOnline'], isNot(true));
+        expect(lib.book.options['payment.auto'], isNot(true));
+        await hit(t, find.text(action));
+        if (action == '看看设置') {
+          expect(by('book-settings'), findsOneWidget);
+          await hit(t, by('sample-settings'));
+        } else {
+          expect(by('dock-search'), findsOneWidget);
+          await settings();
+        }
+        await approve(true);
+        expect(lib.book.records.length, entries);
+        expect(find.text('开始记账前'), findsNothing);
+        await settings();
+        await hit(t, by('switch-to-personal'));
+        await approve(false);
+        expect(find.text('开始记账前'), findsNothing);
+        expect(lib.book.records, isEmpty);
+        await t.pumpWidget(const SizedBox.shrink());
+        await t.pumpAndSettle();
+        // Preferences saved by the widget complete in the widget test zone.
+        // Pump its callbacks while the OS finishes the pending file writes.
+        var flushed = false;
+        final pending = lib.flush().then((_) => flushed = true);
+        for (var i = 0; i < 250 && !flushed; i++) {
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await t.pump(const Duration(milliseconds: 20));
+        }
+        expect(flushed, isTrue);
+        await pending;
+        final reopened = Library(root, clock: () => sampleDay);
+        await t.runAsync(reopened.open);
+        expect(reopened.book.demo, isFalse);
+        expect(reopened.preferences['setup.preferences.invited'], true);
+      },
+    );
+  }
   testWidgets(
     'legacy demo: cancel, complete missing months and reopen from disk',
     (t) async {
@@ -43,13 +133,17 @@ void main() {
       await t.runAsync(() => lib.open());
       await t.pumpWidget(Ledger(library: lib));
       await t.pumpAndSettle();
-      Future<void> openBackup() async {
+      Future<void> openSample() async {
         await hit(t, by('dock-search'));
         await hit(t, find.text('全部设置'));
-        await hit(t, find.text('数据与备份'));
+        expect(
+          t.getTopLeft(by('sample-settings')).dy,
+          greaterThan(t.getTopLeft(by('replay-tour')).dy),
+        );
+        await hit(t, by('sample-settings'));
       }
 
-      await openBackup();
+      await openSample();
       // The production shell seeds its usual child categories on startup.
       expect(lib.book.records.length, legacy.book.records.length);
       final before = Library.export(lib.book);
@@ -96,7 +190,7 @@ void main() {
       expect(Library.export(reopened.book) == updated, isTrue);
       await t.pumpWidget(Ledger(library: reopened));
       await t.pumpAndSettle();
-      await openBackup();
+      await openSample();
       expect(fill, findsNothing);
       expect(find.text('重置示例账本'), findsOneWidget);
       await t.pumpWidget(const SizedBox.shrink());

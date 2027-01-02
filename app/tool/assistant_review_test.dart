@@ -17,8 +17,13 @@ import 'package:material_ui/material_ui.dart' hide Flow;
 
 import '../test/overview_test.dart' show boot;
 import '../test/studio_harness.dart' show id;
+import 'review_targets.dart';
 
 const _font = String.fromEnvironment('LEDGER_REVIEW_FONT');
+const _directory = String.fromEnvironment(
+  'LEDGER_ASSISTANT_REVIEW_DIR',
+  defaultValue: 'build/assistant-review',
+);
 
 const _page = Size(1280 / 3.25, 2772 / 3.25);
 
@@ -89,6 +94,7 @@ dynamic host(WidgetTester t) =>
 LedgerBook book(WidgetTester t) => host(t).book as LedgerBook;
 Future<void> shot(WidgetTester t, String name) async {
   expect(t.takeException(), isNull);
+  await recordTargets(t, '$_directory/$name');
   if (_font.isEmpty) return;
   final root = t.binding.renderViews.single.debugLayer! as OffsetLayer;
   final rect = Offset.zero & t.view.physicalSize;
@@ -97,7 +103,7 @@ Future<void> shot(WidgetTester t, String name) async {
       final img = await root.toImage(rect, pixelRatio: ratio);
       try {
         final file = File(
-          'build/assistant-review/${ratio == 1 ? "preview/" : ""}$name.png',
+          '$_directory/${ratio == 1 ? "preview/" : ""}$name.png',
         );
         await file.parent.create(recursive: true);
         final png = await img.toByteData(format: ui.ImageByteFormat.png);
@@ -249,6 +255,7 @@ void main() {
         await shot(t, 'edit-review');
         await hit(t, 'chat-review');
         expect(b.records[saved.id]?.raw, 1650);
+        expect(find.text('撤销').hitTestable(), findsNothing);
         await shot(t, 'edit-editor');
         await hit(t, 'key-完成');
         expect(b.records[saved.id]?.raw, 1920);

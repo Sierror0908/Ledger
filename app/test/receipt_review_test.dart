@@ -61,6 +61,26 @@ void main() {
     expect(calls.where((v) => v == 'pickReceipts'), hasLength(1));
   }
 
+  Future<void> finishShared(WidgetTester t, Library lib) async {
+    for (var i = 0; i < 60 && by('receipt-save').evaluate().isNotEmpty; i++) {
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 15)),
+      );
+      await t.pumpAndSettle();
+    }
+    expect(by('receipt-save'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+    var flushed = false;
+    lib.flush().then((_) => flushed = true);
+    for (int i = 0; i < 80 && !flushed; i++) {
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 15)),
+      );
+      await t.pump(const Duration(milliseconds: 30));
+    }
+    expect(flushed, isTrue);
+  }
+
   testWidgets(
     'a local category is reviewable and cannot change payment fields',
     (t) async {
@@ -205,6 +225,102 @@ void main() {
     },
   );
 
+  testWidgets('支付已记入，再手填金额或选取同张截图时可保留原单', (t) async {
+    final now = DateTime.now();
+    final row = PaymentReceipt(
+      'a' * 32,
+      'wx',
+      sampleDay.add(Duration(hours: now.hour, minutes: now.minute)),
+      '茶餐厅',
+      1590,
+      true,
+      'grant',
+      screen: true,
+    ).forAccount('bank');
+    final original = row.post(book);
+    await mount(t, book, {});
+    await hit(t, by('tab-2'));
+    for (final digit in '15.9'.split('')) {
+      await hit(t, by('key-$digit'));
+    }
+    await hit(t, by('key-完成'));
+    expect(book.records.length, 1);
+    expect(find.text('这笔记过吗？'), findsOneWidget);
+    await hit(t, find.text('同一笔'));
+    images = [tea.replaceFirst('2025-03-05 10:35', '2026-12-29 ${row.clock}')];
+    await start(t);
+    expect(find.textContaining('疑似重复'), findsOneWidget);
+    await hit(t, by('receipt-check-0'));
+    await hit(t, by('receipt-save'));
+    await hit(t, find.text('同一笔'));
+    expect(book.records.values.single, original);
+    expect(book.balance('bank'), 48410);
+  });
+
+  testWidgets('从 Android 分享支付截图后收到同笔通知，核对前不会再扣款', (t) async {
+    final dir = (await t.runAsync(
+      () => Directory.systemTemp.createTemp('ledger-shared-duplicate-'),
+    ))!;
+    addTearDown(() => dir.delete(recursive: true));
+    final lib = Library(dir, clock: () => sampleDay);
+    await t.runAsync(() => lib.open(target: false));
+    lib.personal = book;
+    book.options.addAll({
+      'payment.wx': true,
+      'payment.wx.account': 'bank',
+      'payment.auto': true,
+      'payment.grant': 'grant',
+    });
+    images = [tea.replaceFirst('2025-03-05', '2026-12-29')];
+    await mount(t, book, lib.preferences, library: lib);
+    expect(calls, contains('readReceipts'));
+    await hit(t, by('receipt-check-0'));
+    await hit(t, by('receipt-save'));
+    await finishShared(t, lib);
+    final again = Library(dir, clock: () => sampleDay);
+    await t.runAsync(() => again.open(target: false));
+    book = again.book;
+    final row = PaymentReceipt(
+      'a' * 32,
+      'wx',
+      sampleDay.add(const Duration(hours: 10, minutes: 35)),
+      '茶餐厅',
+      1590,
+      true,
+      'grant',
+    );
+    expect(row.match(book)?.entry, book.records.values.single);
+    expect(row.canPost(book), isFalse);
+    expect(row.processed(book), isFalse);
+    expect(book.balance('bank'), 48410);
+  });
+
+  testWidgets('截图遇到对应待扣期次先核对，取消不新增、不推进期次', (t) async {
+    final plan = book.add(
+      const Entry(
+        0,
+        '06:00',
+        '茶餐厅',
+        1590,
+        Kind.food,
+        flow: Flow.planned,
+        repeat: Repeat.monthly,
+        account: 'bank',
+      ),
+    );
+    images = [tea.replaceFirst('2025-03-05', '2026-12-29')];
+    await start(t);
+    expect(find.textContaining('疑似重复'), findsOneWidget);
+    await hit(t, by('receipt-check-0'));
+    await hit(t, by('receipt-save'));
+    expect(find.text('另记一笔支出？'), findsOneWidget);
+    await pop(t);
+    expect(book.records, isEmpty);
+    expect(book.nextDue(plan)?.day, 0);
+    expect(book.balance('bank'), 50000);
+    await hit(t, by('receipt-close'));
+  });
+
   testWidgets(
     'partial failure keeps source indices, corrections are staged and do not overwrite drafts',
     (t) async {
@@ -262,23 +378,7 @@ void main() {
       (false, 5500),
       (true, 9900),
     ]);
-    for (var i = 0; i < 60 && by('receipt-save').evaluate().isNotEmpty; i++) {
-      await t.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 15)),
-      );
-      await t.pumpAndSettle();
-    }
-    expect(by('receipt-save'), findsNothing);
-    await t.pumpWidget(const SizedBox());
-    var flushed = false;
-    lib.flush().then((_) => flushed = true);
-    for (int i = 0; i < 80 && !flushed; i++) {
-      await t.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 15)),
-      );
-      await t.pump(const Duration(milliseconds: 30));
-    }
-    expect(flushed, isTrue);
+    await finishShared(t, lib);
     final again = Library(dir);
     await t.runAsync(() => again.open(target: false));
     expect(again.book.records.values.map((e) => (e.income, e.raw)), [

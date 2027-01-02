@@ -33,6 +33,10 @@ Future<String> decodeImportedPicture(
   }
 }
 
+enum _StatementInput { file, prompt }
+
+enum _StatementIssue { backup, unreadable, invalid, empty }
+
 extension _Archive on _OverviewState {
   void checkClock() {
     _midnight?.cancel();
@@ -122,14 +126,16 @@ extension _Archive on _OverviewState {
     String note,
     String action, {
     bool caution = false,
+    String? dismiss,
     ImportPreview? migration,
     Widget? summary,
   }) async {
     if (!mounted) return false;
+    final cancel = dismiss ?? (context.english ? 'Cancel' : '取消');
     final approved = await showGeneralDialog<bool>(
       context: context,
       barrierDismissible: true,
-      barrierLabel: '取消',
+      barrierLabel: cancel,
       barrierColor: Colors.black.withValues(alpha: .55),
       transitionDuration: Duration(milliseconds: reduce ? 0 : 230),
       transitionBuilder: (ctx, motion, _, child) {
@@ -177,7 +183,7 @@ extension _Archive on _OverviewState {
                             child: TextButton(
                               onPressed: () => Navigator.pop(ctx, false),
                               child: fitText(
-                                '取消',
+                                cancel,
                                 type(
                                   15,
                                   weight: semibold,
@@ -214,12 +220,19 @@ extension _Archive on _OverviewState {
     return approved == true && mounted;
   }
 
-  Future<void> switchBook() async {
+  Future<void> switchBook({
+    Future<void> Function(_OverviewState)? afterSwitch,
+  }) async {
     final demo = book.demo, lib = widget.library;
+    final en = context.english;
     final ok = await archiveConfirm(
-      demo ? '切换到个人账本？' : '切换到示例账本？',
-      '两本账分开保存，随时可切回。',
-      '切换',
+      demo
+          ? (en ? 'Switch to your ledger?' : '切换到个人账本？')
+          : (en ? 'Switch to the sample ledger?' : '切换到示例账本？'),
+      en
+          ? 'Your entries stay separate. You can switch back anytime.'
+          : '两本账分开保存，随时可切回。',
+      en ? 'Switch' : '切换',
     );
     if (!ok || !mounted) return;
     if (lib == null) {
@@ -242,31 +255,47 @@ extension _Archive on _OverviewState {
       }
       return;
     }
+    final app = context.findAncestorStateOfType<_LedgerState>();
     Navigator.of(context).popUntil((r) => r.isFirst);
     widget.restart();
+    // Resume a specific task (e.g. payment setup) ahead of general onboarding.
+    if (app != null && (afterSwitch != null || demo)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final next = app.home.currentState;
+        if (app.mounted &&
+            next != null &&
+            next.mounted &&
+            identical(next.book, lib.book) &&
+            ModalRoute.isCurrentOf(next.context) == true) {
+          unawaited(
+            afterSwitch != null ? afterSwitch(next) : next._invitePreferences(),
+          );
+        }
+      });
+    }
   }
 
-  Future<void> exportBook() async {
-    if (!await archiveConfirm(
-      '导出数据？',
-      '未加密的 JSON 包含账户、流水、备注和计划。草稿、对话与密钥留在本机。',
-      '选择位置',
-    )) {
+  Future<void> _invitePreferences() async {
+    const seen = 'setup.preferences.invited';
+    if (!mounted || book.demo || prefs[seen] == true || _pauseLabel != null) {
       return;
     }
-    if (!mounted) return;
-    try {
-      final now = DateTime.now();
-      final count = book.records.length;
-      final bytes = await Library.exportChecked(book);
-      final saved = await device.invokeMethod<bool>('saveBackup', {
-        'name':
-            'Ledger-${book.demo ? "Sample" : "Book"}-${stamp(now)}-${two(now.hour)}${two(now.minute)}.json',
-        'data': bytes,
-      });
-      if (saved == true) notice('已导出 $count 笔流水');
-    } catch (_) {
-      notice('未能导出，请检查文件位置与空间');
+    final personal = book;
+    final en = context.english;
+    setPreference(seen, true);
+    final open = await archiveConfirm(
+      en ? 'Before your first entry' : '开始记账前',
+      en
+          ? 'Explore Settings and choose how you want to record, budget and get reminders.'
+          : '按你的习惯，调整记账方式、预算和提醒。',
+      en ? 'Open settings' : '看看设置',
+      dismiss: en ? 'Later' : '稍后',
+    );
+    if (open &&
+        mounted &&
+        identical(personal, book) &&
+        ModalRoute.isCurrentOf(context) == true) {
+      await settings();
     }
   }
 
@@ -302,19 +331,20 @@ extension _Archive on _OverviewState {
     }
     final label = target ? '示例账本' : '个人账本';
     final old = await lib.sizeOf(target);
+    if (!mounted) return;
     final cross = next.demo && !target;
     final switching = target != book.demo;
     final current = book;
     final revision = book.revision;
     final note = migration == null
         ? '${cross ? "示例数据将替换个人账本。\n" : ""}'
-              '账目、预算、分类和模板会一起替换，联网设置和密钥保留。可从「本机备份」撤回。'
+              '将替换流水、账户、计划、预算、分类和模板。联网设置和密钥保留，可从「本机备份」撤回。'
         : '${cross ? "示例数据将覆盖个人账本。\n" : ""}'
               '将替换原有 ${old.records} 笔流水、账户、计划、预算、分类和模板。可从「本机备份」撤回。';
     if (!await archiveConfirm(
           '$action到$label？',
           note,
-          action,
+          action == '恢复' ? context.uiLabel('替换账本') : action,
           caution: true,
           migration: migration,
           summary: migration == null
@@ -344,6 +374,18 @@ extension _Archive on _OverviewState {
         )).book;
       }
       done = await lib.replace(next, allowSampleImport: cross);
+      if (paymentCaptureEnabled &&
+          done &&
+          !target &&
+          !lib.book.options.containsKey('payment.scope')) {
+        // Replacement is already durable. Never report an import failure
+        // if only disconnection of the old device receiver fails.
+        try {
+          await device.invokeMethod<void>('paymentDetach');
+        } on Exception {
+          lib.problem = '账本已替换，请在系统设置核对支付识别权限';
+        }
+      }
     } on FormatException {
       done = false;
     } finally {
@@ -374,7 +416,7 @@ extension _Archive on _OverviewState {
         );
         await reviewReplace(
           incoming.book,
-          incoming.migrated ? '迁移' : '导入',
+          incoming.migrated ? '迁移' : '恢复',
           file: text,
           migration: incoming.migrated ? incoming : null,
         );
@@ -388,14 +430,42 @@ extension _Archive on _OverviewState {
     }
   }
 
+  String _frequencyName(BuildContext ctx, BackupFrequency value) =>
+      switch (value) {
+        BackupFrequency.off => ctx.uiLabel('关闭'),
+        BackupFrequency.daily => ctx.english ? 'Daily' : '每天',
+        BackupFrequency.weekly => ctx.uiLabel('每周'),
+        BackupFrequency.monthly => ctx.uiLabel('每月'),
+      };
+
+  String _frequencyNote(BuildContext ctx, BackupFrequency value) =>
+      switch (value) {
+        BackupFrequency.off => ctx.english ? 'Keep existing backups' : '保留已有备份',
+        BackupFrequency.daily =>
+          ctx.english ? 'Update today’s backup on save' : '保存变更时更新当天备份',
+        BackupFrequency.weekly =>
+          ctx.english
+              ? 'Once per week when changed, starting Monday'
+              : '周一开始，有变更时备份一次',
+        BackupFrequency.monthly =>
+          ctx.english
+              ? 'Once per calendar month when changed'
+              : '每月初起，有变更时备份一次',
+      };
+
   Future<void> localBackups() async {
     final lib = widget.library;
+    final canWrite = lib?.vault != null;
     var points = <BackupPoint>[];
     bool busy = true;
     String? issue;
     Future<void> read() async {
       try {
+        await lib?.flush();
         points = await lib?.points() ?? [];
+        if (lib?.failedStage == WriteStage.backup) {
+          issue = '账本已保存，自动备份失败。请稍后重试。';
+        }
       } catch (_) {
         issue = '无法读取本机备份。';
       }
@@ -404,96 +474,192 @@ extension _Archive on _OverviewState {
 
     await read();
     if (!mounted) return;
-    await preferenceScreen('本机备份', (ctx, refresh) {
-      Future<void> update(
-        Future<bool> Function() operation, {
-        String? success,
-      }) async {
-        if (busy) return;
-        busy = true;
-        issue = null;
-        refresh();
-        final done = await operation();
-        if (!done) {
-          issue = '未能完成操作，请检查存储空间。';
+    final en = context.english;
+    await preferenceScreen(
+      '本机备份',
+      (ctx, refresh) {
+        Future<void> update(
+          Future<bool> Function() operation, {
+          String? success,
+        }) async {
+          if (busy) return;
+          busy = true;
+          issue = null;
+          refresh();
+          final done = await operation();
+          if (!done) {
+            issue = '未能完成操作，请检查存储空间。';
+          }
+          if (mounted && done && success != null) {
+            notice(success);
+          }
+          await read();
+          refresh();
         }
-        if (done && success != null) {
-          notice(success);
-        }
-        await read();
-        refresh();
-      }
 
-      Future<void> remove(BackupPoint point) async {
-        if (lib == null || busy) return;
-        if (!await archiveConfirm(
-          '删除这份备份？',
-          '当前账本和其他备份不会改变。此操作无法撤销。',
-          '删除',
-          caution: true,
-        )) {
-          return;
+        final frequency = BackupFrequency.read(prefs);
+        Future<void> chooseFrequency() async {
+          if (book.demo) {
+            await switchBook(afterSwitch: (next) => next.localBackups());
+            return;
+          }
+          final current = book;
+          final selected = await serviceSheet<BackupFrequency>(
+            (sheet) => Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                serviceTitle(sheet.uiLabel('自动备份')),
+                for (final option in BackupFrequency.values)
+                  _ChoiceItem(
+                    _frequencyName(sheet, option),
+                    _frequencyNote(sheet, option),
+                    option == frequency,
+                    () => Navigator.pop(sheet, option),
+                    key: Key('backup-cycle-${option.name}'),
+                  ),
+              ],
+            ),
+          );
+          if (selected == null ||
+              selected == frequency ||
+              !mounted ||
+              !ctx.mounted ||
+              !identical(current, book)) {
+            return;
+          }
+          await update(() async {
+            final previous = {
+              for (final key in ['backup', 'backup.cycle'])
+                if (prefs.containsKey(key)) key: prefs[key],
+            };
+            selected.store(prefs);
+            final saved = await persist(
+              settingsOnly: selected == BackupFrequency.off,
+            );
+            // A backup failure comes after both book and settings were committed.
+            if (!saved && lib?.failedStage != WriteStage.backup) {
+              prefs
+                ..remove('backup')
+                ..remove('backup.cycle')
+                ..addAll(previous);
+            }
+            return saved;
+          });
         }
-        await update(() => lib.deletePoint(point.name));
-      }
 
-      Widget group(String title, List<BackupPoint> list) => _Section([
-        for (final point in list)
-          _BackupRow(point, () {
-            if (!busy) restoreBook(name: point.name);
-          }, onLongPress: () => remove(point)),
-      ], title: '$title  ·  ${list.length} 份');
-      final snapshots = points.where((p) => p.automatic).toList();
-      final manual = points.where((p) => p.manual).toList();
-      final before = points.where((p) => !p.automatic && !p.manual).toList();
-      return [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(6, 2, 6, 15),
-          child: Text(
-            ctx.uiLabel(
-              points.any((p) => !p.encrypted)
-                  ? '有旧备份尚未加密，卸载前请先导出。'
-                  : '本机备份已加密，卸载前请先导出。',
-            ),
-            style: type(14, height: 1.5, color: ctx.secondary),
-          ),
-        ),
-        if (!book.demo)
-          _Section([
-            _Option(
-              ctx.uiLabel('自动备份'),
-              busy
-                  ? null
-                  : () => update(() async {
-                      prefs['backup'] = prefs['backup'] != true;
-                      return persist();
-                    }),
-              flag: prefs['backup'] == true,
-              icon: Icons.backup_outlined,
-            ),
-          ]),
-        if (issue != null)
+        Future<void> remove(BackupPoint point) async {
+          if (lib == null || busy) return;
+          if (!await archiveConfirm(
+            '删除这份备份？',
+            '当前账本和其他备份不会改变。此操作无法撤销。',
+            '删除',
+            caution: true,
+          )) {
+            return;
+          }
+          await update(() => lib.deletePoint(point.name));
+        }
+
+        Widget group(String title, List<BackupPoint> list) => _Section([
+          for (final point in list)
+            _BackupRow(point, () {
+              if (!busy) restoreBook(name: point.name);
+            }, onLongPress: () => remove(point)),
+        ], title: '$title  ·  ${list.length}${ctx.english ? '' : ' 份'}');
+        final snapshots = points.where((p) => p.automatic).toList();
+        final manual = points.where((p) => p.manual).toList();
+        final before = points.where((p) => !p.automatic && !p.manual).toList();
+        final protection = !canWrite
+            ? (ctx.english ? 'Encryption unavailable.' : '本机备份加密不可用。')
+            : points.any((p) => !p.encrypted)
+            ? (ctx.english
+                  ? 'Some older backups are unencrypted.'
+                  : '部分旧备份尚未加密。')
+            : (ctx.english ? 'Encrypted on this device' : '使用设备密钥加密');
+        return [
           Padding(
-            padding: const EdgeInsets.only(bottom: 13),
-            child: Text(issue!, style: type(14, color: ctx.accent)),
+            padding: const EdgeInsets.fromLTRB(7, 4, 6, 13),
+            child: Row(
+              children: [
+                Icon(
+                  !canWrite || points.any((p) => !p.encrypted)
+                      ? Icons.warning_amber_rounded
+                      : LucideIcons.lock_keyhole,
+                  size: 16,
+                  color: ctx.secondary,
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    protection,
+                    style: type(14, height: 1.4, color: ctx.secondary),
+                  ),
+                ),
+              ],
+            ),
           ),
-        if (snapshots.isNotEmpty) group('每日自动保存', snapshots),
-        if (before.isNotEmpty) group('导入、恢复前留存', before),
-        if (manual.isNotEmpty) group('手动保存', manual),
-        _Button(
-          '立即备份',
-          lib == null || busy
-              ? null
-              : () => update(lib.createPoint, success: '已保存本机备份'),
-          icon: Icons.add_rounded,
-          fill: true,
+          _Section.preferences(
+            [
+              _ServiceRow(
+                '自动备份',
+                busy || !canWrite ? null : chooseFrequency,
+                key: const Key('backup-cycle'),
+                value: book.demo
+                    ? (ctx.english ? 'Personal ledger only' : '切换后可用')
+                    : _frequencyName(ctx, frequency),
+                icon: Icons.event_repeat_rounded,
+              ),
+              _ServiceRow(
+                '立即备份',
+                lib == null || busy || !canWrite
+                    ? null
+                    : () => update(lib.createPoint, success: '已保存本机备份'),
+                key: const Key('backup-now'),
+                icon: Icons.backup_outlined,
+                chevron: false,
+              ),
+            ],
+            note: book.demo || !canWrite || frequency == BackupFrequency.off
+                ? null
+                : _frequencyNote(ctx, frequency),
+          ),
+          if (issue != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 13),
+              child: Text(issue!, style: type(14, color: ctx.accent)),
+            ),
+          if (snapshots.isNotEmpty)
+            group(ctx.english ? 'Automatic' : '自动保存', snapshots),
+          if (before.isNotEmpty)
+            group(
+              ctx.english ? 'Before import or restore' : '导入、恢复前留存',
+              before,
+            ),
+          if (manual.isNotEmpty) group(ctx.english ? 'Manual' : '手动保存', manual),
+        ];
+      },
+      help: [
+        (
+          en ? 'Switching devices or uninstalling' : '换机与卸载',
+          en
+              ? 'Uninstalling or clearing app data deletes local backups and their key. Export plain-text JSON first and keep it safe.'
+              : '卸载或清除应用数据会丢失备份和密钥。换机或卸载前，请先导出明文 JSON 并妥善保管。',
         ),
-      ];
-    });
+        (
+          '自动备份',
+          en
+              ? 'For your personal ledger only. Daily backups update on save. Weekly and monthly backups check for changes on open or save. No wake-ups or uploads.'
+              : '仅个人账本支持。每天模式随保存更新。每周、每月在打开或保存时检查，有变化才备份一次。不会唤醒应用或上传账本。',
+        ),
+      ],
+    );
   }
 
-  String matchLine(Entry e) =>
-      '${e.title}${e.isRefund ? " · 退款" : ""}  ·  ${visibleCash(e.raw.abs(), e.unit)}\n${stamp(dateAt(e.day))} ${e.time}  ·  ${book.nameOf(e.account)}';
+  String matchLine(Entry e) {
+    final account = e.account.isEmpty ? '' : '\n${book.nameOf(e.account)}';
+    return '${e.title}${e.isRefund ? " · 退款" : ""}  ·  ${visibleCash(e.raw.abs(), e.unit)}\n${stamp(dateAt(e.day))} ${e.time}$account';
+  }
 
   Future<bool?> reviewMatch(Entry row, ReceiptMatch match) =>
       serviceSheet<bool>(
@@ -545,7 +711,13 @@ extension _Archive on _OverviewState {
           mainAxisSize: MainAxisSize.min,
           children: [
             const _ReceiptGrip(dismissible: true),
-            Text('核对 ${list.length} 笔相似流水', style: type(19, weight: strong)),
+            Text(
+              ctx.english
+                  ? 'Review ${list.length} possible matches'
+                  : '核对 ${list.length} 笔相似流水',
+              style: type(19, weight: strong),
+              textAlign: TextAlign.center,
+            ),
             const SizedBox(height: 8),
             Flexible(
               child: ListView.separated(
@@ -555,6 +727,8 @@ extension _Archive on _OverviewState {
                 separatorBuilder: (_, _) => const Divider(),
                 itemBuilder: (ctx, i) {
                   final row = list[i];
+                  final reason = row.match.reason;
+                  final englishKey = reason.startsWith('同商家') ? '同商家' : reason;
                   return StatefulBuilder(
                     builder: (ctx, refresh) => watchPrivacy(
                       (ctx) => Padding(
@@ -563,24 +737,32 @@ extension _Archive on _OverviewState {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             Text(
-                              '第 ${row.number} 笔 · ${row.match.reason}',
+                              ctx.english
+                                  ? 'Row ${row.number} · ${ctx.uiLabel(englishKey)}'
+                                  : '第 ${row.number} 笔 · $reason',
                               style: type(13, color: ctx.secondary),
                             ),
                             const SizedBox(height: 7),
                             Text(
-                              '已有　${matchLine(row.match.entry)}',
+                              '${ctx.uiLabel('已有')}　${matchLine(row.match.entry)}',
                               style: type(15, height: 1.45),
                             ),
                             const SizedBox(height: 8),
                             Text(
-                              '导入　${matchLine(row.incoming)}',
+                              '${ctx.uiLabel('导入')}　${matchLine(row.incoming)}',
                               style: type(15, height: 1.45),
                             ),
                             const SizedBox(height: 12),
                             SegmentedButton<bool>(
-                              segments: const [
-                                ButtonSegment(value: false, label: Text('同一笔')),
-                                ButtonSegment(value: true, label: Text('两笔都留')),
+                              segments: [
+                                ButtonSegment(
+                                  value: false,
+                                  label: Text(ctx.uiLabel('同一笔')),
+                                ),
+                                ButtonSegment(
+                                  value: true,
+                                  label: Text(ctx.uiLabel('两笔都留')),
+                                ),
                               ],
                               selected: {row.keep},
                               onSelectionChanged: (v) =>
@@ -612,30 +794,153 @@ extension _Archive on _OverviewState {
     return true;
   }
 
+  Future<_StatementInput?> _chooseStatement(_StatementIssue? issue) =>
+      serviceSheet<_StatementInput>((ctx) {
+        final title = switch (issue) {
+          null => '导入数据',
+          _StatementIssue.backup => '这是完整账本备份',
+          _StatementIssue.unreadable => '无法读取文件',
+          _StatementIssue.invalid => '文件格式不匹配',
+          _StatementIssue.empty => '没有可导入的流水',
+        };
+        final summary = switch (issue) {
+          null => '保留已有流水，预览查重后再导入。',
+          _StatementIssue.backup => '未更改账本。要替换当前账本，请返回选择「从备份恢复」。',
+          _StatementIssue.unreadable => '未更改账本。请确认文件可读且不超过 8 MB。',
+          _StatementIssue.invalid => '未更改账本。请选择兼容的流水文件，每次最多 10000 笔。',
+          _StatementIssue.empty => '未更改账本。请核对日期、时间、名称、收支方向和人民币金额。',
+        };
+        void select(_StatementInput input) {
+          if (ModalRoute.isCurrentOf(ctx) == true) Navigator.pop(ctx, input);
+        }
+
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            serviceTitle(ctx.uiLabel(title)),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: Text(
+                ctx.uiLabel(summary),
+                textAlign: TextAlign.center,
+                style: type(14, height: 1.4, color: ctx.secondary),
+              ),
+            ),
+            _ServiceRow(
+              '选择流水文件',
+              () => select(_StatementInput.file),
+              key: const Key('import-file'),
+              icon: LucideIcons.file_input,
+              detail: ctx.uiLabel('CSV 或 JSON · 人民币收支'),
+            ),
+            if (issue != _StatementIssue.backup)
+              _ServiceRow(
+                '复制整理提示词',
+                () => select(_StatementInput.prompt),
+                key: const Key('backup-prompt'),
+                icon: LucideIcons.clipboard_list,
+                detail: ctx.uiLabel('其他格式可用自己的 Agent 转为 JSON'),
+              ),
+          ],
+        );
+      });
+
   Future<void> importStatement() async {
-    final lib = widget.library;
-    if (lib == null) return;
-    try {
-      final text = await device.invokeMethod<String>('pickStatement');
-      if (!mounted || text == null) return;
-      final source = book, revision = source.revision;
-      final batch = await previewStatement(source, text);
-      if (!mounted) return;
-      final reviewed = batch.conflicts.isNotEmpty;
-      if (reviewed && !await reviewImports(batch)) return;
-      if (!mounted) return;
-      final n = batch.entries.length;
-      if (n == 0 && !reviewed) {
-        notice('没有可追加的记录 · 疑似重复 ${batch.duplicates} · 跳过 ${batch.rejected}');
+    final source = book;
+    _StatementIssue? issue;
+    while (mounted && identical(source, book)) {
+      final input = await _chooseStatement(issue);
+      if (!mounted || !identical(source, book) || input == null) return;
+      if (input == _StatementInput.prompt) {
+        await _copyGuide();
+        issue = null;
+        continue;
+      }
+      final lib = widget.library;
+      if (lib == null) return;
+      final String? text;
+      try {
+        text = await device.invokeMethod<String>('pickStatement');
+      } on PlatformException {
+        issue = _StatementIssue.unreadable;
+        continue;
+      } on MissingPluginException {
+        issue = _StatementIssue.unreadable;
+        continue;
+      }
+      if (!mounted || !identical(source, book) || text == null) return;
+      final revision = source.revision;
+      final StatementPreview batch;
+      try {
+        batch = await previewStatement(source, text);
+      } on StatementBackup {
+        issue = _StatementIssue.backup;
+        continue;
+      } on FormatException {
+        issue = _StatementIssue.invalid;
+        continue;
+      } catch (_) {
+        issue = _StatementIssue.unreadable;
+        continue;
+      }
+      if (!mounted || !identical(source, book)) return;
+      if (revision != source.revision) {
+        notice(context.uiLabel('账本已更新，请重新预览'));
         return;
       }
+      if (batch.entries.isEmpty &&
+          batch.duplicates == 0 &&
+          batch.conflicts.isEmpty) {
+        issue = _StatementIssue.empty;
+        continue;
+      }
+      await _confirmStatement(lib, source, revision, batch);
+      return;
+    }
+  }
+
+  Future<void> _confirmStatement(
+    Library lib,
+    LedgerBook source,
+    int revision,
+    StatementPreview batch,
+  ) async {
+    try {
+      final reviewed = batch.conflicts.isNotEmpty;
+      if (reviewed && !await reviewImports(batch)) return;
+      if (!mounted || !identical(source, book)) return;
+      if (source.revision != revision) {
+        notice(context.uiLabel('账本已更新，请重新预览'));
+        return;
+      }
+      final en = context.english;
+      final n = batch.entries.length;
+      if (n == 0 && !reviewed) {
+        notice(
+          en
+              ? 'No new entries · ${batch.duplicates} duplicates · ${batch.rejected} skipped'
+              : '没有新流水 · 重复 ${batch.duplicates} · 跳过 ${batch.rejected}',
+        );
+        return;
+      }
+      final target = en
+          ? (book.demo ? 'sample ledger' : 'personal ledger')
+          : (book.demo ? '示例账本' : '个人账本');
       final ok = await archiveConfirm(
-        n == 0 ? '记住本次核对？' : '追加到${book.demo ? '示例' : '个人'}账本？',
         n == 0
-            ? '未新增流水。再次导入时跳过已核对的记录。'
+            ? (en ? 'Remember this review?' : '记住本次核对？')
+            : (en ? 'Import into the $target?' : '导入到$target？'),
+        n == 0
+            ? (en
+                  ? 'No entries added. Skip these matches next time.'
+                  : '未新增流水。再次导入时跳过已核对的记录。')
+            : en
+            ? '$n new · ${batch.duplicates} duplicates · ${batch.rejected} skipped\n'
+                  'Matching CNY account balances will change. ${batch.unbound} unlinked. A local backup lets you undo this.'
             : '新增 $n 笔 · 已跳过重复 ${batch.duplicates} · 跳过 ${batch.rejected}\n'
                   '同名人民币账户会更新余额，${batch.unbound} 笔未绑定。可从本机备份撤回。',
-        n == 0 ? '保存' : '追加',
+        n == 0 ? (en ? 'Save' : '保存') : (en ? 'Import' : '导入'),
         summary: n == 0
             ? null
             : watchPrivacy(
@@ -644,19 +949,22 @@ extension _Archive on _OverviewState {
                   children: [
                     if (!hidden)
                       Text(
-                        '支出 ¥${decimal(batch.entries.sum(Flow.expense))} · 收入 ¥${decimal(batch.entries.sum(Flow.income))}',
+                        '${ctx.uiLabel('支出')} ¥${decimal(batch.entries.sum(Flow.expense))} · '
+                        '${ctx.uiLabel('收入')} ¥${decimal(batch.entries.sum(Flow.income))}',
                         style: type(14, weight: strong),
                       ),
                     const SizedBox(height: 6),
-                    SizedBox(
-                      height: math.min(180.0, 60.0 * n),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 210),
                       child: ListView.builder(
                         primary: false,
+                        shrinkWrap: true,
                         itemCount: n,
                         itemBuilder: (ctx, i) {
                           final e = batch.entries[i];
-                          return SizedBox(
-                            height: 60,
+                          return Container(
+                            constraints: const BoxConstraints(minHeight: 60),
+                            padding: const EdgeInsets.symmetric(vertical: 6),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               mainAxisAlignment: MainAxisAlignment.center,
@@ -667,21 +975,22 @@ extension _Archive on _OverviewState {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                 ),
-                                Row(
+                                OverflowBar(
+                                  alignment: MainAxisAlignment.spaceBetween,
+                                  overflowAlignment: OverflowBarAlignment.end,
+                                  spacing: 8,
                                   children: [
-                                    Expanded(
-                                      child: Text(
-                                        e.title,
-                                        style: type(14),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
                                     Text(
+                                      e.title,
+                                      style: type(14),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    fitText(
                                       hidden
                                           ? '***'
                                           : '${e.income ? '+' : '−'}¥${decimal(e.fen)}',
-                                      style: type(14, weight: strong),
+                                      type(14, weight: strong),
                                     ),
                                   ],
                                 ),
@@ -697,25 +1006,25 @@ extension _Archive on _OverviewState {
       );
       if (!mounted || !ok) return;
       if (source != book || revision != book.revision) {
-        notice('账本已更新，请重新预览');
+        notice(context.uiLabel('账本已更新，请重新预览'));
         return;
       }
       final done = await lib.replace(batch.book);
       if (!mounted) return;
       if (!done) {
-        notice('未能写入，原账本已保留');
+        notice(context.uiLabel('未能写入，原账本已保留'));
         return;
       }
-      notice('已追加 $n 笔');
+      notice(
+        n == 0
+            ? (en ? 'Review saved' : '已保存核对结果')
+            : (en ? 'Imported $n' : '已导入 $n 笔'),
+      );
       Navigator.of(context).popUntil((r) => r.isFirst);
       widget.restart();
     } catch (_) {
       if (mounted) {
-        await archiveConfirm(
-          '未更改当前账本',
-          '请选择 CSV 或 JSON，每次最多 10000 笔。其他格式可先用整理提示词转换。',
-          '知道了',
-        );
+        notice(context.uiLabel('未能确认导入结果，请先核对流水'));
       }
     }
   }
@@ -737,6 +1046,13 @@ extension _Archive on _OverviewState {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           serviceTitle(ctx.uiLabel(copied ? '整理提示词已复制' : '长按复制提示词')),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+            child: Text(
+              ctx.uiLabel('Ledger 只提供提示词，不会上传账单。'),
+              style: type(14, color: ctx.secondary, height: 1.4),
+            ),
+          ),
           if (!copied)
             Padding(
               padding: const EdgeInsets.all(12),
@@ -744,8 +1060,8 @@ extension _Archive on _OverviewState {
             ),
           for (final row in const [
             (LucideIcons.file_output, '导出原账单，删去敏感信息'),
-            (LucideIcons.messages_square, '把提示词和账单发给你的助手'),
-            (LucideIcons.file_down, '保存返回的 JSON，点「追加账单」'),
+            (LucideIcons.messages_square, '自行将提示词和账单交给可信的 Agent'),
+            (LucideIcons.file_down, '保存返回的 JSON，点「选择流水文件」'),
             (LucideIcons.list_checks, '核对收支和重复项后再导入'),
           ])
             Padding(
@@ -813,60 +1129,87 @@ extension _Archive on _OverviewState {
     widget.restart();
   }
 
+  Future<void> sampleSettings() async {
+    if (!book.demo) {
+      await switchBook();
+      return;
+    }
+    await preferenceScreen(
+      SettingPage.sample.title,
+      (ctx, _) => [
+        _Section.preferences([
+          _ServiceRow(
+            '使用个人账本',
+            switchBook,
+            key: const Key('switch-to-personal'),
+            icon: LucideIcons.arrow_left_right,
+          ),
+        ]),
+        _Section.preferences([
+          if (widget.library != null && book.canFillSampleHistory)
+            _ServiceRow(
+              ctx.english ? 'Add earlier samples' : '补全往年示例',
+              () => _fillSampleHistory(ctx),
+              icon: LucideIcons.calendar_days,
+              key: const Key('add-sample-history'),
+            ),
+          _ServiceRow(
+            '重置示例账本',
+            () => _resetSample(ctx),
+            icon: Icons.restart_alt_rounded,
+            key: const Key('reset-sample'),
+          ),
+        ]),
+      ],
+    );
+  }
+
   Future<void> backupPage() => preferenceScreen(
     '数据与备份',
     (ctx, refresh) => [
       _Section.preferences([
-        _ServiceRow('本机备份', localBackups, icon: LucideIcons.archive),
+        _ServiceRow(
+          '导入数据',
+          importStatement,
+          key: const Key('backup-append'),
+          icon: LucideIcons.list_plus,
+          value: 'CSV · JSON',
+        ),
         _ServiceRow(
           '导出数据',
           exportBook,
+          key: const Key('backup-export'),
           icon: LucideIcons.file_output,
-          value: 'JSON · 未加密',
+          value: 'Excel · CSV · JSON',
+        ),
+      ], title: '导入与导出'),
+      _Section.preferences([
+        _ServiceRow(
+          '本机备份',
+          () async {
+            await localBackups();
+            refresh();
+          },
+          key: const Key('backup-local'),
+          icon: LucideIcons.archive,
+          value: book.demo || BackupFrequency.read(prefs) == BackupFrequency.off
+              ? ''
+              : _frequencyName(ctx, BackupFrequency.read(prefs)),
         ),
         _ServiceRow(
-          '导入数据',
+          '从备份恢复',
           () => restoreBook(),
+          key: const Key('backup-restore'),
           icon: LucideIcons.file_input,
-          value: '从备份恢复',
+          value: '替换账本',
         ),
       ], title: '备份与恢复'),
-      _Section.preferences([
-        _ServiceRow('图片识别', scanReceipt, icon: Icons.image_search_rounded),
-        _ServiceRow(
-          '追加账单',
-          importStatement,
-          icon: LucideIcons.list_plus,
-          value: 'CSV / JSON',
-        ),
-        _ServiceRow('复制整理提示词', _copyGuide, icon: LucideIcons.clipboard_list),
-      ], title: '账单导入'),
-      _Section.preferences([
-        _ServiceRow(
-          book.demo ? '使用个人账本' : '查看示例账本',
-          switchBook,
-          icon: LucideIcons.arrow_left_right,
-        ),
-        if (widget.library != null && book.canFillSampleHistory)
-          _ServiceRow(
-            ctx.english ? 'Add earlier samples' : '补全往年示例',
-            () => _fillSampleHistory(ctx),
-            icon: LucideIcons.calendar_days,
-            key: const Key('add-sample-history'),
-          ),
-      ]),
-      if (book.demo)
-        Center(
-          child: TextButton(
-            onPressed: () => _resetSample(ctx),
-            child: Text('重置示例账本', style: type(14, color: ctx.secondary)),
-          ),
-        ),
     ],
     help: const [
+      ('导入数据', '保留原有流水。选择 CSV 或 JSON 预览查重。其他格式可复制整理提示词。'),
+      ('导出数据', '换机选 JSON。电脑核对已入账流水选 Excel 或 CSV。文件均未加密。'),
       ('本机备份', '用于撤回近期更改。换机或卸载前，请另行导出。'),
-      ('导入数据', '从完整备份恢复，确认后会替换当前账本。'),
-      ('追加账单', '把 CSV 或 JSON 流水加入当前账本。格式不符时，可复制整理提示词。'),
+      ('从备份恢复', '从完整备份恢复，确认后会替换当前账本。'),
     ],
   );
 }

@@ -439,6 +439,127 @@ void main() {
   );
 
   testWidgets(
+    'offline reminder summaries reflect permission and schedule changes on resume',
+    (t) async {
+      setBookDay(DateTime.now());
+      final library = _ReminderLibrary();
+      library.personal.add(bill(1));
+      library.preferences['bill.minute'] = 432;
+      final next = BillReminderDates.ordinal(dateAt(1));
+      Map<String, dynamic>? state = {'granted': false, 'requestable': true};
+      final actions = <String>[];
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(device, (call) async {
+        if (call.method != 'reminders') return null;
+        final op = call.arguments['operation'] as String;
+        if (op != 'sync') actions.add(op);
+        return state;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(device, null));
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(360, 740);
+      addTearDown(t.view.reset);
+      await t.pumpWidget(Ledger(library: library));
+      await t.pumpAndSettle();
+      void summary(String id, String label) {
+        expect(
+          find.descendant(of: find.byKey(Key(id)), matching: find.text(label)),
+          findsOneWidget,
+          reason: '$id should show $label',
+        );
+      }
+
+      Future<void> resume(Map<String, dynamic>? response) async {
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        state = response;
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await t.pumpAndSettle();
+      }
+
+      Future<void> back() async {
+        await t.binding.handlePopRoute();
+        await t.pumpAndSettle();
+      }
+
+      const root = 'reminder-settings';
+      const bills = 'bill-reminders';
+      await hit(t, 'dock-search');
+      await hit(t, 'action-周期账单');
+      await hit(t, bills);
+      expect(library.preferences['setup.skip.reminders'], isNull);
+      await back();
+      expect(library.preferences['setup.skip.reminders'], isTrue);
+      expect(library.preferences['bill.enabled'], isNull);
+      expect(actions, isEmpty);
+      await back();
+      await hit(t, 'dock-search');
+      await hit(t, 'action-全部设置');
+      summary(root, '关闭');
+      expect(find.byKey(const Key('recurring-settings')), findsNothing);
+      await hit(t, root);
+      expect(find.text('账单提醒'), findsOneWidget);
+      expect(find.byKey(const Key('reminder-pending')), findsNothing);
+      expect(find.byKey(const Key('reminder-next')), findsNothing);
+      await hit(t, 'reminder-master');
+      expect(find.text('等待通知权限'), findsOneWidget);
+      await hit(t, 'reminder-refresh');
+      expect(find.text('已按最新账单刷新'), findsNothing);
+      await back();
+      summary(root, '待授权');
+      await hit(t, 'settings-find');
+      final filter = find.byKey(const Key('settings-filter'));
+      await t.enterText(filter, '周期账单');
+      await t.pumpAndSettle();
+      await hit(t, 'recurring-settings');
+      summary(bills, '待授权');
+      final originalBills = t.element(find.byKey(const Key(bills)));
+      await resume(null);
+      summary(bills, '状态未知');
+      await hit(t, bills);
+      summary('reminder-access', '状态未知');
+      expect(find.text('未开启'), findsNothing);
+      await hit(t, 'reminder-test');
+      expect(find.text('暂时无法读取系统设置'), findsOneWidget);
+      await hit(t, 'reminder-pending');
+      expect(t.element(find.byKey(const Key(bills))), same(originalBills));
+      await resume({'granted': true, 'error': true});
+      summary(bills, '排程失败');
+      await hit(t, bills);
+      expect(find.text('排程失败，请重试'), findsOneWidget);
+      expect(find.text('未能登记提醒，请刷新后再试。'), findsNothing);
+      await back();
+      await resume({'granted': true, 'restricted': true, 'next': next});
+      summary(bills, '后台受限');
+      await hit(t, bills);
+      expect(
+        find.textContaining('${shortDate(dateAt(1))}  07:12'),
+        findsOneWidget,
+      );
+      await back();
+      await resume({'granted': true, 'next': null});
+      summary(bills, '暂无提醒');
+      await resume({'granted': true, 'next': next});
+      summary(bills, '07:12');
+      await back();
+      expect(filter, findsOneWidget);
+      expect(find.byKey(const Key('recurring-settings')), findsOneWidget);
+      await back();
+      expect(filter, findsNothing);
+      summary(root, '07:12');
+      await resume({'granted': false});
+      summary(root, '待授权');
+      expect(actions, ['request']);
+      expect(library.preferences['bill.enabled'], isTrue);
+      expect(library.preferences['bill.minute'], 432);
+      expect(library.personal.records, isEmpty);
+      expect(library.personal.plans, hasLength(1));
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
     'personal schedules, demo switch, cold notification route and rollback stay isolated',
     (t) async {
       setBookDay(DateTime.now());
@@ -486,6 +607,12 @@ void main() {
       await t.pumpAndSettle();
       await openReminders(t);
       expect(find.text('有未送达的提醒'), findsOneWidget);
+      final master = find.byKey(const Key('reminder-master'));
+      final originalReminders = t.element(master);
+      await hit(t, 'reminder-pending');
+      await hit(t, 'bill-reminders');
+      expect(t.element(master), same(originalReminders));
+      expect(find.text('账单提醒'), findsOneWidget);
       await hit(t, 'reminder-refresh');
       expect(find.text('已按最新账单刷新'), findsOneWidget);
       library.saveOk = false;
@@ -501,6 +628,18 @@ void main() {
       expect(configs.last['enabled'], isTrue);
       library.demo = true;
       await mount();
+      expect(configs.last['enabled'], isFalse);
+      expect(configs.last['days'], '');
+      await hit(t, 'dock-search');
+      await hit(t, 'action-周期账单');
+      expect(find.text('仅测试'), findsOneWidget);
+      expect(find.text('07:12'), findsNothing);
+      await hit(t, 'bill-reminders');
+      expect(find.text('账单提醒'), findsOneWidget);
+      expect(find.text('示例账本仅支持测试通知'), findsOneWidget);
+      expect(find.byKey(const Key('reminder-next')), findsNothing);
+      expect(find.byKey(const Key('reminder-pending')), findsNothing);
+      expect(find.byKey(const Key('reminder-test')), findsOneWidget);
       expect(configs.last['enabled'], isFalse);
       expect(configs.last['days'], '');
       library.demo = false;

@@ -41,7 +41,7 @@ class _PeriodPicker extends StatelessWidget {
     final large = MediaQuery.textScalerOf(ctx).scale(16) > 22;
     final columns = weekly
         ? 1
-        : large
+        : large && year
         ? 2
         : 3;
     final weekdays = List.generate(

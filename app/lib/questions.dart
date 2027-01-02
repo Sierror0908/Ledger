@@ -358,7 +358,7 @@ extension LedgerQuestions on LedgerBook {
     final setting = has('怎么|哪里|设置|在哪|关闭|打开|开启|如何|提醒|功能|添加|修改|调整|换成');
     if (setting) {
       for (final item in const [
-        ('mcp|电脑|局域网|agent', '电脑助手'),
+        ('mcp|电脑|局域网|agent', '连接电脑'),
         ('备份|导入|导出|恢复', '数据与备份'),
         ('每周预算|周预算|星期预算', '每周预算'),
         ('分类预算|类别预算', '分类预算'),

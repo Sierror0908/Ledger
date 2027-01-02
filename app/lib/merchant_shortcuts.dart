@@ -77,7 +77,17 @@ extension _MerchantShortcuts on _OverviewState {
             ]);
           }
 
-          final scale = MediaQuery.textScalerOf(ctx).scale(14);
+          final em = MediaQuery.textScalerOf(ctx).scale(13.5);
+          final lineHeight = (em * 1.18).ceilToDouble();
+          // Allow four characters plus padding before wrapping a shop name.
+          // The category selector above has shorter labels and keeps its order.
+          final width =
+              MediaQuery.sizeOf(ctx).width -
+              MediaQuery.paddingOf(ctx).horizontal;
+          final columns = ((width - 28 + 7) / (4 * em + 8 + 7)).floor().clamp(
+            2,
+            _categoryColumns,
+          );
           return Material(
             color: ctx.sheet,
             child: SafeArea(
@@ -87,13 +97,13 @@ extension _MerchantShortcuts on _OverviewState {
                     '常用商家',
                     'merchant-add',
                     () => edit(),
-                    hint: false,
+                    hint: items.length > 1,
                   ),
                   Expanded(
                     child: _ArrangeGrid<String>(
                       items: items,
-                      columns: _categoryColumns,
-                      height: 72 + scale * 1.9,
+                      columns: columns,
+                      height: 66 + 2 * lineHeight,
                       header: Padding(
                         padding: const EdgeInsets.fromLTRB(14, 0, 14, 4),
                         child: Column(
@@ -171,21 +181,20 @@ extension _MerchantShortcuts on _OverviewState {
                             borderRadius: BorderRadius.circular(18),
                             onTap: () => edit(s),
                             child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 4,
-                              ),
+                              // Reserve the second line, so a wrapped label
+                              // never shifts its icon above the rest of the row.
+                              padding: const EdgeInsets.fromLTRB(4, 13, 4, 7),
                               child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
                                   _shopMark(
                                     ctx,
                                     book,
                                     s,
                                     selected,
-                                    39,
+                                    40,
                                     framed: true,
                                   ),
-                                  const SizedBox(height: 7),
+                                  const SizedBox(height: 6),
                                   Flexible(
                                     child: Text(
                                       s,

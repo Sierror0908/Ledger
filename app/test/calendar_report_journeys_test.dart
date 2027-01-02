@@ -323,8 +323,12 @@ void main() {
       expect(find.textContaining('CoinGecko'), findsNothing);
       expect(find.text('在线汇率 · 12月31日'), findsOneWidget);
       await hit(t, by('report-rates'));
-      expect(by('price-refresh'), findsOneWidget);
-      expect(find.textContaining('ExchangeRate-API'), findsOneWidget);
+      expect(by('price-refresh'), findsNothing);
+      expect(find.textContaining('Rates By Exchange Rate API'), findsOneWidget);
+      await hit(t, by('price-sources'));
+      expect(find.textContaining('Rates By Exchange Rate API'), findsOneWidget);
+      expect(find.textContaining('Data provided by CoinGecko'), findsOneWidget);
+      await pop(t);
       await pop(t);
       await hit(t, by('classic-unit-BTC'));
       final sheet = find.byType(BottomSheet);
@@ -420,7 +424,7 @@ void main() {
         b.caps['food'] = 3;
       });
       await _search(t, '全部设置');
-      await hit(t, by('book-settings'));
+      await hit(t, by('budget-settings'));
       for (final id in ['monthly-budget', 'weekly-budget']) {
         await hit(t, by(id));
         await hit(t, find.text('完成'));

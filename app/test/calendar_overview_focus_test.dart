@@ -307,8 +307,19 @@ void main() {
       expect(id('calendar-month-totals'), findsNothing);
       expect(id('calendar-upcoming-1'), findsNothing);
       final group = id('calendar-upcoming-2');
-      await t.ensureVisible(group);
+      final other = id('calendar-other-dates');
+      expect(group, findsNothing);
+      await Scrollable.ensureVisible(t.element(other), alignment: .6);
       await t.pumpAndSettle();
+      expect(
+        find.descendant(of: other, matching: find.text('2 笔')),
+        findsOneWidget,
+      );
+      await hit(t, 'calendar-other-dates');
+      expect(id('calendar-other-list'), findsOneWidget);
+      expect(id('calendar-upcoming-1'), findsNothing);
+      expect(find.text('稿费'), findsOneWidget);
+      expect(find.text('晚饭'), findsOneWidget);
       expect(
         find.descendant(of: group, matching: find.text('共 2 笔')),
         findsOneWidget,

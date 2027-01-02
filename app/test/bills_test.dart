@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ledger/book.dart';
 import 'package:ledger/main.dart';
+import 'package:ledger/period.dart' show stamp;
 import 'package:ledger/storage.dart';
 import 'package:material_ui/material_ui.dart' hide Flow;
 
@@ -47,6 +48,109 @@ Future<void> pop(WidgetTester t) async {
 
 void main() {
   setUp(() => setBookDay(sampleDay));
+  testWidgets('start and reminders are reachable above the due list', (
+    t,
+  ) async {
+    await boot(t, classic: true, size: const Size(360, 720));
+    final dynamic owner = t.state(find.byType(Overview));
+    final b = owner.book as LedgerBook;
+    b.demo = false;
+    b.options['postDue'] = true;
+    final before = b.records.length;
+    await hit(t, by('dock-search'));
+    await hit(t, by('action-周期账单'));
+    final date = by('bill-start');
+    final reminders = by('bill-reminders');
+    expect(find.text('起始日期'), findsOneWidget);
+    expect(find.text('开始记账'), findsNothing);
+    expect(t.getCenter(date).dy, t.getCenter(reminders).dy);
+    for (final key in [date, reminders]) {
+      expect(key.hitTestable(), findsOneWidget);
+      expect(t.getSize(key).height, greaterThanOrEqualTo(48));
+      expect(
+        t.getTopLeft(key).dy,
+        greaterThan(t.getCenter(by('bill-auto')).dy),
+      );
+      expect(
+        t.getBottomLeft(key).dy,
+        lessThan(t.getTopLeft(find.text('待扣')).dy),
+      );
+    }
+    expect(find.textContaining('07:00'), findsWidgets);
+    await hit(t, reminders);
+    expect(by('reminder-master'), findsOneWidget);
+    await pop(t);
+    expect(owner.prefs['setup.skip.reminders'], true);
+    expect(owner.prefs['bill.enabled'], isNot(true));
+    final dynamic app = t.state(find.byType(Ledger));
+    app.chooseLocale('en');
+    await t.pumpAndSettle();
+    expect(find.text('Start date'), findsOneWidget);
+    expect(find.text('Reminders'), findsOneWidget);
+    expect(find.text('Off'), findsOneWidget);
+    await hit(t, by('bill-auto'));
+    expect(date, findsNothing);
+    expect(reminders.hitTestable(), findsOneWidget);
+    expect(b.options['postDue'], isFalse);
+    expect(b.records.length, before);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('backdating requires confirmation and posts a bill only once', (
+    t,
+  ) async {
+    setBookDay(DateTime.now());
+    addTearDown(() => setBookDay(sampleDay));
+    await boot(t, classic: true);
+    final dynamic owner = t.state(find.byType(Overview));
+    final b = LedgerBook.blank()
+      ..accounts.add(Account('a', '主卡', 50000))
+      ..options.addAll({'postDue': true, 'autoFrom': stamp(today)});
+    final p = b.add(
+      const Entry(
+        -1,
+        '07:05',
+        '云盘',
+        1200,
+        Kind.cloud,
+        account: 'a',
+        flow: Flow.planned,
+        repeat: Repeat.monthly,
+        auto: true,
+      ),
+    );
+    owner.change(() => owner.book = b);
+    await t.pumpAndSettle();
+    await hit(t, by('dock-search'));
+    await hit(t, by('action-周期账单'));
+    expect(
+      find.textContaining('逾期 · ${shortDate(dateAt(-1))} 07:05'),
+      findsOneWidget,
+    );
+    Future<void> backdate() async {
+      await hit(t, by('bill-start'));
+      await hit(t, by('date-shortcut-1'));
+      await hit(t, by('date-confirm'));
+    }
+
+    await backdate();
+    expect(find.text('补记 1 笔？'), findsOneWidget);
+    await hit(t, find.text('取消'));
+    expect(b.options['autoFrom'], stamp(today));
+    expect(b.records, isEmpty);
+    expect(b.balance('a'), 50000);
+    await backdate();
+    await hit(t, find.text('补记'));
+    expect(b.options['autoFrom'], stamp(dateAt(-1)));
+    expect(b.linked.containsKey(p.occurrenceKey), isTrue);
+    expect(b.balance('a'), 48800);
+    await backdate();
+    expect(find.text('补记'), findsNothing);
+    expect(b.records, hasLength(1));
+    expect(b.balance('a'), 48800);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets(
     '18 active bills, post one, pause and resume preserve the paid occurrence',
     (t) async {

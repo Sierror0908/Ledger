@@ -34,7 +34,11 @@ const _save = Key('key-完成');
 dynamic _host(WidgetTester t) =>
     t.state(find.byType(Overview, skipOffstage: false));
 
-Future<LedgerBook> _start(WidgetTester t, Json reply) async {
+Future<LedgerBook> _start(
+  WidgetTester t,
+  Json reply, {
+  String Function(Json)? respond,
+}) async {
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   messenger.setMockMethodCallHandler(device, (call) async {
@@ -50,7 +54,14 @@ Future<LedgerBook> _start(WidgetTester t, Json reply) async {
     transport: (_, _, body) async => {
       'choices': [
         {
-          'message': {'content': jsonEncode(reply)},
+          'message': {
+            'content': respond == null
+                ? jsonEncode(reply)
+                : respond(
+                    jsonDecode(body!['messages'][1]['content'] as String)
+                        as Json,
+                  ),
+          },
         },
       ],
     },
@@ -131,6 +142,66 @@ void main() {
       'period': 'this_month',
     }, b);
     expect(sub.matches(b, SpendingIndex(b.all)), [ordinary]);
+  });
+
+  testWidgets('拒绝读取不上传，允许后查账和改账仍须分别核对，切回只读可继续查', (t) async {
+    final sent = <Json>[];
+    final book = await _start(
+      t,
+      _edit,
+      respond: (payload) {
+        sent.add(payload);
+        if (payload.containsKey('期间')) return '已核对昨天的流水';
+        return switch (payload['问题']) {
+          '昨天买了什么' => '{"answer":"没有明细"}',
+          '本月支出多少' => '{"fields":["summary"],"period":"this_month"}',
+          '那25号呢' => '{"answer":"不知道"}',
+          '早餐吃什么好' => '{"answer":"可以试试鸡蛋"}',
+          _ => jsonEncode(_edit),
+        };
+      },
+    );
+    final target = _bun(book);
+    Future<void> send(String question) async {
+      await t.enterText(find.byKey(const Key('assistant-query')), question);
+      await tap(t, const Key('chat-send'));
+    }
+
+    await send('昨天买了什么');
+    await tap(t, const Key('preview-local'));
+    expect(sent.single.keys, ['问题']);
+    await send('昨天买了什么');
+    expect(find.text('允许读取整个账本'), findsOneWidget);
+    await tap(t, const Key('preview-send'));
+    expect(sent, hasLength(3));
+    expect(sent.last.values.whereType<List>().single.join(), contains('南门包子'));
+    await _ask(t, '把昨天南门包子改为36.5元');
+    expect(book.records[target.id], same(target));
+    await send('取消');
+    expect(find.byKey(_review), findsNothing);
+    await _ask(t, '把昨天南门包子改为36.5元');
+    await tap(t, const Key('chat-access'));
+    await t.tap(find.text('只读').last);
+    await t.pumpAndSettle();
+    expect(find.byKey(_review), findsNothing);
+    final before = sent.length;
+    await send('把昨天南门包子改为36.5元');
+    expect(find.byKey(const Key('chat-change-access')), findsOneWidget);
+    expect(sent, hasLength(before));
+    await send('早餐吃什么好');
+    expect(sent, hasLength(before + 1));
+    expect(sent.last.keys, ['问题']);
+    for (final text in ['本月支出多少', '那25号呢']) {
+      await send(text);
+      expect(find.byKey(const Key('preview-send')), findsNothing);
+      expect(find.byKey(_review), findsNothing);
+      expect(sent.last, contains('期间'));
+      expect(sent.last, isNot(contains('此前在线问答')));
+      expect(sent.last.values.whereType<List>(), isEmpty);
+    }
+    expect(sent.last['期间'], endsWith('-25'));
+    expect(book.records[target.id], same(target));
+    expect(t.takeException(), isNull);
   });
 
   testWidgets('多笔同名先选再确认，取消与双击安全，删除和撤销同步余额、预算和对话', (t) async {

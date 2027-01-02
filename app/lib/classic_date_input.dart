@@ -295,35 +295,53 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
           key: Key('date-field-$id'),
           behavior: HitTestBehavior.opaque,
           onTap: () => enterField(id),
-          child: AnimatedContainer(
-            duration: speed(128),
-            curve: Curves.easeOutCubic,
-            padding: const EdgeInsets.fromLTRB(3, 2, 3, 2),
-            decoration: BoxDecoration(
-              color: on ? context.surface : null,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Stack(
-              alignment: Alignment.bottomCenter,
-              children: [
-                Text(
-                  value.isEmpty
-                      ? id == 0
-                            ? '----'
-                            : '--'
-                      : value,
-                  style: type(
-                    id >= 3 ? 28 : 23,
-                    weight: strong,
-                    color: context.text,
+          child: SizedBox(
+            height: 48,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  AnimatedContainer(
+                    duration: speed(128),
+                    curve: Curves.easeOutCubic,
+                    padding: const EdgeInsets.fromLTRB(3, 2, 3, 2),
+                    decoration: BoxDecoration(
+                      color: on ? context.surface : null,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Stack(
+                      alignment: Alignment.bottomCenter,
+                      children: [
+                        Text(
+                          value.isEmpty
+                              ? id == 0
+                                    ? '----'
+                                    : '--'
+                              : value,
+                          style: type(
+                            id >= 3 ? 28 : 23,
+                            weight: strong,
+                            color: context.text,
+                          ),
+                        ),
+                        if (on)
+                          Positioned(
+                            bottom: 0,
+                            child: Container(width: 16, height: 2, color: red),
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-                if (on)
-                  Positioned(
-                    bottom: 0,
-                    child: Container(width: 16, height: 2, color: red),
-                  ),
-              ],
+                  if (id < 3)
+                    Text(
+                      '年月日'[id],
+                      style: type(13.5, weight: strong, color: context.text),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
@@ -347,14 +365,9 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
         );
       }
       return Row(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.baseline,
-        textBaseline: TextBaseline.alphabetic,
         children: [
-          for (int i = 0; i < 3; i++) ...[
-            fieldBox(i),
-            Text('年月日'[i], style: unitStyle),
-          ],
+          for (int i = 0; i < 3; i++)
+            Expanded(flex: i == 0 ? 8 : 5, child: fieldBox(i)),
         ],
       );
     }
@@ -365,9 +378,9 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
       return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          fieldBox(3),
-          Text(':', style: style),
-          fieldBox(4),
+          Expanded(child: fieldBox(3)),
+          SizedBox(width: 8, child: fitText(':', style)),
+          Expanded(child: fieldBox(4)),
         ],
       );
     }
@@ -417,28 +430,33 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
             excludeFromSemantics: true,
             onTap: chooseSide,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
+              padding: EdgeInsets.symmetric(
+                horizontal: keyboard ? (isClock ? 1 : 4) : 8,
+              ),
               child: Column(
                 children: [
-                  const SizedBox(height: 13),
-                  SizedBox(
-                    height: 36,
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: isPlan
-                          ? Icon(
-                              Icons.event_repeat_rounded,
-                              size: 25,
-                              color: schedule!.plan
-                                  ? context.link
-                                  : context.text,
-                            )
-                          : isClock
-                          ? timePart()
-                          : datePart(),
+                  SizedBox(height: keyboard ? 5 : 13),
+                  if (keyboard)
+                    isClock ? timePart() : datePart()
+                  else
+                    SizedBox(
+                      height: 36,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: isPlan
+                            ? Icon(
+                                Icons.event_repeat_rounded,
+                                size: 25,
+                                color: schedule!.plan
+                                    ? context.link
+                                    : context.text,
+                              )
+                            : isClock
+                            ? timePart()
+                            : datePart(),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 5),
+                  SizedBox(height: keyboard ? 1 : 5),
                   SizedBox(
                     height: 17,
                     child: fitText(
@@ -479,7 +497,9 @@ class _ReceiptDateInputState extends State<_ReceiptDateInput> {
           borderRadius: BorderRadius.circular(20),
         ),
         alignment: Alignment.center,
-        child: FittedBox(fit: BoxFit.scaleDown, child: timePart()),
+        child: keyboard
+            ? SizedBox(width: 144, child: timePart())
+            : FittedBox(fit: BoxFit.scaleDown, child: timePart()),
       );
     }
     return SizedBox(

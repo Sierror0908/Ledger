@@ -543,6 +543,7 @@ class _AssistantState extends State<_Assistant> {
   }
 
   Widget bubble(String message, {bool user = false, Json? item}) {
+    final action = _visibleCommand(item?['action']);
     return Align(
       alignment: user ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
@@ -573,8 +574,7 @@ class _AssistantState extends State<_Assistant> {
                 ),
               ),
             if (item != null && !user) ...chatAttachments(item),
-            if (item != null &&
-                (item['count'] > 0 || item['action'] != '')) ...[
+            if (item != null && (item['count'] > 0 || action.isNotEmpty)) ...[
               const SizedBox(height: 10),
               Wrap(
                 spacing: 7,
@@ -586,10 +586,10 @@ class _AssistantState extends State<_Assistant> {
                       () => evidence(item),
                       small: true,
                     ),
-                  if (item['action'] != '')
+                  if (action.isNotEmpty)
                     _Button(
-                      item['action'],
-                      () => Navigator.pop(context, item['action']),
+                      action,
+                      () => Navigator.pop(context, action),
                       small: true,
                     ),
                 ],

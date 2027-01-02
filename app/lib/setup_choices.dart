@@ -1,103 +1,42 @@
 part of 'main.dart';
 
 enum _SetupGroup {
-  ledger('记账与账期', LucideIcons.book_open),
-  display('外观与显示', LucideIcons.palette),
-  assistant('助手与整理', LucideIcons.sparkles),
-  shortcuts('快捷记账', LucideIcons.zap),
-  bills('账单与提醒', LucideIcons.bell),
-  services('联网与汇率', LucideIcons.globe),
-  privacy('隐私与备份', LucideIcons.lock_keyhole),
-  feedback('操作反馈', Icons.touch_app_outlined);
+  ledger('记账', LucideIcons.book_open),
+  period('账期', LucideIcons.calendar_range),
+  capture('辅助记账', Icons.auto_awesome_outlined),
+  services('提醒与服务', LucideIcons.globe);
 
   const _SetupGroup(this.title, this.icon);
   final String title;
   final IconData icon;
 }
 
-// Names are persisted. Keep old skip and confirmation keys across upgrades.
-// The sample ledger can personalize this device, never the personal ledger.
+// Keep persisted names stable. Looking at a feature is not consent to use it.
 enum _Setup {
-  budget(_SetupGroup.ledger, '预算', LucideIcons.target, personal: true),
-  week(_SetupGroup.ledger, '每周起始日', LucideIcons.calendar_range, personal: true),
-  month(_SetupGroup.ledger, '月报起始日', LucideIcons.calendar_days, personal: true),
-  accounts(
-    _SetupGroup.ledger,
-    '账户管理',
-    Icons.credit_card_rounded,
-    personal: true,
+  budget(_SetupGroup.ledger, '预算', LucideIcons.target),
+  accounts(_SetupGroup.ledger, '账户管理', Icons.credit_card_rounded),
+  week(_SetupGroup.period, '每周起始日', LucideIcons.calendar_range),
+  month(_SetupGroup.period, '月报起始日', LucideIcons.calendar_days),
+  payments.link(
+    _SetupGroup.capture,
+    SettingPage.payments,
+    Icons.receipt_long_outlined,
   ),
-  caps(_SetupGroup.ledger, '分类预算', LucideIcons.chart_pie, personal: true),
+  voice.link(_SetupGroup.capture, SettingPage.speech, LucideIcons.mic),
+  receipt.link(_SetupGroup.capture, SettingPage.receipt, LucideIcons.image),
+  api.link(_SetupGroup.services, SettingPage.assistant, LucideIcons.sparkles),
+  reminders.link(_SetupGroup.services, SettingPage.reminders, LucideIcons.bell),
+  network(_SetupGroup.services, '联网选项', LucideIcons.globe);
 
-  theme(_SetupGroup.display, '浅色与深色', Icons.contrast_rounded),
-  style(_SetupGroup.display, '控件样式', Icons.layers_outlined),
-  layout(_SetupGroup.display, '概览布局', Icons.dashboard_outlined),
-  pool.look(_SetupGroup.display, _Look.pool),
-  language(_SetupGroup.display, '语言', LucideIcons.languages),
-  widgets(
-    _SetupGroup.display,
-    '桌面组件',
-    LucideIcons.panels_top_left,
-    personal: true,
-  ),
-
-  api(_SetupGroup.assistant, '助手 API', Icons.key_rounded),
-  voice(_SetupGroup.assistant, '语音整理', LucideIcons.mic),
-  receipt(_SetupGroup.assistant, '图片整理', LucideIcons.image),
-  computer(_SetupGroup.assistant, '电脑助手', LucideIcons.laptop, personal: true),
-
-  categories(
-    _SetupGroup.shortcuts,
-    '分类',
-    LucideIcons.layout_grid,
-    personal: true,
-  ),
-  merchants(_SetupGroup.shortcuts, '常用商家', LucideIcons.store, personal: true),
-  templates(_SetupGroup.shortcuts, '随手记', LucideIcons.zap, personal: true),
-  plus(_SetupGroup.shortcuts, '长按加号', Icons.touch_app_outlined),
-  search(_SetupGroup.shortcuts, '长按搜索', Icons.search_rounded),
-  payments(
-    _SetupGroup.shortcuts,
-    '支付通知记账',
-    LucideIcons.bell_ring,
-    personal: true,
-  ),
-
-  plans(_SetupGroup.bills, '周期账单', LucideIcons.repeat, personal: true),
-  posting(
-    _SetupGroup.bills,
-    '到期自动记账',
-    LucideIcons.calendar_check,
-    personal: true,
-  ),
-  reminders(_SetupGroup.bills, '账单提醒', LucideIcons.bell),
-  insights(_SetupGroup.bills, '建议', LucideIcons.lightbulb),
-
-  network(_SetupGroup.services, '联网选项', LucideIcons.globe),
-  brands(_SetupGroup.services, '品牌图标', LucideIcons.image),
-  rates(_SetupGroup.services, '汇率', LucideIcons.arrow_right_left),
-
-  lock(_SetupGroup.privacy, '应用锁', LucideIcons.lock_keyhole),
-  hidden.look(_SetupGroup.privacy, _Look.hidden),
-  film.look(_SetupGroup.privacy, _Look.film),
-  backup(_SetupGroup.privacy, '自动备份', LucideIcons.archive, personal: true),
-
-  haptics.look(_SetupGroup.feedback, _Look.haptics),
-  reduced.look(_SetupGroup.feedback, _Look.reduced);
-
-  const _Setup(this.group, this._label, this._icon, {this.personal = false})
-    : control = null;
-  const _Setup.look(this.group, this.control)
-    : _label = null,
-      _icon = null,
-      personal = false;
+  const _Setup(this.group, this._label, this.icon) : page = null;
+  const _Setup.link(this.group, this.page, this.icon) : _label = null;
+  final SettingPage? page;
+  static _Setup? forPage(SettingPage page) =>
+      values.where((t) => t.page == page).firstOrNull;
   final _SetupGroup group;
-  final bool personal;
-  final _Look? control;
   final String? _label;
-  final IconData? _icon;
-  String get label => _label ?? control!.title;
-  IconData get icon => _icon ?? control!.icon;
+  String get label => page?.title ?? _label!;
+  final IconData icon;
   String get confirmed => 'setup.confirmed.$name';
   // Reviewing a default and skipping it both dismiss only the reminder.
   // Never use this flag to infer configuration, permissions or consent.
@@ -107,34 +46,6 @@ enum _Setup {
 extension _SetupChoices on _OverviewState {
   static const _until = 'setup.resume';
 
-  // Compare with the same seed used on first open, including the standard
-  // children. Never walk the user's entries or generate a second sample book.
-  static final _baseline = (() {
-    final seed = LedgerBook.blank();
-    _addCommonChildren(seed);
-    return seed.categories;
-  })();
-
-  bool get _customCategories {
-    final current = book.categories;
-    if (current.length != _baseline.length) return true;
-    for (int i = 0; i < current.length; i++) {
-      final a = current[i], b = _baseline[i];
-      if (a.id != b.id ||
-          a.name != b.name ||
-          a.icon != b.icon ||
-          a.parent != b.parent ||
-          a.income != b.income ||
-          a.hidden != b.hidden ||
-          a.color != b.color ||
-          a.symbol != b.symbol ||
-          a.emblem != b.emblem) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   bool _configured(_Setup task) =>
       prefs[task.confirmed] == true ||
       switch (task) {
@@ -142,70 +53,28 @@ extension _SetupChoices on _OverviewState {
         _Setup.week => book.weekStart != 1,
         _Setup.month => book.statementDay != 1,
         _Setup.accounts => book.accounts.isNotEmpty,
-        _Setup.caps => book.caps.isNotEmpty,
-        _Setup.theme => prefs.containsKey('theme'),
-        _Setup.style =>
-          prefs.containsKey('dock') || prefs.containsKey('dockLabels'),
-        _Setup.layout => const [
-          'summaryFirst',
-          'indicator.0',
-          'indicator.1',
-          'tag',
-          'tagDaily',
-        ].any(prefs.containsKey),
-        _Setup.language => prefs.containsKey('language'),
-        _Setup.widgets => prefs.containsKey(_widgetVisibilityKey(book)),
-        _Setup.api => prefs['respondOnline'] == true,
+        _Setup.payments =>
+          _hasPaymentSource && (_paymentNotifications || _paymentScreen),
         _Setup.voice =>
-          prefs.containsKey('speechCleanup') ||
-              prefs.containsKey('speechProvider'),
-        _Setup.receipt => prefs.containsKey(_CleanupTool.receipt.key),
-        _Setup.computer => ComputerSettings(book.options).configured,
-        _Setup.categories => _customCategories,
-        _Setup.merchants => book.shops.isNotEmpty,
-        _Setup.templates => book.templates.isNotEmpty,
-        _Setup.plus => prefs.containsKey('holdVoice'),
-        _Setup.search => prefs.containsKey('favorite'),
-        _Setup.payments => const [
-          'payment.ali',
-          'payment.wx',
-          'payment.auto',
-        ].any(book.options.containsKey),
-        _Setup.plans => book.plans.isNotEmpty,
-        _Setup.posting => book.options.containsKey('postDue'),
-        _Setup.reminders => const [
-          'bill.enabled',
-          'bill.minute',
-          'bill.lead',
-        ].any(prefs.containsKey),
-        _Setup.insights =>
-          prefs.containsKey('insights') || prefs.containsKey('insights.muted'),
-        _Setup.lock => appLockedOnExit,
-        _Setup.backup => prefs.containsKey('backup'),
-        _Setup.pool ||
-        _Setup.hidden ||
-        _Setup.film ||
-        _Setup.haptics ||
-        _Setup.reduced => prefs.containsKey(task.control!.name),
-        _Setup.brands =>
-          prefs['brandAsked'] == true ||
+          prefs['speechCleanup'] != null || prefs['speechProvider'] != null,
+        _Setup.receipt => prefs.containsKey('receiptCleanup'),
+        _Setup.api =>
+          prefs.containsKey('respondOnline') &&
+              (prefs['respondOnline'] == true || prefs.containsKey('provider')),
+        _Setup.reminders => prefs.containsKey('bill.enabled'),
+        // A welcome screen dismissed offline is also a decision. Offer the
+        // old network sheet only to books that have never seen a choice.
+        _Setup.network =>
+          prefs['setup.network.seen'] == true ||
+              prefs['brandAsked'] == true ||
               prefs.containsKey('autoBrand') ||
-              brandStore?.enabled == true,
-        _Setup.network => prefs.containsKey(Online.updates.key),
-        _Setup.rates =>
-          book.base != 'CNY' ||
-              book.rates.isNotEmpty ||
-              prefs.containsKey(Online.fiat.key) ||
-              prefs.containsKey(Online.coins.key),
+              Online.values.any((item) => prefs.containsKey(item.key)),
       };
 
-  Iterable<_Setup> get _available => _Setup.values.where(
-    (s) =>
-        (!book.demo || !s.personal) &&
-        (s != _Setup.brands || brandStore != null),
-  );
-  // The home badge only needs pending entries. Check the cheap flags
-  // first so a dismissed category review never walks the category list.
+  // The sample ledger must not affect the personal ledger's checklist.
+  Iterable<_Setup> get _available => book.demo
+      ? const []
+      : _Setup.values.where((task) => task.page?.enabled ?? true);
   Iterable<_Setup> get _pending =>
       _available.where((s) => prefs[s.skip] != true && !_configured(s));
 
@@ -241,35 +110,17 @@ extension _SetupChoices on _OverviewState {
           : '未设置',
     _Setup.week => ctx.shortWeekday(book.weekStart),
     _Setup.month => ctx.dayNumber(book.statementDay),
-    _Setup.plans => ctx.itemCount(book.plans.length),
-    _Setup.brands =>
-      brandStore?.enabled != true
-          ? '关闭'
-          : brandStore!.wifiOnly
-          ? '仅 Wi-Fi'
-          : '已开启',
-    _Setup.network =>
-      Online.values.any(online.enabled) || brandStore?.enabled == true
-          ? '已开启'
-          : '关闭',
-    _Setup.rates => book.base,
-    _Setup.theme => _themeTitles[widget.mode.index],
-    _Setup.style => dockStyle.label,
-    _Setup.layout => prefs['summaryFirst'] == true ? '汇总' : '小票',
-    _Setup.language => prefs['language'] == 'en' ? 'English' : '简体中文',
-    _Setup.api => _configured(s) ? online.title : '',
+    _Setup.accounts =>
+      book.accounts.isEmpty ? '未设置' : ctx.itemCount(book.accounts.length),
+    _Setup.payments => paymentStatus(ctx),
     _Setup.voice => speechModeLabel,
     _Setup.receipt => receiptModeLabel,
-    _Setup.plus => holdVoice ? '语音记账' : '随手记',
-    _Setup.search =>
-      (prefs['favorite'] as String? ?? '').isEmpty
-          ? '未设置'
-          : _pressLabel(prefs['favorite'] as String),
-    _Setup.lock => gateLabel(lockDelay),
-    _Setup.backup => prefs['backup'] == true ? '已开启' : '关闭',
-    _Setup.posting => _billingEnabled ? '已开启' : '关闭',
-    _Setup.reminders => reminderLabel,
-    _ => '',
+    _Setup.api =>
+      online.enabled(Online.chat) && prefs['respondOnline'] == true
+          ? '在线'
+          : '本机',
+    _Setup.reminders => _reminderLabel(ctx),
+    _Setup.network => _NetworkDraft(this).offline ? '关闭' : '已开启',
   };
 
   String? get _pauseLabel {
@@ -290,66 +141,14 @@ extension _SetupChoices on _OverviewState {
         await setStart(week: task == _Setup.week);
       case _Setup.accounts:
         await accountsPage();
-      case _Setup.caps:
-        await classicCategoryBudgets();
-      case _Setup.theme:
-        await appearancePage();
-      case _Setup.style:
-        await controlStyleSheet();
-      case _Setup.layout:
-        await layoutPage();
-      case _Setup.language:
-        await chooseLanguage();
-      case _Setup.widgets:
-        await widgetPage();
-      case _Setup.api:
-        await assistantSettings();
-      case _Setup.voice:
-        await openSpeechSettings();
-      case _Setup.receipt:
-        await receiptSettings();
-      case _Setup.computer:
-        await phoneAgent();
-      case _Setup.categories:
-        await manageCategories();
-      case _Setup.merchants:
-        await merchantShortcuts();
-      case _Setup.templates:
-        await templatesPage();
-      case _Setup.plus:
-        await choosePlusAction();
-      case _Setup.search:
-        await chooseFavorite();
-      case _Setup.payments:
-        await paymentPage();
-      case _Setup.plans:
-      case _Setup.posting:
-        await plansPage();
-      case _Setup.reminders:
-        await reminderPage();
-      case _Setup.insights:
-        await manageInsights();
-      case _Setup.lock:
-        await gateSettings();
-      case _Setup.backup:
-        await localBackups();
-      case _Setup.pool ||
-          _Setup.hidden ||
-          _Setup.film ||
-          _Setup.haptics ||
-          _Setup.reduced:
-        // Rendered inline using the appearance page's actual switches.
-        return;
-      case _Setup.brands:
-        if (brandStore?.enabled == true) {
-          await manageBrands();
-        } else {
-          await offerBrands(startWifiOnly: true);
-        }
+      case _Setup.payments ||
+          _Setup.voice ||
+          _Setup.receipt ||
+          _Setup.api ||
+          _Setup.reminders:
+        await visitSetting(task.page!);
       case _Setup.network:
         await networkSetup();
-      case _Setup.rates:
-        await ratesPage();
     }
   }
 

@@ -32,6 +32,16 @@ fun main() {
         "https://evil.githubusercontent.com/asset", "https://release-assets.githubusercontent.com.invalid/file",
         UpdateAsset.browserMirror)) check(!asset.permits(URI(url)))
     asset.requireNewer("1.9.9")
+    asset.requireNewer("1.12.0-dev.10")
+    fun preview(tag: String) = UpdateAsset.parse(request +
+        mapOf("version" to "v$tag", "name" to "Ledger-$tag.apk"))
+    val dev = preview("1.12.0-dev.10")
+    dev.requireNewer("1.12.0-dev.9")
+    dev.requireNewer("1.11.9")
+    reject("updateMismatch") { dev.requireNewer("1.12.0") }
+    reject("updateMismatch") { dev.requireNewer("1.12.0-dev.10") }
+    for (tag in listOf("1.12.0-dev.01", "1.12.0-dev.0", "1.12.0-beta.1", "1.12.0-dev.1/x"))
+        reject { preview(tag) }
     for (old in listOf("1.12.0", "1.12.1", "2.0.0", "broken", null)) {
         reject("updateMismatch") { asset.requireNewer(old) }
     }

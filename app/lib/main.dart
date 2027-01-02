@@ -17,6 +17,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/physics.dart';
 import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter_lucide/flutter_lucide.dart';
+import 'package:flutter_svg/flutter_svg.dart' show SvgPicture;
 import 'package:flutter/rendering.dart' show BoxHitTestResult, RenderProxyBox;
 import 'package:flutter/semantics.dart' show SemanticsProperties;
 import 'package:flutter/widgets.dart' as widgets show Flow;
@@ -36,6 +37,7 @@ import 'dock_refraction.dart';
 import 'computer_settings.dart';
 export 'computer_settings.dart' show agentPrompt;
 import 'statement_import.dart';
+import 'statement_export.dart';
 import 'period.dart';
 import 'studio_series.dart';
 import 'storage.dart';
@@ -80,6 +82,7 @@ part 'grid_editor.dart';
 part 'category_tiles.dart';
 part 'phone_agent.dart';
 part 'payments.dart';
+part 'page_layout.dart';
 
 part 'summaries.dart';
 part 'materials.dart';
@@ -143,6 +146,7 @@ part 'cards.dart';
 part 'dock.dart';
 part 'components.dart';
 part 'library.dart';
+part 'export_sheet.dart';
 part 'composer.dart';
 part 'keypad.dart';
 part 'catalog.dart';
@@ -330,6 +334,9 @@ class _LedgerState extends State<Ledger> {
     orElse: () => ThemeMode.system,
   );
   GlobalKey<_OverviewState> home = GlobalKey<_OverviewState>();
+  late final _noticeRoutes = _NoticeRoutes(
+    () => home.currentState?.dismissMessage(),
+  );
   final _writing = ValueNotifier<WriteStage?>(null);
   BrandCache? brands;
   // An old preview preference must never switch an installed APK to
@@ -383,7 +390,7 @@ class _LedgerState extends State<Ledger> {
           );
         } else if (call.method == 'iconWifiChanged') {
           brands?.wifiChanged(call.arguments == true);
-        } else if (call.method == 'paymentAvailable') {
+        } else if (paymentCaptureEnabled && call.method == 'paymentAvailable') {
           unawaited(home.currentState?.refreshPayments());
         } else if (call.method == 'routeAvailable') {
           await home.currentState?.externalAction();
@@ -440,6 +447,7 @@ class _LedgerState extends State<Ledger> {
   @override
   Widget build(BuildContext context) => MaterialApp(
     key: ValueKey(modern),
+    navigatorObservers: [_noticeRoutes],
     title: _studioBuild ? 'Ledger G' : 'Ledger',
     builder: (_, child) => _Design(
       classic,

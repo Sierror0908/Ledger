@@ -2,15 +2,25 @@ part of 'main.dart';
 
 class _Payments extends ChangeNotifier {
   bool granted = false,
+      notificationConnected = false,
+      screenGranted = false,
+      canReadPictures = false,
       configured = false,
       open = false,
       busy = false,
       again = false,
-      full = false;
+      waiting = false,
+      full = false,
+      readFailed = false,
+      syncPending = false,
+      configFailed = false;
   List<PaymentReceipt> rows = [];
-  String message = '';
   final cards = <String, String>{};
-  PaymentReceipt selected(PaymentReceipt row) => row.forAccount(cards[row.id]);
+  final edits = <String, PaymentReceipt>{};
+  final conflicts = <String>{};
+  final possibleTransfers = <String>{};
+  PaymentReceipt selected(PaymentReceipt row) =>
+      (edits[row.id] ?? row).forAccount(cards[row.id]);
   final choices = <String, Category>{};
   void update() => notifyListeners();
   static String nonce() {
@@ -23,14 +33,72 @@ class _Payments extends ChangeNotifier {
 }
 
 extension _PaymentActions on _OverviewState {
+  bool get _hasPaymentSource =>
+      book.options['payment.wx'] == true || book.options['payment.ali'] == true;
+  // Before 1.1.3 the only capture method was notification access.
+  bool get _paymentNotifications =>
+      book.options['payment.notifications'] == true ||
+      (book.options['payment.notifications'] == null && _hasPaymentSource);
+  bool get _paymentScreen => book.options['payment.screen'] == true;
+  // A connection change affects live status only. A previously captured
+  // notification still follows the authorization and review rules below.
+  bool get _notificationWaiting =>
+      _paymentNotifications &&
+      payments.granted &&
+      !payments.notificationConnected;
+  bool get _waitingForCapture =>
+      _notificationWaiting && !(_paymentScreen && payments.screenGranted);
+  bool get _authorizedPaymentChannel =>
+      (_paymentNotifications && payments.granted) ||
+      (_paymentScreen && payments.screenGranted);
+  bool get _hasPaymentAccount => const ['wx', 'ali'].any(
+    (id) =>
+        book.options['payment.$id'] == true &&
+        book.activeAccounts.any(
+          (a) =>
+              a.id == book.options['payment.$id.account'] &&
+              PaymentReceipt.usable(a),
+        ),
+  );
+  String paymentStatus(BuildContext ctx) {
+    final p = payments;
+    if (!_paymentsAllowed) return ctx.english ? 'Demo' : '示例账本';
+    if (p.rows.isNotEmpty) return '${ctx.uiLabel('待确认')} ${p.rows.length}';
+    if (!_hasPaymentSource || (!_paymentNotifications && !_paymentScreen)) {
+      return ctx.uiLabel('关闭');
+    }
+    if (p.readFailed) return ctx.english ? 'Refresh' : '待读取';
+    if (p.syncPending) return ctx.english ? 'Pending sync' : '待同步';
+    if (!p.configured || p.configFailed) return ctx.english ? 'Rebind' : '待绑定';
+    if (_waitingForCapture) return ctx.english ? 'Connecting' : '等待连接';
+    if (!_authorizedPaymentChannel) return ctx.english ? 'Needs access' : '待授权';
+    return _paymentMode(ctx);
+  }
+
+  String _paymentMode(BuildContext ctx) =>
+      _hasPaymentAccount && book.options['payment.auto'] == true
+      ? (ctx.english ? 'Automatic' : '自动入账')
+      : (ctx.english ? 'Review first' : '先核对');
+
   String get _paymentScope => book.options['payment.scope'] as String? ?? '';
   bool get _paymentsAllowed =>
+      paymentCaptureEnabled &&
       !book.demo &&
       widget.library != null &&
       identical(widget.library?.book, book);
 
   Future<void> refreshPayments({bool force = false}) async {
-    if (!mounted || !_paymentsAllowed || (!force && _paymentScope.isEmpty)) {
+    // A native callback may arrive while the payment app is still visible.
+    // Leave it queued until resume so feedback and review stay accessible.
+    final background = switch (WidgetsBinding.instance.lifecycleState) {
+      AppLifecycleState.inactive ||
+      AppLifecycleState.hidden ||
+      AppLifecycleState.paused => true,
+      _ => false,
+    };
+    if (!mounted ||
+        !_paymentsAllowed ||
+        (!force && (_paymentScope.isEmpty || background))) {
       return;
     }
     final state = payments;
@@ -47,76 +115,150 @@ extension _PaymentActions on _OverviewState {
         scope,
       );
       if (!mounted ||
-          data == null ||
           !identical(book, original) ||
           !_paymentsAllowed ||
           scope != _paymentScope) {
         return;
       }
+      if (data == null || data['rows'] is! String) {
+        state.readFailed = true;
+        return;
+      }
       state.granted = data['granted'] == true;
-      state.configured = data['configured'] == true;
+      // Older platform bridges only reported the system permission.
+      state.notificationConnected =
+          data['notificationConnected'] as bool? ?? state.granted;
+      state.screenGranted = data['screenGranted'] == true;
+      state.canReadPictures = data['canReadPictures'] == true;
+      state.configured =
+          data['configured'] == true &&
+          (data['grant'] == null ||
+              data['grant'] == book.options['payment.grant']);
       state.full = data['full'] == true;
+      final wasWaiting = state.waiting;
+      state.waiting = data['waiting'] == true;
       final raw = jsonDecode(data['rows'] as String) as List;
       final incoming = raw
           .map(PaymentReceipt.read)
           .whereType<PaymentReceipt>()
           .toList();
-      final consumed = <String>[];
-      int added = 0;
-      final pending = <PaymentReceipt>[];
+      state.readFailed = false;
+      final amounts = <String, Set<int>>{};
+      final transfers = incoming.where((r) => r.outgoing).toList();
+      final transferOrders = {
+        for (final transfer in transfers)
+          if (transfer.orderId.isNotEmpty)
+            (transfer.source, transfer.orderId, transfer.fen),
+      };
+      state.possibleTransfers.clear();
       for (final row in incoming) {
+        if (row.orderId.isNotEmpty) {
+          (amounts['${row.source}:${row.orderId}'] ??= <int>{}).add(row.fen);
+        }
+        if (row.held(book) || transfers.any(row.nearOutgoing)) {
+          state.possibleTransfers.add(row.id);
+        }
+      }
+      state.conflicts.clear();
+      int added = 0;
+      for (final row in incoming) {
+        if ((amounts['${row.source}:${row.orderId}']?.length ?? 0) > 1) {
+          state.conflicts.add(row.id);
+          continue;
+        }
         if (!row.processed(book) &&
-            state.granted &&
+            !transferOrders.contains((row.source, row.orderId, row.fen)) &&
+            !state.possibleTransfers.contains(row.id) &&
+            (row.screen ? state.screenGranted : state.granted) &&
             state.configured &&
             !diskIssue &&
             !state.cards.containsKey(row.id) &&
+            !state.edits.containsKey(row.id) &&
             !state.choices.containsKey(row.id) &&
             row.canPost(book)) {
           try {
             row.post(book);
             added++;
           } on FormatException {
-            state.message = '有记录需确认';
+            // The unposted row remains in the review inbox.
           }
         }
+      }
+      final consumed = <String>{};
+      final pending = <PaymentReceipt>[];
+      final queued = <String>{};
+      final presented = <(String, String, int)>{};
+      for (final row in incoming) {
         if (row.processed(book)) {
           consumed.add(row.id);
-        } else {
+        } else if (queued.add(row.id)) {
+          final order = (row.source, row.orderId, row.fen);
+          if (row.orderId.isNotEmpty) {
+            // Present a single review for an identical order. The transfer
+            // interpretation always wins over an apparent merchant payment.
+            if (transferOrders.contains(order) && !row.outgoing) continue;
+            if (!presented.add(order)) continue;
+          }
           pending.add(row);
         }
       }
+      final oldIds = state.rows.map((r) => r.id).toSet();
       state.rows = pending;
       final ids = pending.map((p) => p.id).toSet();
       state.choices.removeWhere((k, _) => !ids.contains(k));
       state.cards.removeWhere((k, _) => !ids.contains(k));
+      state.edits.removeWhere((k, _) => !ids.contains(k));
       if (added > 0) {
         ledgerRevision.value = book.revision;
         change(() {}, local: true);
       }
       if (consumed.isNotEmpty) {
-        if (!await _saveReceipts(original, scope, consumed)) return;
+        if (!await _saveReceipts(original, scope, consumed.toList())) return;
       }
       if (!mounted || !identical(book, original)) return;
-      if (added > 0) state.message = '已记入 $added 笔';
-      if (!state.open &&
-          !hidden &&
-          !force &&
-          (added > 0 || pending.isNotEmpty)) {
-        notice(
-          pending.isNotEmpty ? '支付通知 · ${pending.length} 笔待确认' : '已记入 $added 笔',
-        );
+      state.syncPending = false;
+      if (!state.open && !hidden && !force) {
+        if (ids.difference(oldIds).isNotEmpty) {
+          tell(
+            pending.length == 1 && pending.single.outgoing
+                ? '转出待核对'
+                : '支付 · ${pending.length} 笔待确认',
+            action: _openPaymentInbox,
+            label: '核对',
+          );
+        } else if (added > 0) {
+          notice('已记入 $added 笔');
+        } else if (state.waiting && !wasWaiting) {
+          notice('转账待对方收款，暂未入账');
+        }
       }
     } on Exception {
-      state.message = '暂时无法读取支付通知';
+      state.readFailed = true;
     } finally {
       state.busy = false;
       if (mounted) {
         state.update();
         if (state.again) {
           state.again = false;
-          unawaited(refreshPayments(force: true));
+          unawaited(refreshPayments(force: state.open));
         }
       }
+    }
+  }
+
+  Future<void> _accessSettings(bool screen) async {
+    try {
+      if (await device.invokeMethod<bool>(
+            screen ? 'paymentScreenSettings' : 'paymentSettings',
+          ) ==
+          true) {
+        return;
+      }
+    } on PlatformException {
+      // Some Android distributions don't expose a dedicated settings activity.
+    }
+    if (mounted) {
+      notice(screen ? '请在系统无障碍设置中开启 Ledger · 支付成功页' : '请在系统设置中开启通知使用权');
     }
   }
 
@@ -124,12 +266,64 @@ extension _PaymentActions on _OverviewState {
     if (payments.busy || !_paymentsAllowed) return;
     final original = book;
     final opts = book.options;
-    if (key == 'payment.auto' && value == true) {
-      if (!payments.granted || !payments.configured) return;
+    final en = context.english;
+    final screen = key == 'payment.screen';
+    final channel = screen || key == 'payment.notifications';
+    if (value == true && (channel || key == 'payment.pictures')) {
+      final disclosure = switch (key) {
+        'payment.screen' =>
+          en
+              ? 'Accessibility can read your screen. Ledger checks payment results in selected apps on this device and extracts the merchant, amount and order digest. It never controls the screen or saves transfer recipients. Some banks may show a warning.'
+              : '无障碍服务可读取屏幕。Ledger 只在本机识别所选应用的付款结果，提取商家、金额和订单摘要。不保存转账收款人，不操作屏幕。部分银行可能提示风险。',
+        'payment.pictures' =>
+          en
+              ? 'When the amount is unreadable, capture just the result window. Ledger processes it on this device and discards the image. Review each result before posting.'
+              : '付款成功页读不到金额时，仅截取该窗口在本机识别。不保存原图，结果需核对后入账。',
+        _ =>
+          en
+              ? 'Android grants access to all notifications. Ledger only processes payment alerts from selected apps on this device. It keeps the time, merchant, amount and order digest and discards the original messages.'
+              : '通知使用权可读取所有通知。Ledger 只在本机处理所选应用的支付回执，保留时间、商家、金额和订单摘要，不保存通知原文。',
+      };
+      final instruction = switch (key) {
+        'payment.screen' when !payments.screenGranted =>
+          en
+              ? 'Enable Ledger · Payment results in Accessibility.'
+              : '请在无障碍设置中开启「Ledger · 支付成功页」。',
+        'payment.notifications' when !payments.granted =>
+          en
+              ? 'Allow notification access for Ledger in system settings.'
+              : '请在系统设置中允许 Ledger 读取通知。',
+        _ => '',
+      };
       final approved = await archiveConfirm(
-        '自动记入支付支出？',
-        '仅处理开启后能识别商户和金额的人民币支付。通知可能不准确，疑似重复仍需确认。',
-        '开启',
+        switch (key) {
+          'payment.screen' => en ? 'Read payment results?' : '识别成功页？',
+          'payment.pictures' => en ? 'Use image fallback?' : '图片补识别？',
+          _ => en ? 'Read payment notifications?' : '识别支付通知？',
+        },
+        instruction.isEmpty ? disclosure : '$disclosure\n\n$instruction',
+        en ? 'Agree and enable' : '同意并开启',
+      );
+      if (!approved ||
+          !mounted ||
+          !identical(original, book) ||
+          payments.busy ||
+          !_paymentsAllowed) {
+        return;
+      }
+    }
+    if (key == 'payment.auto' && value == true) {
+      if (!_authorizedPaymentChannel ||
+          !payments.configured ||
+          !_hasPaymentSource) {
+        return;
+      }
+      final approved = await archiveConfirm(
+        en ? 'Post expenses automatically?' : '自动入账？',
+        en
+            ? 'When you return, clear CNY purchases post to the linked account. Review transfers, incomplete or unlinked payments and possible duplicates. Check your bills for missed payments.'
+            : '回到账本时，明确的人民币消费记入绑定账户。转出、未绑定、信息不全或疑似重复的付款仍需核对。',
+        en ? 'Enable' : '开启',
       );
       if (!approved ||
           !mounted ||
@@ -144,23 +338,40 @@ extension _PaymentActions on _OverviewState {
     try {
       opts['payment.scope'] ??= _Payments.nonce();
       opts['payment.grant'] = _Payments.nonce();
+      opts['payment.notifications'] ??= _paymentNotifications;
       opts[key] = value;
+      if (screen && value == false) opts['payment.pictures'] = false;
       if (key != 'payment.auto') opts['payment.auto'] = false;
-      final ok = await persist();
-      if (!mounted || !identical(original, book)) return;
-      if (!ok) {
-        payments.message = '设置未保存，请重试';
-        return;
-      }
-      await device.invokeMethod<void>('paymentConfig', {
+      final config = {
         'scope': _paymentScope,
         'grant': opts['payment.grant'],
         'wx': opts['payment.wx'] == true,
         'ali': opts['payment.ali'] == true,
-      });
-      payments.message = '';
+        'notifications': _paymentNotifications,
+        'screen': _paymentScreen,
+        'pictures': opts['payment.pictures'] == true,
+      };
+      // Disable an input before attempting a disk write. Never enable it
+      // until the new settings and consent nonce have been saved.
+      if (value == false) {
+        await device.invokeMethod<void>('paymentConfig', config);
+      }
+      final ok = await persist();
+      if (!mounted || !identical(original, book)) return;
+      // Write failures have a persistent, stage-specific retry in _WriteStatus.
+      if (!ok) return;
+      if (value != false) {
+        await device.invokeMethod<void>('paymentConfig', config);
+      }
+      payments.configFailed = false;
+      if (mounted &&
+          channel &&
+          value == true &&
+          !(screen ? payments.screenGranted : payments.granted)) {
+        await _accessSettings(screen);
+      }
     } on Exception {
-      payments.message = '请重新设置通知来源';
+      payments.configFailed = true;
     } finally {
       payments.busy = false;
       if (mounted) await refreshPayments(force: true);
@@ -178,15 +389,22 @@ extension _PaymentActions on _OverviewState {
     if (!mounted || !identical(book, origin) || _paymentScope != scope) {
       return false;
     }
+    // Do not report an empty inbox as complete while either step is pending.
     if (!ok) {
-      payments.message = '未保存，请重试';
+      payments.syncPending = true;
       return false;
     }
-    await device.invokeMethod<void>('paymentConsume', {
-      'scope': scope,
-      'ids': ids,
-    });
-    return true;
+    try {
+      await device.invokeMethod<void>('paymentConsume', {
+        'scope': scope,
+        'ids': ids,
+      });
+      payments.syncPending = false;
+      return true;
+    } on Exception {
+      payments.syncPending = true;
+      return false;
+    }
   }
 
   Future<void> reviewPayment(PaymentReceipt row, bool accept) async {
@@ -194,14 +412,35 @@ extension _PaymentActions on _OverviewState {
     final original = book;
     final version = book.revision;
     final selected = payments.selected(row);
+    final category = payments.choices[row.id];
+    if (accept && selected.outgoing && category == null) {
+      notice('请选择这笔转出的支出分类');
+      return;
+    }
     final similar = selected.match(book);
     if (accept && similar != null) {
       final keep = await reviewMatch(selected.candidate(book), similar);
       if (keep == null) return;
       accept = keep;
     } else if (accept &&
-        row.possibleDuplicate(book) &&
-        !await archiveConfirm('有同额周期账单', '确认这是另一笔支出？', '仍然记入')) {
+        (selected.orderConflict(book) || payments.conflicts.contains(row.id)) &&
+        !await archiveConfirm('同一订单的金额不同', '请核对实付金额，确认这是另一笔支出？', '仍然记入')) {
+      return;
+    } else if (accept &&
+        selected.pendingBill(book) != null &&
+        !await archiveConfirm('可能是本期扣款', '确认这是另一笔支出？', '仍然记入')) {
+      return;
+    }
+    if (!mounted || !identical(original, book) || hidden) return;
+    if (accept &&
+        (selected.outgoing || payments.possibleTransfers.contains(row.id)) &&
+        !await archiveConfirm(
+          context.english ? 'Record an expense?' : '记为支出？',
+          context.english
+              ? 'Record ${cash(selected.fen, 'CNY')} only for a purchase. Ignore repayments, transfers between your accounts and duplicates.'
+              : '转出 ${cash(selected.fen, 'CNY')}。本人账户互转、还款或已记过的交易请取消并忽略。',
+          context.english ? 'Record expense' : '记为支出',
+        )) {
       return;
     }
     if (book.revision != version) {
@@ -213,7 +452,7 @@ extension _PaymentActions on _OverviewState {
         payments.busy ||
         hidden ||
         row.processed(book) ||
-        !payments.rows.contains(row) ||
+        !payments.rows.any((item) => item.id == row.id) ||
         !_paymentsAllowed) {
       return;
     }
@@ -221,32 +460,100 @@ extension _PaymentActions on _OverviewState {
     payments.update();
     try {
       if (accept) {
-        selected.post(book, selected: payments.choices[row.id]);
+        selected.post(
+          book,
+          selected: category,
+          asExpense: selected.outgoing,
+          observedFen: row.fen,
+        );
         ledgerRevision.value = book.revision;
         change(() {}, local: true);
       } else {
         row.mark(book);
       }
-      if (await _saveReceipts(original, _paymentScope, [row.id])) {
-        payments.message = accept ? '已记入' : '已忽略';
+      // A second delivery without an order number is not reliable enough to
+      // discard. Keep it manual even after the transfer leaves the queue.
+      if (row.outgoing) {
+        for (final other in payments.rows) {
+          if (other.nearOutgoing(row)) other.keepForReview(book);
+        }
       }
+      await _saveReceipts(original, _paymentScope, [row.id]);
     } on FormatException catch (e) {
-      payments.message = e.message;
-    } on PlatformException {
-      payments.message = '已保存，待刷新通知';
+      if (mounted && !hidden) notice(e.message);
     } finally {
       payments.busy = false;
       if (mounted) await refreshPayments(force: true);
     }
   }
 
+  String? _paymentIssue(BuildContext ctx) {
+    final en = ctx.english;
+    if (payments.syncPending && diskIssue) {
+      return widget.library?.failedStage == WriteStage.backup
+          ? (en ? 'Retry the backup to finish.' : '请重试备份后再核对')
+          : (en ? 'Not saved. Retry above.' : '未保存，请点上方重试');
+    }
+    if (payments.readFailed) {
+      return en
+          ? 'Unable to read payments. Refresh to retry.'
+          : '暂时无法读取支付记录，请刷新';
+    }
+    if (payments.syncPending) {
+      return en ? 'Saved. Refresh the review inbox.' : '已保存，请刷新待确认支付';
+    }
+    return null;
+  }
+
+  String? _paymentStateText(BuildContext ctx) {
+    final p = payments;
+    final en = ctx.english;
+    if (_paymentIssue(ctx) case final String issue) return issue;
+    if ((p.configFailed || _hasPaymentSource && !p.configured) && !p.busy) {
+      return en ? 'Reconnect this device to your ledger.' : '识别未连接，请重新绑定本机';
+    }
+    if (!_hasPaymentSource) return null;
+    if (!_paymentScreen && !_paymentNotifications) {
+      if (p.screenGranted) {
+        return en
+            ? 'Accessibility connected. Turn on Payment result below.'
+            : '无障碍已连接，请在下方开启「支付成功页」';
+      }
+      return null;
+    }
+    final enabled = <String>[
+      if (_paymentNotifications && p.granted && p.notificationConnected)
+        en ? 'Notifications' : '支付通知',
+      if (_paymentScreen && p.screenGranted) en ? 'Payment result' : '支付成功页',
+    ];
+    return [
+      if (enabled.isNotEmpty)
+        en
+            ? 'Active · ${enabled.join(' / ')} · ${_paymentMode(ctx)}'
+            : '识别中 · ${enabled.join('、')} · ${_paymentMode(ctx)}',
+      if (_notificationWaiting)
+        en
+            ? 'Notification access granted. Waiting for connection.'
+            : '支付通知已授权，等待连接',
+      if (_paymentNotifications && !p.granted)
+        en ? 'Allow notification access.' : '支付通知尚未授权',
+      if (_paymentScreen && !p.screenGranted)
+        en ? 'Connect the accessibility service.' : '支付成功页需无障碍服务',
+      if (!_paymentScreen && p.screenGranted)
+        en
+            ? 'Accessibility connected. Payment result is off.'
+            : '无障碍已连接，支付成功页未开启',
+    ].join('\n');
+  }
+
   Future<void> paymentPage() async {
+    if (!paymentCaptureEnabled) return;
     payments.open = true;
     unawaited(refreshPayments(force: true));
     try {
       await surface<void>(
         (_) => ListenableBuilder(
-          listenable: payments,
+          listenable: Listenable.merge([payments, widget.writeStatus]),
           builder: (ctx, _) => watchPrivacy(paymentBody),
         ),
         routeName: 'notifications',
@@ -256,19 +563,55 @@ extension _PaymentActions on _OverviewState {
     }
   }
 
+  Widget _paymentHelp(BuildContext ctx) {
+    final en = ctx.english;
+    return TextButton.icon(
+      key: const Key('payment-help'),
+      style: TextButton.styleFrom(
+        foregroundColor: ctx.secondary,
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        minimumSize: const Size(48, 48),
+      ),
+      iconAlignment: IconAlignment.end,
+      icon: const Icon(Icons.info_outline_rounded, size: 16),
+      label: Text(
+        en ? 'Beta' : '测试中',
+        key: const Key('payment-beta'),
+        style: type(13, weight: semibold, color: ctx.secondary),
+      ),
+      onPressed: () => _showPageHelp(SettingPage.payments.title, [
+        (
+          en ? 'Missed a payment?' : '漏记了怎么办？',
+          en
+              ? 'Check pending payments and recent entries first. If a payment is only visible in chat, add it manually or import a screenshot.'
+              : '先看待确认支付和最近流水。只出现在聊天里的付款可能漏记，可手动补记或导入截图。',
+        ),
+        (
+          en ? 'Transfers' : '转账',
+          en
+              ? 'Pending transfers are not posted. Confirm outgoing transfers only if they were purchases.'
+              : '待对方收款时不入账。转出后需要核对，只有实际消费才记为支出。',
+        ),
+        (
+          en ? 'Automatic posting' : '自动入账',
+          en
+              ? 'After you enable it, clear CNY purchases post to your linked account when you return. Review other payments individually.'
+              : '开启后，回到账本时会把明确的人民币消费记入绑定账户。其他付款逐笔核对。',
+        ),
+      ]),
+    );
+  }
+
   Widget paymentBody(BuildContext ctx) {
     final p = payments;
-    final warning = ctx.dark
-        ? const Color(0xffffce85)
-        : const Color(0xff78420b);
-    final on =
-        book.options['payment.wx'] == true ||
-        book.options['payment.ali'] == true;
-    final active = on && p.granted && p.configured;
+    final on = _hasPaymentSource;
+    final authorized = on && p.configured && _authorizedPaymentChannel;
+    final hasCard = _hasPaymentAccount;
     final accounts = book.activeAccounts.where(PaymentReceipt.usable).toList();
     Future<void> choose(String source) async {
       final value = await settlementCard(
         book.options['payment.$source.account'] as String? ?? '',
+        allowNew: true,
       );
       if (mounted && value != null) {
         await _paymentSetting('payment.$source.account', value);
@@ -279,27 +622,34 @@ extension _PaymentActions on _OverviewState {
       padding: const EdgeInsets.fromLTRB(8, 7, 8, 12),
       child: Text(text, style: type(14, height: 1.5, color: ctx.secondary)),
     );
-    Widget source(String id, String name) {
+    List<Widget> source(String id, String name) {
       final key = 'payment.$id';
       final enabled = book.options[key] == true;
       final account = book.options['$key.account'] as String? ?? '';
-      return _Section([
+      return [
         _ServiceRow(
           name,
           p.busy ? null : () => _paymentSetting(key, !enabled),
           key: Key('notice-$id'),
+          icon: id == 'wx'
+              ? Icons.chat_bubble_outline_rounded
+              : Icons.account_balance_wallet_outlined,
           on: enabled,
         ),
         if (enabled)
-          _ServiceRow(
-            '扣款账户',
-            () => choose(id),
-            value: account.isEmpty
-                ? '未绑定'
-                : accounts.where((a) => a.id == account).firstOrNull?.name ??
-                      '请重选',
+          Padding(
+            padding: const EdgeInsets.only(left: 34),
+            child: _ServiceRow(
+              ctx.english ? 'Default account' : '默认付款账户',
+              p.busy ? null : () => choose(id),
+              key: Key('payment-account-$id'),
+              value: account.isEmpty
+                  ? '未绑定'
+                  : accounts.where((a) => a.id == account).firstOrNull?.name ??
+                        '请重选',
+            ),
           ),
-      ]);
+      ];
     }
 
     return Scaffold(
@@ -320,9 +670,16 @@ extension _PaymentActions on _OverviewState {
                   ),
                   const SizedBox(width: 14),
                   Expanded(
-                    child: Text(
-                      ctx.uiLabel('支付通知记账'),
-                      style: type(21, weight: strong, color: ctx.text),
+                    child: Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 9,
+                      children: [
+                        Text(
+                          ctx.uiLabel(SettingPage.payments.title),
+                          style: type(21, weight: strong, color: ctx.text),
+                        ),
+                        if (_paymentsAllowed) _paymentHelp(ctx),
+                      ],
                     ),
                   ),
                   if (_paymentsAllowed)
@@ -338,188 +695,118 @@ extension _PaymentActions on _OverviewState {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 32),
                 children: [
-                  Container(
-                    key: const Key('payment-beta'),
-                    margin: const EdgeInsets.only(bottom: 12),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 12,
-                    ),
-                    decoration: BoxDecoration(
-                      color: ctx.dark
-                          ? const Color(0xff382c1e)
-                          : const Color(0xfffff2dc),
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.info_outline_rounded,
-                          size: 19,
-                          color: warning,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            ctx.english
-                                ? 'Beta · Some payments may be missed. Check your bills.'
-                                : '测试中 · 可能漏记，请核对账单',
-                            style: type(
-                              14,
-                              height: 1.4,
-                              color: warning,
-                              weight: strong,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
                   if (!_paymentsAllowed) ...[
-                    note('示例账本不接收支付通知。切换到个人账本后可开启。'),
                     _Section([
-                      _ServiceRow('微信支付', null, value: '未开启'),
-                      _ServiceRow('支付宝', null, value: '未开启'),
+                      _ServiceRow(
+                        '使用个人账本',
+                        () => switchBook(
+                          afterSwitch: (home) => home.paymentPage(),
+                        ),
+                        key: const Key('payment-personal'),
+                        detail: ctx.english
+                            ? 'Demo ledgers do not receive payments.'
+                            : '示例账本不接收付款记录',
+                        icon: Icons.person_outline_rounded,
+                      ),
                     ]),
                   ] else ...[
-                    if (p.message.isNotEmpty) note(p.message),
-                    if (p.full) note('待确认队列已满，部分通知可能未记录，请核对账单。'),
-                    _Section([
-                      _ServiceRow(
-                        '通知使用权',
-                        () async {
-                          final ok = await device.invokeMethod<bool>(
-                            'paymentSettings',
-                          );
-                          if (ok != true && mounted) notice('请从系统设置打开通知使用权');
-                        },
-                        value: p.granted ? '已授权' : '去授权',
-                        icon: Icons.notifications_none_rounded,
+                    if (_paymentStateText(ctx) case final String status)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(8, 3, 8, 12),
+                        child: Text(
+                          status,
+                          key: const Key('payment-status'),
+                          style: type(
+                            15,
+                            height: 1.4,
+                            weight: semibold,
+                            color: ctx.text,
+                          ),
+                        ),
                       ),
-                    ]),
-                    note('系统授权范围包含所有通知。Ledger 只解析已开启来源的支付回执，保留时间、商户和金额。原文不保存。'),
-                    source('wx', '微信支付'),
-                    source('ali', '支付宝'),
-                    if (on && !p.configured)
-                      _ServiceRow(
-                        '重新绑定本机',
-                        () => _paymentSetting('payment.auto', false),
+                    if (!hidden && p.waiting)
+                      note(
+                        ctx.english
+                            ? 'Transfer awaiting collection. Nothing posted.'
+                            : '转账待对方收款，暂未入账',
                       ),
-                    if (on)
+                    if (p.full) note('待确认已满，请核对最近的账单'),
+                    if (!hidden && p.rows.isNotEmpty)
                       _Section([
                         _ServiceRow(
-                          '自动入账',
-                          active && !p.busy
-                              ? () => _paymentSetting(
-                                  'payment.auto',
-                                  book.options['payment.auto'] != true,
-                                )
-                              : null,
-                          on: active && book.options['payment.auto'] == true,
+                          '待确认支付',
+                          _openPaymentInbox,
+                          key: const Key('payment-inbox'),
+                          icon: Icons.inbox_outlined,
+                          value: '${p.rows.length}',
                         ),
                       ]),
-                    note('默认先核对。开启自动入账后，后台收到的通知会在回到个人账本时处理。修改来源或账户后需重新开启自动入账。'),
-                    if (hidden)
-                      note('金额已隐藏')
-                    else if (p.rows.isNotEmpty) ...[
-                      Text(
-                        '待确认 · ${p.rows.length}',
-                        style: type(18, color: ctx.text, weight: strong),
-                      ),
-                      for (final row in p.rows.take(20))
-                        Container(
-                          margin: const EdgeInsets.only(top: 10),
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: ctx.surface,
-                            borderRadius: BorderRadius.circular(18),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Text(
-                                '${row.name.isEmpty ? row.label : row.name}   ${cash(row.fen, "CNY")}',
-                                style: type(
-                                  17,
-                                  weight: strong,
-                                  color: ctx.text,
+                    _Section.preferences([
+                      ...source('wx', '微信支付'),
+                      ...source('ali', '支付宝'),
+                    ], title: ctx.english ? 'Payment apps' : '支付应用'),
+                    _Section.preferences([
+                      ..._paymentMethod(ctx, screen: false),
+                      ..._paymentMethod(ctx, screen: true),
+                      if (_paymentScreen &&
+                          (p.screenGranted ||
+                              book.options['payment.pictures'] == true) &&
+                          p.canReadPictures)
+                        _ServiceRow(
+                          ctx.english ? 'Image fallback' : '图片补识别',
+                          p.busy
+                              ? null
+                              : () => _paymentSetting(
+                                  'payment.pictures',
+                                  book.options['payment.pictures'] != true,
                                 ),
-                              ),
-                              note(
-                                '${row.label} · ${stamp(row.time)} ${row.clock}',
-                              ),
-                              if (row.possibleDuplicate(book)) note('可能已记过'),
-                              _ServiceRow(
-                                p.cards.containsKey(row.id)
-                                    ? '账户 · 仅本次'
-                                    : '付款账户',
-                                p.busy
-                                    ? null
-                                    : () async {
-                                        final id = await settlementCard(
-                                          p.selected(row).account(book),
-                                        );
-                                        if (!mounted ||
-                                            id == null ||
-                                            !p.rows.contains(row)) {
-                                          return;
-                                        }
-                                        if (id == row.account(book)) {
-                                          p.cards.remove(row.id);
-                                        } else {
-                                          p.cards[row.id] = id;
-                                        }
-                                        p.update();
-                                      },
-                                key: Key('once-${row.id}'),
-                                value: book.nameOf(
-                                  p.selected(row).account(book),
-                                ),
-                              ),
-                              _ServiceRow(
-                                '支出分类',
-                                () async {
-                                  final id = await pickPostingCategory(
-                                    (p.choices[row.id] ?? row.category(book))
-                                            ?.id ??
-                                        '',
-                                  );
-                                  final item = id == null
-                                      ? null
-                                      : book.category(id);
-                                  if (mounted && item != null) {
-                                    p.choices[row.id] = item;
-                                    p.update();
-                                  }
-                                },
-                                value:
-                                    (p.choices[row.id] ?? row.category(book))
-                                        ?.name ??
-                                    '请选择',
-                              ),
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.end,
-                                children: [
-                                  TextButton(
-                                    onPressed: p.busy || diskIssue
-                                        ? null
-                                        : () => reviewPayment(row, false),
-                                    child: const Text('忽略'),
-                                  ),
-                                  FilledButton(
-                                    onPressed: p.busy || diskIssue
-                                        ? null
-                                        : () => reviewPayment(row, true),
-                                    child: const Text('确认记入'),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
+                          key: const Key('payment-pictures'),
+                          icon: Icons.image_outlined,
+                          on: book.options['payment.pictures'] == true,
                         ),
-                      if (p.rows.length > 20) note('先显示最早的 20 笔，处理后继续。'),
-                    ] else if (active)
-                      note('暂无待确认通知'),
+                    ], title: ctx.english ? 'Capture' : '识别方式'),
+                    if ((p.configFailed || on && !p.configured) &&
+                        !p.busy &&
+                        !p.readFailed)
+                      _ServiceRow(
+                        '重新绑定本机',
+                        p.busy
+                            ? null
+                            : () => _paymentSetting('payment.auto', false),
+                      ),
+                    if (on)
+                      _Section(
+                        [
+                          _ServiceRow(
+                            '自动入账',
+                            !p.busy &&
+                                    ((authorized && hasCard) ||
+                                        book.options['payment.auto'] == true)
+                                ? () => _paymentSetting(
+                                    'payment.auto',
+                                    book.options['payment.auto'] != true,
+                                  )
+                                : null,
+                            key: const Key('payment-auto'),
+                            on: book.options['payment.auto'] == true,
+                          ),
+                        ],
+                        note: !hasCard
+                            ? (ctx.english
+                                  ? 'Assign a payment account to enable automation.'
+                                  : '绑定默认付款账户后可开启')
+                            : _waitingForCapture && p.configured
+                            ? (ctx.english
+                                  ? 'Applies once connected.'
+                                  : '服务连接后生效')
+                            : !authorized
+                            ? (_paymentNotifications || _paymentScreen
+                                  ? (ctx.english
+                                        ? 'Allow access to start.'
+                                        : '授权后可开启')
+                                  : null)
+                            : null,
+                      ),
                   ],
                 ],
               ),
@@ -527,6 +814,272 @@ extension _PaymentActions on _OverviewState {
           ],
         ),
       ),
+    );
+  }
+
+  List<Widget> _paymentMethod(BuildContext ctx, {required bool screen}) {
+    final p = payments;
+    final enabled = screen ? _paymentScreen : _paymentNotifications;
+    final granted = screen ? p.screenGranted : p.granted;
+    final waiting = !screen && _notificationWaiting;
+    final key = screen ? 'payment.screen' : 'payment.notifications';
+    final access = screen
+        ? (ctx.english ? 'Accessibility' : '无障碍服务')
+        : (ctx.english ? 'Notification access' : '通知使用权');
+    return [
+      _ServiceRow(
+        screen
+            ? (ctx.english ? 'Payment result' : '支付成功页')
+            : (ctx.english ? 'Notifications' : '支付通知'),
+        p.busy || (!_hasPaymentSource && !enabled)
+            ? null
+            : () => _paymentSetting(key, !enabled),
+        key: Key(key),
+        icon: screen
+            ? Icons.fact_check_outlined
+            : Icons.notifications_none_rounded,
+        on: enabled,
+      ),
+      if (enabled != granted || waiting)
+        _ServiceRow(
+          access,
+          () => _accessSettings(screen),
+          key: Key('$key.access'),
+          icon: Icons.admin_panel_settings_outlined,
+          value: waiting
+              ? (ctx.english ? 'System settings' : '系统设置')
+              : granted
+              ? (ctx.english ? 'Revoke' : '可撤销')
+              : (ctx.english ? 'Allow' : '去授权'),
+        ),
+    ];
+  }
+
+  Future<void> _openPaymentInbox() {
+    if (!paymentCaptureEnabled || book.demo) return Future<void>.value();
+    return surface<void>(
+      (_) => ListenableBuilder(
+        listenable: Listenable.merge([payments, widget.writeStatus]),
+        builder: (ctx, _) => watchPrivacy((ctx) {
+          final rows = payments.rows;
+          final issue = _paymentIssue(ctx);
+          return Scaffold(
+            backgroundColor: ctx.sheet,
+            body: SafeArea(
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+                    child: Row(
+                      children: [
+                        ActionIcon(
+                          Icons.arrow_back_rounded,
+                          '返回',
+                          () => Navigator.pop(ctx),
+                          fill: ctx.surface,
+                          raised: true,
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Text(
+                            ctx.uiLabel('待确认支付'),
+                            style: type(21, weight: strong, color: ctx.text),
+                          ),
+                        ),
+                        if (issue != null && !diskIssue && !hidden)
+                          ActionIcon(
+                            Icons.refresh_rounded,
+                            '刷新',
+                            () => refreshPayments(force: true),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (issue != null && !hidden && rows.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                      child: Text(issue, style: type(14, color: ctx.text)),
+                    ),
+                  if (hidden || rows.isEmpty)
+                    Expanded(
+                      child: Center(
+                        child: Text(
+                          hidden
+                              ? ctx.uiLabel('金额已隐藏')
+                              : issue ??
+                                    (ctx.english ? 'All caught up' : '已全部处理'),
+                          textAlign: TextAlign.center,
+                          style: type(16, color: ctx.secondary),
+                        ),
+                      ),
+                    )
+                  else
+                    Expanded(
+                      child: ListView.builder(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 8,
+                        ),
+                        itemCount: rows.length,
+                        itemBuilder: (_, i) => _paymentReviewCard(ctx, rows[i]),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        }),
+      ),
+      routeName: 'payment-inbox',
+    );
+  }
+
+  Widget _paymentReviewCard(BuildContext ctx, PaymentReceipt row) {
+    final p = payments;
+    final value = p.selected(row);
+    final id = row.id;
+    final reason = !value.validAccount(book)
+        ? '请重选付款账户'
+        : p.conflicts.contains(id)
+        ? '同一订单的金额不同'
+        : p.possibleTransfers.contains(id)
+        ? '可能是同一笔转出，请核对两次识别结果'
+        : value.reviewReason(book);
+    bool current() =>
+        mounted &&
+        ctx.mounted &&
+        !hidden &&
+        !p.busy &&
+        p.rows.any((item) => item.id == id);
+    Future<void> correct({required bool amount}) async {
+      final fen = amount
+          ? await amountPanel(
+              value.outgoing ? '转出金额' : '实付金额',
+              initial: value.fen,
+            )
+          : value.fen;
+      if (fen == null || fen <= 0 || !current()) return;
+      final name = amount
+          ? value.name
+          : await input('商家', initial: value.name, max: 40);
+      if (name == null || !current()) return;
+      p.edits[id] = value.edited(name: name, fen: fen);
+      p.update();
+    }
+
+    return KeyedSubtree(
+      key: Key('review-$id'),
+      child: _Section([
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+          child: Text(
+            '${value.label} · ${value.screen ? "支付成功页" : "支付通知"}  ${stamp(value.time)} ${value.clock}',
+            style: type(13, color: ctx.secondary),
+          ),
+        ),
+        _ServiceRow(
+          value.outgoing ? '转出金额' : '实付金额',
+          p.busy ? null : () => correct(amount: true),
+          key: Key('amount-$id'),
+          value: cash(value.fen, 'CNY'),
+        ),
+        if (!value.outgoing)
+          _ServiceRow(
+            '商家',
+            p.busy ? null : () => correct(amount: false),
+            key: Key('merchant-$id'),
+            value: value.name.isEmpty
+                ? (ctx.english ? 'Add merchant' : '补充商家')
+                : value.name,
+          ),
+        _ServiceRow(
+          p.cards.containsKey(id) ? '账户 · 仅本次' : '付款账户',
+          p.busy
+              ? null
+              : () async {
+                  final chosen = await settlementCard(
+                    value.account(book),
+                    allowNew: true,
+                  );
+                  if (chosen == null || !current()) return;
+                  if (chosen == row.account(book)) {
+                    p.cards.remove(id);
+                  } else {
+                    p.cards[id] = chosen;
+                  }
+                  p.update();
+                },
+          key: Key('once-$id'),
+          value: value.account(book).isEmpty
+              ? '未绑定'
+              : book.nameOf(value.account(book)),
+        ),
+        _ServiceRow(
+          '支出分类',
+          p.busy
+              ? null
+              : () async {
+                  final cat = await pickPostingCategory(
+                    (p.choices[id] ?? value.category(book))?.id ?? '',
+                  );
+                  final item = cat == null ? null : book.category(cat);
+                  if (!current() || item == null) return;
+                  p.choices[id] = item;
+                  p.update();
+                },
+          value: (p.choices[id] ?? value.category(book))?.name ?? '请选择',
+          key: Key('category-$id'),
+        ),
+        if (value.outgoing)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Text(
+              ctx.english
+                  ? 'Choose a category only for an expense. Ignore repayments and transfers between your accounts.'
+                  : '消费请选分类，互转或还款请忽略。',
+              style: type(14, color: ctx.secondary, height: 1.4),
+            ),
+          ),
+        if (reason != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Text(
+              reason,
+              style: type(
+                14,
+                weight: semibold,
+                color: ctx.dark
+                    ? const Color(0xffffce85)
+                    : const Color(0xff78420b),
+              ),
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+          child: Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 10,
+            runSpacing: 6,
+            children: [
+              _Button(
+                '忽略',
+                p.busy || diskIssue ? null : () => reviewPayment(row, false),
+                key: Key('ignore-$id'),
+              ),
+              _Button(
+                value.outgoing ? '记为支出' : '确认记入',
+                p.busy ||
+                        diskIssue ||
+                        (value.outgoing && !p.choices.containsKey(id))
+                    ? null
+                    : () => reviewPayment(row, true),
+                primary: true,
+                key: Key('confirm-$id'),
+              ),
+            ],
+          ),
+        ),
+      ]),
     );
   }
 }

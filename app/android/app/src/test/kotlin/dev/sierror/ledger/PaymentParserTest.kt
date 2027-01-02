@@ -23,5 +23,65 @@ fun checkPaymentParser() {
     }
     check(PaymentParser.id("a",10,a)==PaymentParser.id("a",10,a))
     check(PaymentParser.id("a",10,a)!=PaymentParser.id("b",10,a))
-    println("Payment parser checks passed")
+    check(PaymentResults.supports(wx,"com.tencent.mm.plugin.wallet.ui.WalletOrderInfoUI"))
+    check(!PaymentResults.supports(wx,"com.tencent.mm.ui.chatting.ChattingUI"))
+    check(!PaymentResults.supports(ali,"ChatActivity"))
+    check(!PaymentResults.supports("other","WalletPayUI"))
+    check(PaymentResults.supports(wx, "com.tencent.mm.plugin.remittance.ui.RemittanceResultNewUI"))
+    check(!PaymentResults.supports(wx, "RemittanceUI"))
+    check(!PaymentResults.supports(wx, "RemittanceDetailUI"))
+    check(!PaymentResults.supports(wx, "RemittanceResultNewUIChat"))
+    check(!PaymentResults.supports(ali, "RemittanceResultUI"))
+    val outgoing = ParsedPayment("wx", "", 1980L, false, outgoing = true)
+    check(parse("你已向小明转账19.80元") == outgoing)
+    check(parse("您已成功向小明转账￥19.80") == outgoing)
+    check(PaymentParser.parse(ali,"支付宝","您向小明转账成功19.80元") == outgoing.copy(source="ali"))
+    check(PaymentParser.parse(wx,"微信支付","你已向小明转账19.80元",message=true) == null)
+    check(PaymentParser.parse(wx,"好友","你已向小明转账19.80元") == null)
+    val transfer = listOf("转账成功","￥19.80","转账给","小明","完成")
+    check(PaymentResults.parse(wx, transfer)?.row == outgoing)
+    check(PaymentResults.parse(wx, listOf("你已转账给小明","￥19.80","完成"))?.row == outgoing)
+    check(PaymentResults.parse(wx, listOf("转账成功","收款人：小明","转账金额","¥","19.80","完成"))?.row == outgoing)
+    check(PaymentResults.event(wx, listOf("支付成功","¥19.80","收款方","小明","完成"), remittance=true)
+        == PaymentResult(outgoing))
+    check(PaymentResults.parse(wx, listOf("转账成功","¥19.80","完成")) == null)
+    for (status in listOf("待对方确认收款","等待对方收款","对方未领取","对方尚未收钱","等待对方确认")) {
+        check(PaymentResults.parse(wx, listOf("支付成功","￥19.80","收款方：小明",status,"完成")) == null)
+        check(PaymentResults.event(wx,transfer + status) === WaitingForCollection)
+        check(PaymentResults.parse(wx, transfer + status) == null)
+        check(PaymentParser.event(wx,"微信支付","你已向小明转账19.80元，$status",false) === WaitingForCollection)
+        check(parse("你已向小明转账19.80元，$status")==null)
+    }
+    for (s in listOf("收到小明转账19.80元", "小明向你转账19.80元", "你已向本人转账19.80元",
+        "你已向自己转账19.80元","你已向信用卡还款转账19.80元","你已向小明转账19.80美元",
+        "您向小明转账19.80元","你已向小明转账19.80元，待确认","您已向小明转账19.80元，给你转账1元",
+        "你已向小明转账0元","你已向小明转账-19.8元","您已向小明转账10086","你已向小明转账1,000元")) {
+        check(PaymentParser.event(wx,"微信支付",s,false)==null) { "Reject $s" }
+    }
+    for (s in listOf("收款成功","到账","收钱","退款","退回","待确认","转给本人","还款","手续费","已撤回",
+        "待付款","转账详情","交易详情","聊天记录","付款失败","转账给另一位","实付金额20元","¥20.00","验证码")) {
+        check(PaymentResults.event(wx, transfer+s)==null) { "Reject transfer with $s" }
+    }
+    val page = listOf("支付成功","￥102.00","收款方","小满食堂","完成")
+    val wxResult = checkNotNull(PaymentResults.parse(wx,page))
+    check(wxResult.row == ParsedPayment("wx","小满食堂",10200L,true))
+    val aliPage = listOf("完成","支付成功","¥10.90","面馆 ¥11.00","天天返活动红包 -¥0.10","支付有福利","¥200")
+    val aliResult = checkNotNull(PaymentResults.parse(ali,aliPage))
+    check(aliResult.row.fen == 1090L && !aliResult.row.confident)
+    val id = "20270101000123456789123"
+    val receipt = checkNotNull(PaymentResults.parse(wx, transfer + "交易单号：$id"))
+    check(receipt.orderId.length == 32 && id !in receipt.orderId && receipt.row.merchant.isEmpty())
+    check(PaymentParser.event(wx,"微信支付","你已向小明转账19.80元，交易单号：$id",false) == receipt)
+    val explicit = listOf("支付成功","实付金额","¥","12.80","商家：小满食堂","交易单号：$id","返回商家")
+    val result = checkNotNull(PaymentResults.parse(ali,explicit))
+    check(result.row.fen == 1280L && result.row.confident && result.orderId.length == 32)
+    check(result.orderId != PaymentResults.parse(wx,explicit)?.orderId && id !in result.orderId)
+    check(PaymentResults.parse(wx,page.dropLast(1)) == null)
+    check(PaymentResults.parse(wx,page.drop(1)) == null)
+    check(PaymentResults.parse(wx,listOf("支付成功","领券","¥1.50","完成")) == null)
+    for (s in listOf("实付金额 20元","收款方：另一家","支付成功","支付失败","账单详情","待付款",
+        "退款","输入密码","验证码","汇率","收款成功","还款","转账","交易关闭")) {
+        check(PaymentResults.parse(wx,page+s)==null) { "Ambiguous page: $s" }
+    }
+    println("Payment notification and success page checks passed")
 }

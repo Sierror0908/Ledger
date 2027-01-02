@@ -3,7 +3,12 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ledger/main.dart' show ActionIcon, Overview, device;
 import 'package:ledger/services.dart'
-    show ledgerHelp, localGuide, searchLedgerHelp;
+    show
+        SettingPage,
+        ledgerHelp,
+        localGuide,
+        paymentCaptureEnabled,
+        searchLedgerHelp;
 import 'package:material_ui/material_ui.dart';
 
 import 'overview_test.dart' show boot;
@@ -13,21 +18,32 @@ void main() {
     // Commands are declared by a private UI extension. Catch renamed targets
     // and new commands without publishing that extension or opening each one.
     final lookup = File('lib/lookup.dart').readAsStringSync();
-    final commands = RegExp(r"\bitem\(\s*'([^']+)'")
-        .allMatches(lookup)
-        .map((m) => m[1]!)
-        .toSet();
+    final commands =
+        RegExp(r"\bitem\(\s*'([^']+)'")
+            .allMatches(lookup)
+            .map((m) => m[1]!)
+            .toSet()
+          ..addAll(SettingPage.available.map((page) => page.command));
     expect(commands, containsAll(['问助手', '金额隐私', '桌面组件', '全部设置']));
     for (final title in commands) {
       expect(ledgerHelp[searchLedgerHelp(title)], isNotNull, reason: title);
+    }
+    for (final page in SettingPage.available) {
+      for (final name in [page.title, page.command]) {
+        expect(
+          ledgerHelp[searchLedgerHelp(name)]?.$1,
+          page.command,
+          reason: name,
+        );
+      }
     }
     final screens = commands.difference({'金额隐私'});
     for (final (action, instructions) in ledgerHelp.values) {
       if (action.isNotEmpty) expect(screens, contains(action));
       expect(instructions.trim(), isNotEmpty);
     }
-    expect(ledgerHelp[searchLedgerHelp('金额隐私')]?.$1, '外观');
-    expect(ledgerHelp[localGuide('怎么让钱包不撕膜也能看余额')]?.$1, '外观');
+    expect(ledgerHelp[searchLedgerHelp('金额隐私')]?.$1, '应用锁');
+    expect(ledgerHelp[localGuide('怎么让钱包不撕膜也能看余额')]?.$1, '应用锁');
     expect(ledgerHelp[localGuide('怎么关闭卡膜')]?.$2, contains('卡片保护膜'));
     expect(ledgerHelp[localGuide('如何用语音记账')]?.$2, contains('上滑取消'));
     for (final q in [
@@ -73,12 +89,16 @@ void main() {
         'voice': '长按说话',
         'correction': '语音草稿改错字',
         'speechPack': '下载语音识别包',
+        'capture': '语音与图片',
         'speech': '下载端侧模型',
         'speechOnline': '语音整理用独立的 API',
         'receiptCleanup': '图片识别怎么改成在线整理',
         'screenshot': '导入支付截图',
-        'automatic': '微信支付通知记账',
-        'paymentReview': '核对待确认',
+        if (paymentCaptureEnabled) 'automatic': '微信支付通知记账',
+        if (paymentCaptureEnabled) 'paymentConnection': '支付通知一直等待连接',
+        'stopBilling': '关闭自动续费',
+        if (paymentCaptureEnabled) 'paymentPictures': '图片补识别',
+        if (paymentCaptureEnabled) 'paymentReview': '核对待确认',
         'game': '游戏充值',
         'search': '搜索',
         'shortcut': '长按搜索直达',
@@ -124,6 +144,7 @@ void main() {
         'missingReminder': '收不到提醒',
         'film': '卡片保护膜开关',
         'hide': '隐藏金额',
+        'gestures': '手势与反馈',
         'motion': '减弱动效',
         'haptics': '震动反馈',
         'theme': '深色模式',
@@ -185,6 +206,93 @@ void main() {
     },
   );
 
+  test('current and former names lead to the same visible settings', () {
+    for (final (query, page, term) in [
+      ('长按搜索', SettingPage.gestures, '长按搜索'),
+      ('长按加号', SettingPage.gestures, '长按加号'),
+      ('操作反馈', SettingPage.gestures, '震动反馈'),
+      ('快捷操作', SettingPage.gestures, '长按加号'),
+      ('触感', SettingPage.gestures, '震动反馈'),
+      ('减弱动效', SettingPage.gestures, '减弱动效'),
+      ('分类与模板', SettingPage.book, '常用商家'),
+      ('记账设置', SettingPage.book, '设置 → 随手记'),
+      ('随手记', SettingPage.templates, '在概览显示'),
+      ('常用商家', SettingPage.merchants, '先选分类'),
+      ('到期自动记账', SettingPage.recurring, '到期自动记一笔'),
+      ('起始日期', SettingPage.recurring, '到期自动记一笔'),
+      ('开始记账', SettingPage.recurring, '起始日期'),
+      ('通知与提醒', SettingPage.reminders, '账单提醒'),
+      ('隐私与安全', SettingPage.lock, '应用锁'),
+      ('导入数据', SettingPage.data, '选择流水文件'),
+      ('追加账单', SettingPage.data, '导入数据'),
+      ('导入完整备份', SettingPage.data, '替换账本'),
+      ('导入微信账单', SettingPage.data, '选择流水文件'),
+      ('导入支付宝账单', SettingPage.data, '选择流水文件'),
+      ('复制整理提示词', SettingPage.data, 'Ledger 不上传账单'),
+      ('如何用 Agent 整理账单', SettingPage.data, '导入数据 → 复制整理提示词'),
+      ('从备份恢复', SettingPage.data, '替换账本'),
+      ('替换账本', SettingPage.data, '完整 JSON'),
+      ('语音与图片', SettingPage.cleanup, '语音整理'),
+      if (paymentCaptureEnabled) ('支付自动记账', SettingPage.payments, '人民币消费'),
+      if (paymentCaptureEnabled) ('微信转账没反应', SettingPage.payments, '待对方收款不入账'),
+      ('周期账单没有自动扣', SettingPage.recurring, '不会发起扣款'),
+    ]) {
+      final chapter = ledgerHelp[localGuide('$query 在哪里？')]!;
+      expect(chapter.$1, page.command, reason: query);
+      expect(chapter.$2, contains(page.path), reason: query);
+      expect(chapter.$2, contains(term), reason: query);
+    }
+  });
+
+  test(
+    'payment instructions match the build without hiding scheduled bills',
+    () {
+      for (final (term, topic) in [
+        ('自动记账', 'automatic'),
+        ('支付自动记账', 'automatic'),
+        ('微信转账没反应', 'automatic'),
+        ('支付成功页', 'automatic'),
+        ('支付通知等待连接', 'paymentConnection'),
+        ('图片补识别', 'paymentPictures'),
+        ('待确认支付', 'paymentReview'),
+      ]) {
+        expect(ledgerHelp.containsKey(topic), paymentCaptureEnabled);
+        final expected = paymentCaptureEnabled ? topic : null;
+        expect(searchLedgerHelp(term), expected, reason: term);
+        expect(localGuide('$term在哪里？'), expected, reason: term);
+      }
+      expect(searchLedgerHelp('到期自动记账'), 'billing');
+      expect(localGuide('到期自动记账怎么处理？'), 'billing');
+      expect(searchLedgerHelp('支付通知截图'), 'screenshot');
+      expect(searchLedgerHelp('账户转账'), 'transfer');
+    },
+  );
+
+  test('permission and transfer guidance spells out the limits', () {
+    for (final (query, expected) in [
+      ('语音会上传什么？', ['转写全文', '金额', '不发送录音或账本']),
+      ('图片在线整理会发送什么？', ['本机识别', '3 个', '候选词', '不上传图片、识别全文、金额或账本']),
+      ('语音和图片会上传什么？', ['转写全文', '含金额', '3 个', '不发送原图、录音或账本']),
+      if (paymentCaptureEnabled)
+        ('微信转账没反应', ['设置 → 自动记账', '支付成功页', '需核对', '仅显示在聊天中', '手动记']),
+      if (paymentCaptureEnabled) ('支付通知显示等待连接是什么意思？', ['已授权', '通知使用权', '避免重复']),
+      ('怎么关闭订阅自动扣款？', ['支付渠道', '无法代办', '暂停']),
+      ('周期账单没有自动扣', ['周期账单', '起始日期', '更多设置', '到期自动记一笔', '不会发起扣款']),
+      if (paymentCaptureEnabled)
+        ('如何开启图片补识别？', ['支付成功页', '缺少可读金额', '不保存原图', '核对']),
+      ('如何追加账单？', ['CSV', 'JSON', '10000', 'Excel']),
+      ('如何导出数据？', ['Excel', 'CSV', 'JSON', '未加密']),
+      if (paymentCaptureEnabled) ('怎么处理待确认支付？', ['忽略', '确认记入', '记为支出']),
+      ('当前范围怎么用？', ['仅这次', '整月', '明细或备注', '本次对话', '始终允许读取']),
+      ('每次改账都要确认吗？', ['盾牌', '修改需批准', '逐笔', '每次']),
+    ]) {
+      final reply = ledgerHelp[localGuide(query)]!.$2;
+      for (final fragment in expected) {
+        expect(reply, contains(fragment), reason: query);
+      }
+    }
+  });
+
   test('actual ledger queries, mutation requests and unknown commands are not help', () {
     for (final text in [
       '今天收入多少？',
@@ -194,6 +302,7 @@ void main() {
       '本月预算使用情况',
       '本周收支如何',
       '最近钱花在哪里了？',
+      '昨天我在哪里消费？',
       '哪里消费最高',
       '本月怎么花了这么多钱',
       '给我一些节省预算的建议',
@@ -217,8 +326,19 @@ void main() {
   });
 
   for (final (question, target) in [
+    ('页面布局在哪里？', 'layout-overview'),
+    ('怎么调整报告布局？', 'layout-report'),
+    if (paymentCaptureEnabled) ('如何开启支付成功页？', 'payment-personal'),
+    if (paymentCaptureEnabled) ('微信转账没反应', 'payment-personal'),
+    ('如何编辑随手记？', 'quick-add'),
+    ('分类在哪里？', 'add-category'),
+    ('周期账单没有自动扣', 'bill-auto'),
     ('卡片保护膜在哪里关闭？', 'film-toggle'),
     ('怎么开启长按说话？', 'search-hold-action'),
+    ('长按搜索在哪里？', 'plus-hold-action'),
+    ('到期自动记一笔在哪里？', 'bill-auto'),
+    ('从备份恢复在哪里？', 'backup-restore'),
+    ('助手账本权限在哪里？', 'assistant-permission'),
     ('语音识别包在哪里？', 'speech-pack-download'),
     ('语音整理在哪里？', 'speech-basic'),
     ('图片整理在哪里？', 'receipt-basic'),

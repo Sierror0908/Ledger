@@ -1,27 +1,46 @@
 part of 'main.dart';
 
 extension _ClassicReceipts on _OverviewState {
-  Future<String?> settlementCard(String selected) => serviceSheet<String>(
-    (ctx) => Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _ChoiceItem(
-          ctx.uiLabel('未绑定'),
-          '',
-          selected.isEmpty,
-          () => Navigator.pop(ctx, ''),
+  Future<String?> settlementCard(String selected, {bool allowNew = false}) =>
+      serviceSheet<String>(
+        (ctx) => Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _ChoiceItem(
+              ctx.uiLabel('未绑定'),
+              '',
+              selected.isEmpty,
+              () => Navigator.pop(ctx, ''),
+            ),
+            for (final a in book.activeAccounts.where(PaymentReceipt.usable))
+              _ChoiceItem(
+                a.name,
+                '',
+                selected == a.id,
+                () => Navigator.pop(ctx, a.id),
+                mark: _AccountEmblem(a, 30),
+              ),
+            if (allowNew) ...[
+              const SizedBox(height: 12),
+              _Button(
+                '添加账户',
+                () async {
+                  final card = await editAccount();
+                  if (card == null || !ctx.mounted) return;
+                  if (!PaymentReceipt.usable(card)) {
+                    notice('请选择可用的人民币付款账户');
+                    return;
+                  }
+                  Navigator.pop(ctx, card.id);
+                },
+                key: const Key('payment-new-account'),
+                fill: true,
+                icon: Icons.add_rounded,
+              ),
+            ],
+          ],
         ),
-        for (final a in book.activeAccounts.where(PaymentReceipt.usable))
-          _ChoiceItem(
-            a.name,
-            '',
-            selected == a.id,
-            () => Navigator.pop(ctx, a.id),
-            mark: _AccountEmblem(a, 30),
-          ),
-      ],
-    ),
-  );
+      );
 
   String _refundAccount(BuildContext ctx, String id) =>
       id.isEmpty ? ctx.uiLabel('未绑定') : book.nameOf(id);
@@ -489,7 +508,8 @@ extension _ClassicReceipts on _OverviewState {
                 if (!e.transfer && !e.correction && e.title.trim().isNotEmpty)
                   titleMarkRow(e.title),
               ]),
-              if (refunded > 0 || e.isRefund)
+              if (refunded > 0 || e.isRefund) ...[
+                const SizedBox(height: 16),
                 _Section([
                   if (e.isRefund)
                     _ServiceRow(
@@ -503,6 +523,7 @@ extension _ClassicReceipts on _OverviewState {
                       value: visibleCash(r.raw.abs(), r.unit),
                     ),
                 ]),
+              ],
               if (!e.isRefund && !book.hasRefunds(e) && similar.length > 1) ...[
                 _BillHeading(e.transfer ? '同样的转账' : e.title, similarTotal()),
                 SizedBox(

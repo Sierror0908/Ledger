@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 # These are trusted, known source snapshots. Shallow clones may lack them.
-DEFAULT_VERSIONS = ("v1.0.0", "v1.0.1", "9281016", "v1.1.0", "v1.1.1")
+DEFAULT_VERSIONS = ("v1.0.0", "v1.0.1", "9281016", "v1.1.0", "v1.1.1", "v1.1.2")
 VERSIONS = (*DEFAULT_VERSIONS, "ae54ef1", "9b7ddee", "e17bd71")
 # 1.0.2+37 has no release tag. Pin the baseline from docs/review-1.0.2.md.
 BASELINE_102 = "92810166692303f7c230fa87ed93a2b01f21f27e"
@@ -34,7 +34,11 @@ Future<LedgerBook> openBook(List<String> args) async {
   final imported = (await Library.importPreview(text)).book;
   if (args.length == 2) {
     if (!await store.replace(imported)) throw StateError('Import failed');
-    File(args.last).writeAsStringSync(await Library.exportChecked(store.book));
+    final bytes = await Library.portableBytes(store.book);
+    if (utf8.decode(bytes) != await Library.exportChecked(store.book)) {
+      throw StateError('Document export differs from the portable backup');
+    }
+    File(args.last).writeAsBytesSync(bytes);
   } else if (Library.export(store.book) != Library.export(imported)) {
     throw StateError('Cold restart differs from re-importing the new export');
   }

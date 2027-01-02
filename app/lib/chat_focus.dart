@@ -13,9 +13,16 @@ class ChatFocus {
     caseSensitive: false,
   );
   static final _detail = RegExp(
-    r'买了?(?:啥|什么|哪些)|吃了?(?:啥|什么|哪些)|花在哪|都花|花了些|哪几笔|哪一笔|每一笔|明细|具体消费|消费记录|哪家|哪儿买|备注|what did i (?:buy|eat)',
+    r'买了?(?:啥|什么|哪些)|吃了?(?:啥|什么|哪些)|花在哪|都花|花了些|花在什么地方|有哪些(?:消费|支出|收入|交易)|哪几笔|哪一笔|每一笔|明细|具体消费|消费记录|哪家|哪儿买|备注|what did i (?:buy|eat)',
     caseSensitive: false,
   );
+  // The name of a meal or shop in casual advice isn't evidence of a
+  // purchase. Never turn an ordinary answer into a request for transactions.
+  static final _advice = RegExp(
+    r'推荐|食谱|菜谱|搭配|做法|营养|好吃|应该|值得|建议|合适|哪家好|吃啥好|吃什么好|买什么好',
+  );
+  static final _pastLocation = RegExp('在哪[里儿](?:买了|吃了|消费|付了)');
+  static final _posting = RegExp(r'吃了|买了|花了|付了|实付|支付方式|备注|账本|明细|流水|消费记录|[那这]笔');
   static final _meal = RegExp(r'早[饭餐]|午[饭餐]|晚[饭餐]|夜宵');
   static final _repeat = RegExp(
     r'周期账单|代扣|待扣|已扣|自动扣款|有哪些订阅|订阅.*(多少钱|哪些|到期|扣)|recurring bills',
@@ -271,17 +278,19 @@ class ChatFocus {
         plan.help != null ||
         plan.proposal != null ||
         asksToPost(q) ||
-        _guide.hasMatch(q)) {
+        (_guide.hasMatch(q) && !_pastLocation.hasMatch(q)) ||
+        (plan.answer != null && _advice.hasMatch(q) && !_posting.hasMatch(q))) {
       return plan;
     }
     final follow = previous != null && follows(q);
     final repeat = previous != null && _dateOnly(q)
         ? _repeatField(previous)
-        : previous != null && _dayTotal.hasMatch(_compact(q))
+        : _dayTotal.hasMatch(_compact(q))
         ? ChatField.summary
         : null;
     final recurring = _repeat.hasMatch(q) && !RegExp('退订|怎么|设置').hasMatch(q);
     final detail =
+        _pastLocation.hasMatch(q) ||
         _detail.hasMatch(q) ||
         _meal.hasMatch(q) ||
         follow && RegExp('几点|什么时间|哪家|哪个账户|哪张卡|支付方式|什么店|付给谁|详细|具体').hasMatch(q);

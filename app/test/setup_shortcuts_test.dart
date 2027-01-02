@@ -151,7 +151,7 @@ void main() {
       await tap(t, 'tab-4');
       await t.tap(find.byIcon(Icons.settings_outlined));
       await t.pumpAndSettle();
-      await tap(t, 'book-settings');
+      await tap(t, 'budget-settings');
       await t.ensureVisible(find.text('每周起始日'));
       await t.pumpAndSettle();
       await t.tap(find.text('每周起始日'));

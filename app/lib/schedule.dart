@@ -129,6 +129,27 @@ extension Schedule on LedgerBook {
 
   Entry? nextDue(Entry plan) =>
       occurrences(plan, plan.day, lastDay).firstOrNull;
+
+  // Instalments have their own management screen in the wallet.
+  Iterable<Entry> get billPlans =>
+      plans.values.where((p) => p.settlementId == null);
+
+  // Today and the following 29 local calendar days. Count occurrences,
+  // not plans. Only booked charges know the actual settlement amount.
+  Entries get recurringDebits => upcoming(
+    0,
+    29,
+  ).where((e) => e.intent == Flow.expense && e.settlementId == null).toList();
+
+  ({Entries rows, Map<String, int> totals}) get debitPreview {
+    final rows = recurringDebits;
+    final totals = <String, int>{};
+    for (final e in rows) {
+      totals[e.unit] = (totals[e.unit] ?? 0) + e.raw;
+    }
+    return (rows: rows, totals: totals);
+  }
+
   Entries upcoming(int start, int end, {bool autoOnly = false}) {
     final items = [
       for (final p in plans.values)

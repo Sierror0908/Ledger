@@ -100,6 +100,33 @@ Future<void> _erase(WidgetTester t) async {
 }
 
 void main() {
+  testWidgets('connection and model controls precede ledger and chat access', (
+    t,
+  ) async {
+    await _open(t, onlineAvailable: true);
+    await _hit(t, 'chat-settings');
+    final rows = [
+      id('assistant-provider'),
+      id('assistant-key'),
+      id('assistant-model'),
+      find.text('思考强度'),
+      id('assistant-online'),
+      id('assistant-permission'),
+      id('assistant-always-read'),
+      id('assistant-keep'),
+    ];
+    for (var i = 1; i < rows.length; i++) {
+      final before = t.getRect(rows[i - 1]), after = t.getRect(rows[i]);
+      expect(
+        before.bottom,
+        lessThanOrEqualTo(after.top),
+        reason: rows[i].toString(),
+      );
+      if (i == 5) expect(after.top - before.bottom, greaterThanOrEqualTo(16));
+    }
+    expect(t.takeException(), isNull);
+  });
+
   setUp(() => setBookDay(sampleDay));
   tearDown(() => setBookDay(sampleDay));
   testWidgets(

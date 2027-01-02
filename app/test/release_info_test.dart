@@ -38,6 +38,26 @@ Future<LedgerRelease> _read(_Data fields, {String repo = _repo}) =>
 
 void main() {
   final failure = throwsA(isA<ServiceFailure>());
+  test('update source only accepts GitHub coordinates, not other hosts or credentials', () {
+    for (final allowed in [
+      'owner/ledger',
+      ' https://github.com/owner/ledger/ ',
+      'https://github.com/owner/ledger.git',
+      'https://github.com/owner/ledger/releases/latest',
+    ]) {
+      expect(releaseRepository(allowed), 'owner/ledger');
+    }
+    for (final bad in [
+      'https://github.com.example.org/o/repo',
+      'https://user@github.com/o/repo',
+      'https://github.com/o/repo?token=123',
+      'http://github.com/o/repo',
+      'abc/../repo',
+      'o/repo/issues',
+    ]) {
+      expect(releaseRepository(bad), isNull);
+    }
+  });
   test(
     'manual check contacts GitHub once and leaves automatic checks disabled',
     () async {
@@ -76,6 +96,51 @@ void main() {
       await expectLater(request, throwsA(isA<ServiceCancelled>()));
     },
   );
+  test('development feed uses tag order and rejects drafts and mismatched previews', () async {
+    _Data row(String tag, {bool preview = true, bool draft = false}) => {
+      ..._data(),
+      'tag_name': tag,
+      'draft': draft,
+      'prerelease': preview,
+      'assets': [_asset(tag: tag)],
+    };
+    final rows = [
+      row('v2.0.0-dev.1', draft: true),
+      row('v1.1.3-dev.9'),
+      row('v1.1.3-dev.10'),
+      row('v1.1.2', preview: false),
+      row('v9.0.0-dev.1', preview: false),
+      row('v9.0.0'),
+      row('v9.0.0-dev.001'),
+      row('v9.0.0-dev.0'),
+      row('v9.0.0-rc.1'),
+    ];
+    final service = OnlineServices(
+      {},
+      transport: (uri, _, _) async {
+        expect(uri.path, '/repos/$_repo/releases');
+        return rows;
+      },
+    );
+    Future<LedgerRelease> read() =>
+        service.latestRelease(_repo, once: true, development: true);
+    final dev = await read();
+    expect(dev.version, 'v1.1.3-dev.10');
+    expect(dev.apk?.name, 'Ledger-1.1.3-dev.10.apk');
+    expect(LedgerRelease.fromJson(dev.toJson()), isNull);
+    expect(
+      LedgerRelease.fromJson(dev.toJson(), development: true)?.apk?.name,
+      dev.apk?.name,
+    );
+    expect(newerVersion('1.1.3-dev.10', '1.1.3-dev.9'), isTrue);
+    expect(newerVersion('1.1.3-dev.10', '1.1.3'), isFalse);
+    rows.add(row('v1.1.3', preview: false));
+    expect((await read()).version, 'v1.1.3');
+    rows.clear();
+    await expectLater(read(), failure);
+    await expectLater(_read(row('v1.1.3-dev.1')), failure);
+    await expectLater(_read(row('v1.1.3-dev.1', preview: false)), failure);
+  });
   test('drafts, previews and unsafe tags are not offered', () async {
     for (final invalid in <_Data>[
       {'draft': true},

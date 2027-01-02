@@ -1,3 +1,4 @@
+import 'package:flutter/semantics.dart' show SemanticsAction;
 import 'package:ledger/book.dart' hide Flow;
 import 'package:ledger/main.dart' show Overview;
 import 'package:flutter_test/flutter_test.dart';
@@ -28,6 +29,79 @@ Future<void> reveal(WidgetTester t, String key) async {
 }
 
 void main() {
+  testWidgets(
+    'category shortcuts keep selection and accessible actions without corner badges',
+    (t) async {
+      await start(t);
+      final food = find.byKey(const Key('cat-food'));
+      final child = find.byKey(const Key('cat-quick_food_0'));
+      final control = find.semantics.byLabel('餐饮');
+      expect(
+        find.descendant(of: food, matching: find.byType(CircleAvatar)),
+        findsNothing,
+      );
+      expect(
+        t.getSemantics(food).flagsCollection.isExpanded.toBoolOrNull(),
+        isFalse,
+      );
+      t.semantics.performAction(control, SemanticsAction.expand);
+      await t.pumpAndSettle();
+      expect(
+        t.getSemantics(food).flagsCollection.isExpanded.toBoolOrNull(),
+        isTrue,
+      );
+      await t.tap(child);
+      await t.pumpAndSettle();
+      for (final target in [food, child]) {
+        final node = t.getSemantics(target);
+        expect(node.flagsCollection.isSelected.toBoolOrNull(), isTrue);
+        expect(
+          node.getSemanticsData().hasAction(SemanticsAction.longPress),
+          isTrue,
+        );
+      }
+      t.semantics.performAction(control, SemanticsAction.collapse);
+      await t.pumpAndSettle();
+      expect(child, findsNothing);
+      expect(
+        t.getSemantics(food).flagsCollection.isExpanded.toBoolOrNull(),
+        isFalse,
+      );
+    },
+  );
+  testWidgets(
+    'large receipt labels fit inside the selection on a narrow phone',
+    (t) async {
+      await boot(t, classic: true, size: const Size(320, 680), scale: 1.6);
+      await t.tap(find.byIcon(Icons.add_rounded).first);
+      await t.pumpAndSettle();
+      for (final name in ['支出', '收入', '转账']) {
+        final label = find.text(name).first;
+        final tap = find
+            .ancestor(of: label, matching: find.byType(GestureDetector))
+            .first;
+        final box = t.renderObject<RenderBox>(label);
+        final target = t.getRect(tap);
+        expect(target.shortestSide, greaterThanOrEqualTo(48));
+        expect(
+          box.localToGlobal(Offset.zero).dx - target.left,
+          greaterThanOrEqualTo(9),
+        );
+        expect(
+          target.right -
+              box.localToGlobal(box.size.bottomRight(Offset.zero)).dx,
+          greaterThanOrEqualTo(9),
+        );
+        expect(
+          t.getTopLeft(find.byKey(const Key('merchant'))).dy - target.bottom,
+          greaterThanOrEqualTo(6),
+        );
+        await t.tap(label);
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+      }
+    },
+  );
   testWidgets(
     'F34 a temporarily identical pair never posts or silently exchanges its endpoints',
     (t) async {
@@ -238,6 +312,11 @@ void main() {
       await start(t, small: true);
       await tap(t, const Key('entry-date'));
       await tap(t, const Key('date-keypad'));
+      for (var i = 0; i < 5; i++) {
+        final size = t.getSize(find.byKey(Key('date-field-$i')));
+        expect(size.height, greaterThanOrEqualTo(48));
+        expect(size.width, greaterThanOrEqualTo(46));
+      }
       await tap(t, const Key('date-field-0'));
       for (final n in '20260229'.split('')) {
         await tap(t, Key('date-key-$n'));

@@ -2,7 +2,8 @@
 
 Ledger 使用 [AGPL-3.0-only](LICENSE)。以下项目保留各自的许可和版权声明。
 
-- Flutter、Dart、material_ui、crypto 及其他依赖的版本见 [pubspec.lock](app/pubspec.lock)。在应用「设置 → 关于」点版本号查看开源许可。随发行提供的源码压缩包另含构建时生成的 `FLUTTER-NOTICES.txt`。
+- Flutter、Dart、material_ui、crypto 及其他依赖的版本见 [pubspec.lock](app/pubspec.lock)。在应用「设置 → 关于 → 开源许可」可查看。随发行提供的源码压缩包另含构建时生成的 `FLUTTER-NOTICES.txt`。
+- Excel 文件由本机生成，使用 [archive](https://pub.dev/packages/archive)（MIT）打包工作簿。
 - 相册图片方向使用 AndroidX ExifInterface 1.4.1 读取，遵循 [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)。
 - ChatGPT 登录预览使用 [AndroidX Browser 1.9.0](https://developer.android.com/jetpack/androidx/releases/browser) 打开系统浏览器，遵循 [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)。ChatGPT 是 OpenAI 的商标，Ledger 为独立开源项目。
 - [Lucide](https://lucide.dev/license)、Feather 与 flutter_lucide 的许可见 [Lucide-LICENSE.txt](app/assets/Lucide-LICENSE.txt)。界面还使用 Flutter 提供的 Material Icons 和设备系统字体。

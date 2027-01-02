@@ -187,6 +187,7 @@ void main() {
       expect(rule(), isNull);
       expect(by('report-trace-budget'), findsNothing);
       expect(find.text('1 笔未折合'), findsWidgets);
+      expect(find.text('补全汇率后可查看趋势'), findsOneWidget);
       expect(find.textContaining('合计只含已折合记录'), findsNothing);
       await tap(t, 'report-price-info');
       expect(find.textContaining('合计只含已折合记录'), findsOneWidget);
@@ -315,7 +316,8 @@ void main() {
     final path = StatementTrace(r, index.budgetOnly);
     final rect = t.getRect(by('report-trace'));
     final target =
-        rect.centerLeft + Offset(20 + (rect.width - 40) * 19 / 28, 0);
+        rect.centerLeft +
+        Offset(20 + (rect.width - 40) * 19 / (r.span.length - 1), 0);
     final g = await t.startGesture(rect.centerRight - const Offset(26, 0));
     await g.moveTo(target);
     await t.pump();

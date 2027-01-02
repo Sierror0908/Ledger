@@ -564,6 +564,10 @@ class _OverviewState extends State<Overview>
     if (widget.library != null) {
       unawaited(readLockDelay());
       prefs.putIfAbsent('releaseRepo', () => projectRepo);
+      // Keep the selected train if a stable build supersedes this preview.
+      if (developmentRelease(appVersion)) {
+        prefs.putIfAbsent('releaseChannel', () => 'dev');
+      }
     }
     brandStore?.includeShops(book);
     WidgetsBinding.instance.addObserver(this);
@@ -612,7 +616,7 @@ class _OverviewState extends State<Overview>
         // The inherited route is unavailable during initState.
         checkClock();
         syncPlatform();
-        unawaited(refreshPayments());
+        if (paymentCaptureEnabled) unawaited(refreshPayments());
         unawaited(externalAction(offerSetup: offerSetup));
         unawaited(brandStore?.start());
         final lib = widget.library;
@@ -677,7 +681,9 @@ class _OverviewState extends State<Overview>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_refreshPower());
-      unawaited(refreshPayments(force: payments.open));
+      if (paymentCaptureEnabled) {
+        unawaited(refreshPayments(force: payments.open));
+      }
       if (brandStore?.enabled == true) unawaited(brandStore!.start());
       checkClock();
       syncPlatform();
@@ -1829,33 +1835,29 @@ class _OverviewState extends State<Overview>
       type(19, weight: strong),
       alignment: Alignment.centerLeft,
     );
-    final link = GestureDetector(
-      onTap: tap,
-      behavior: HitTestBehavior.opaque,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            Flexible(
-              child: stack
-                  ? Text(
-                      context.uiLabel(more),
-                      style: type(13, color: context.secondary),
-                    )
-                  : fitText(
-                      context.uiLabel(more),
-                      type(13, color: context.secondary),
-                      alignment: Alignment.centerRight,
-                    ),
-            ),
-            Icon(Icons.chevron_right, size: 17, color: context.secondary),
-          ],
-        ),
+    final link = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.end,
+        children: [
+          Flexible(
+            child: stack
+                ? Text(
+                    context.uiLabel(more),
+                    style: type(13, color: context.secondary),
+                  )
+                : fitText(
+                    context.uiLabel(more),
+                    type(13, color: context.secondary),
+                    alignment: Alignment.centerRight,
+                  ),
+          ),
+          Icon(Icons.chevron_right, size: 17, color: context.secondary),
+        ],
       ),
     );
-    return Padding(
+    final content = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 21),
       child: stack
           ? Column(
@@ -1880,6 +1882,17 @@ class _OverviewState extends State<Overview>
                 ],
               ),
             ),
+    );
+    if (tap == null) return content;
+    return MergeSemantics(
+      child: Semantics(
+        button: true,
+        child: GestureDetector(
+          onTap: tap,
+          behavior: HitTestBehavior.opaque,
+          child: content,
+        ),
+      ),
     );
   }
 

@@ -389,13 +389,14 @@ class _StudioWindowState extends State<_StudioWindow>
           : '结束日'}${dir < 0 ? '前移' : '后移'}一天',
       () => nudge(which, dir),
       size: 22,
-      extent: 42,
+      extent: 48,
       fg: ctx.link,
       key: Key('g-step-$dir'),
     );
     return SizedBox(
       height: 48,
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           shift(-1),
           Expanded(

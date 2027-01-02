@@ -370,16 +370,27 @@ void main() {
         scale: 1.8,
       );
       await openAction(t, '全部设置');
-      await press(t, find.byKey(const Key('book-settings')));
+      await press(t, find.byKey(const Key('budget-settings')));
       final selector = find.byKey(const Key('settings-budget-focus'));
       expect(
         t.getTopLeft(selector).dy,
         greaterThan(t.getBottomLeft(find.text('概览显示')).dy),
       );
+      final month = find.byKey(const Key('monthly-budget'));
+      await press(t, month);
+      final amount = t.getRect(find.byKey(const Key('amount-selection')));
+      final firstKey = t.getRect(find.byKey(const Key('amount-1')));
+      final disable = t.getRect(find.byKey(const Key('amount-disable')));
+      expect(firstKey.top - amount.bottom, greaterThanOrEqualTo(8));
+      expect(amount.top - disable.bottom, greaterThanOrEqualTo(8));
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(month.hitTestable(), findsOneWidget);
       await t.binding.handlePopRoute();
       await t.pumpAndSettle();
       await press(t, find.byKey(const Key('appearance')));
       expect(t.getSize(find.text('跟随系统')).height, greaterThan(18));
+      await back(t);
       await press(t, find.byKey(const Key('layout')));
       await press(t, find.text('左边小卡'));
       await press(t, find.byKey(const Key('metric-due')));
@@ -414,7 +425,7 @@ void main() {
       final row = find.byKey(const Key('app-lock'));
       Finder state(String value) =>
           find.descendant(of: row, matching: find.text(value));
-      expect(state('未开启'), findsOneWidget);
+      expect(state('应用锁已关'), findsOneWidget);
       for (final ok in [false, true]) {
         allow = ok;
         await press(t, row);
@@ -422,7 +433,7 @@ void main() {
         expect(setting, ok ? 0 : -1);
         expect(find.byKey(const Key('lock-delay-0')), findsOneWidget);
         await back(t);
-        expect(state(ok ? '离开即锁' : '未开启'), findsOneWidget);
+        expect(state(ok ? '离开即锁' : '应用锁已关'), findsOneWidget);
       }
       final value = jsonDecode(digest!) as Map;
       expect(value['masked'], true);
@@ -438,7 +449,7 @@ void main() {
       await press(t, find.byKey(const Key('lock-delay--1')));
       expect(setting, -1);
       await back(t);
-      expect(state('未开启'), findsOneWidget);
+      expect(state('应用锁已关'), findsOneWidget);
       expect(t.takeException(), isNull);
     },
   );

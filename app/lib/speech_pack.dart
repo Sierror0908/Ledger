@@ -19,6 +19,128 @@ extension _SpeechPack on _OverviewState {
       serviceSheet<void>((_) => _SpeechPackPanel(this, installed: installed));
 }
 
+Future<Map<String, dynamic>?> _speechTask() =>
+    device.invokeMapMethod<String, dynamic>('speechDownloadStatus');
+
+// Only a visible, foreground page watching an active transfer needs updates.
+class _SpeechPackRow extends StatefulWidget {
+  const _SpeechPackRow(this.owner, {this.network = false});
+  final _OverviewState owner;
+  final bool network;
+
+  @override
+  State<_SpeechPackRow> createState() => _SpeechPackRowState();
+}
+
+class _SpeechPackRowState extends State<_SpeechPackRow>
+    with WidgetsBindingObserver {
+  Timer? poll;
+  bool current = false;
+  int revision = 0;
+  String? phase;
+  int progress = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = ModalRoute.isCurrentOf(context) ?? true;
+    if (current == visible) return;
+    current = visible;
+    unawaited(refresh());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) =>
+      unawaited(refresh());
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    poll?.cancel();
+    super.dispose();
+  }
+
+  Future<void> refresh() async {
+    final stamp = ++revision;
+    poll?.cancel();
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (!current ||
+        (lifecycle != null && lifecycle != AppLifecycleState.resumed)) {
+      return;
+    }
+    Map<String, dynamic>? task;
+    try {
+      task = await _speechTask();
+    } on Exception {
+      // Older hosts only expose the final installed state.
+    }
+    if (!mounted || stamp != revision) return;
+    final state =
+        task?['phase'] ??
+        (await widget.owner._speechPackReady() ? 'done' : 'idle');
+    if (!mounted || stamp != revision) return;
+    final value = task?['progress'];
+    final percent = value is num ? (value.clamp(0, 1) * 100).floor() : 0;
+    if (phase != state || progress != percent) {
+      setState(() {
+        phase = state;
+        progress = percent;
+      });
+    }
+    if (const {
+      'queued',
+      'retry',
+      'downloading',
+      'verifying',
+      'installing',
+    }.contains(state)) {
+      poll = Timer(const Duration(seconds: 1), refresh);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final en = context.english;
+    final label = switch (phase) {
+      null => '',
+      'done' => en ? 'Installed' : '已安装',
+      'failed' => en ? 'Retry' : '重试',
+      'paused' => en ? 'Resume · $progress%' : '继续下载 · $progress%',
+      'queued' => en ? 'Queued' : '等待下载',
+      'retry' => en ? 'Retry pending' : '等待重试',
+      'downloading' => en ? 'Downloading · $progress%' : '正在下载 · $progress%',
+      'verifying' => en ? 'Verifying · $progress%' : '正在校验 · $progress%',
+      'installing' => en ? 'Installing · $progress%' : '正在安装 · $progress%',
+      _ when widget.network => en ? 'Download or import' : '下载或导入',
+      _ => en ? 'Install' : '安装',
+    };
+    final key = Key(widget.network ? 'net-speech-pack' : 'speech-pack');
+    final title = context.uiLabel('语音识别包');
+    final manage = widget.owner.speechPackSettings;
+    return widget.network && !widget.owner.classic
+        ? _Option(
+            title,
+            manage,
+            key: key,
+            icon: Icons.mic_none_rounded,
+            value: label,
+          )
+        : _ServiceRow(
+            title,
+            manage,
+            key: key,
+            icon: LucideIcons.mic,
+            value: label,
+          );
+  }
+}
+
 class _SpeechPackPanel extends StatefulWidget {
   const _SpeechPackPanel(this.owner, {required this.installed});
   final _OverviewState owner;
@@ -28,54 +150,205 @@ class _SpeechPackPanel extends StatefulWidget {
   State<_SpeechPackPanel> createState() => _SpeechPackPanelState();
 }
 
-class _SpeechPackPanelState extends State<_SpeechPackPanel> {
+class _SpeechPackPanelState extends State<_SpeechPackPanel>
+    with WidgetsBindingObserver {
   late bool installed = widget.installed;
-  String? action, failure;
+  String? action, failure, failedSource, ticket, phase;
+  Timer? poll;
+  int revision = 0;
+  bool cancelling = false;
+  int? cancelledStart;
   bool get current =>
       mounted &&
       widget.owner.mounted &&
       ModalRoute.isCurrentOf(context) == true;
 
-  void cancel() {
-    if (action == null || action == 'remove') return;
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    if (!installed) unawaited(readStatus());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    poll?.cancel();
+    if (state == AppLifecycleState.resumed &&
+        !installed &&
+        !cancelling &&
+        (ticket != null || action == null)) {
+      unawaited(readStatus());
+    }
+  }
+
+  void schedulePoll() {
+    poll?.cancel();
+    if (ticket == null || action == null || cancelling) return;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) {
+      return;
+    }
+    poll = Timer(const Duration(milliseconds: 800), readStatus);
+  }
+
+  Future<void> readStatus() async {
+    final stamp = ++revision;
+    try {
+      final status = await _speechTask();
+      if (!mounted || !widget.owner.mounted || stamp != revision) return;
+      if (status != null) {
+        renderStatus(status);
+      } else if (ticket != null) {
+        // A cancellation from the notification also removes the pending task.
+        setState(() {
+          action = ticket = phase = failure = failedSource = null;
+        });
+      }
+    } on Exception {
+      if (mounted && stamp == revision) schedulePoll();
+    }
+  }
+
+  void renderStatus(Map<dynamic, dynamic> status) {
+    final id = status['ticket'];
+    final source = status['source'];
+    final state = status['phase'];
+    if (id is! String ||
+        (source != 'download' && source != 'github') ||
+        state is! String) {
+      return;
+    }
+    final percent = status['progress'];
+    if (percent is num) {
+      widget.owner.speechPackProgress.value = percent.clamp(0, 1).toDouble();
+    }
+    if (state == 'done') {
+      finish(true, null, announce: action != null);
+      return;
+    }
+    if (state == 'failed' || state == 'paused') {
+      final error = status['error'];
+      setState(() {
+        failure = state == 'paused'
+            ? 'paused'
+            : error == 'speechArchive'
+            ? 'verify'
+            : error is String && error.isNotEmpty
+            ? error
+            : 'speechDownload';
+        failedSource = source as String;
+        ticket = id;
+        phase = action = null;
+      });
+      return;
+    }
+    if (ticket != id || phase != state) {
+      setState(() {
+        action = source as String;
+        ticket = id;
+        phase = state;
+        failure = failedSource = null;
+      });
+    }
+    schedulePoll();
+  }
+
+  void close() {
+    poll?.cancel();
+    revision++;
+    // A picked document is tied to this Activity's grant. Downloads have
+    // their own scheduled lifetime and stop only on an explicit cancellation.
+    if (action == 'import') {
+      unawaited(
+        device.invokeMethod<void>('speechCancelInstall').catchError((_) {}),
+      );
+    }
     action = null;
-    unawaited(
-      device.invokeMethod<void>('speechCancelInstall').catchError((_) {}),
-    );
   }
 
   @override
   void dispose() {
-    cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    close();
     super.dispose();
   }
 
+  Future<void> cancel() async {
+    if (!current || cancelling) return;
+    final id = ticket;
+    if (id == null && action != 'import') cancelledStart = revision;
+    revision++;
+    poll?.cancel();
+    setState(() => cancelling = true);
+    bool stopped = false;
+    try {
+      final result = await device.invokeMethod<Object?>(
+        'speechCancelInstall',
+        id,
+      );
+      stopped = id == null || result == true;
+    } on Exception {
+      stopped = false;
+    }
+    if (!mounted) return;
+    setState(() {
+      cancelling = false;
+      if (stopped) action = ticket = failure = failedSource = phase = null;
+    });
+    if (!stopped) await readStatus();
+  }
+
   Future<void> install(String method) async {
-    if (!current || action != null || installed) return;
+    if (!current || action != null || installed || cancelling) return;
+    final stamp = ++revision;
     widget.owner.speechPackProgress.value = 0;
     setState(() {
       action = method;
-      failure = null;
+      failure = phase = ticket = failedSource = null;
     });
-    bool ok = false;
-    String? error;
     try {
-      // false means a dismissed picker or a cancelled download.
-      ok = await device.invokeMethod<bool>('speechInstall', method) == true;
+      final reply = await device.invokeMethod<Object?>('speechInstall', method);
+      // A tap can precede the platform reply assigning this job its ticket.
+      if (stamp == cancelledStart &&
+          reply is Map &&
+          reply['ticket'] is String) {
+        await device.invokeMethod<Object?>(
+          'speechCancelInstall',
+          reply['ticket'],
+        );
+        return;
+      }
+      if (!mounted || !widget.owner.mounted || stamp != revision) return;
+      if (reply is Map) {
+        renderStatus(reply);
+      } else {
+        finish(reply == true, null);
+      }
     } on PlatformException catch (e) {
-      error = e.code;
+      if (!mounted || stamp != revision) return;
+      if (e.code == 'busy' && method != 'import') {
+        finish(false, 'busy');
+        await readStatus();
+      } else {
+        finish(
+          false,
+          e.code == 'speechArchive' && method != 'import' ? 'verify' : e.code,
+        );
+      }
     } on Exception {
-      error = 'unavailable';
+      if (mounted && stamp == revision) finish(false, 'unavailable');
     }
-    if (!mounted || !widget.owner.mounted || action != method) return;
+  }
+
+  void finish(bool ok, String? error, {bool announce = true}) {
+    poll?.cancel();
     setState(() {
       installed = ok;
-      failure = error == 'speechArchive' && method != 'import'
-          ? 'verify'
-          : error;
-      action = null;
+      failure = error;
+      failedSource = error == null ? null : action;
+      action = phase = ticket = null;
     });
-    if (ok && current) {
+    if (ok && announce && current) {
       final message = widget.owner.holdVoice
           ? (context.english ? 'Installed. Hold + to speak.' : '已安装，按住＋说话')
           : (context.english
@@ -121,6 +394,7 @@ class _SpeechPackPanelState extends State<_SpeechPackPanel> {
           : '识别包无效，请选择 Ledger 发布的 ZIP',
     'verify' =>
       en ? 'Verification failed. Retry or switch sources.' : '校验失败，可重试或换个来源',
+    'paused' => en ? 'Interrupted' : '任务已中断',
     'speechStorage' => en ? 'Not enough storage' : '存储空间不足',
     'speechDownload' =>
       en ? 'Download failed. Retry or switch sources.' : '下载失败，可重试或换个来源',
@@ -134,9 +408,13 @@ class _SpeechPackPanelState extends State<_SpeechPackPanel> {
   Widget build(BuildContext context) {
     final en = context.english;
     final working = action != null && action != 'remove';
+    final paused = failure == 'paused';
+    final resume = paused
+        ? ' · ${(widget.owner.speechPackProgress.value * 100).floor()}%'
+        : '';
     return PopScope<Object?>(
       onPopInvokedWithResult: (popped, _) {
-        if (popped) cancel();
+        if (popped) close();
       },
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -154,8 +432,14 @@ class _SpeechPackPanelState extends State<_SpeechPackPanel> {
               child: Semantics(
                 liveRegion: true,
                 child: Text(
-                  errorText(failure!, en),
-                  style: type(14, color: Theme.of(context).colorScheme.error),
+                  '${errorText(failure!, en)}$resume',
+                  textAlign: TextAlign.center,
+                  style: type(
+                    14,
+                    color: paused
+                        ? context.secondary
+                        : Theme.of(context).colorScheme.error,
+                  ),
                 ),
               ),
             ),
@@ -163,9 +447,13 @@ class _SpeechPackPanelState extends State<_SpeechPackPanel> {
             ValueListenableBuilder<double>(
               valueListenable: widget.owner.speechPackProgress,
               builder: (ctx, value, _) {
-                final label = switch (action) {
-                  'download' => en ? 'ModelScope' : '魔搭',
-                  'github' => 'GitHub',
+                final label = switch (phase) {
+                  'queued' => en ? 'Waiting to download' : '等待下载',
+                  'retry' => en ? 'Waiting to retry' : '等待重试',
+                  'verifying' => en ? 'Verifying' : '正在校验',
+                  'installing' => en ? 'Installing' : '正在安装',
+                  _ when action == 'download' => en ? 'ModelScope' : '魔搭',
+                  _ when action == 'github' => 'GitHub',
                   _ => en ? 'Importing' : '正在导入',
                 };
                 return Padding(
@@ -173,7 +461,7 @@ class _SpeechPackPanelState extends State<_SpeechPackPanel> {
                   child: Column(
                     children: [
                       Text(
-                        '${value >= .8 ? (en ? "Installing" : "正在安装") : label} · ${(value * 100).floor()}%',
+                        '$label · ${(value * 100).floor()}%',
                         style: type(16, weight: semibold),
                       ),
                       const SizedBox(height: 12),
@@ -181,6 +469,16 @@ class _SpeechPackPanelState extends State<_SpeechPackPanel> {
                         key: const Key('speech-pack-progress'),
                         value: value,
                       ),
+                      if (ticket != null) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          en
+                              ? 'Download and installation continue in the background.'
+                              : '离开后仍会在后台下载并安装',
+                          textAlign: TextAlign.center,
+                          style: type(14, color: ctx.secondary),
+                        ),
+                      ],
                     ],
                   ),
                 );
@@ -197,16 +495,24 @@ class _SpeechPackPanelState extends State<_SpeechPackPanel> {
             )
           else ...[
             _ServiceRow(
-              en ? 'Download' : '下载识别包',
+              switch (failedSource) {
+                'download' when paused => en ? 'Resume ModelScope' : '继续魔搭下载',
+                'download' => en ? 'Retry ModelScope' : '重试魔搭下载',
+                _ => en ? 'ModelScope · Recommended' : '魔搭下载 · 推荐',
+              },
               () => install('download'),
-              detail: en ? 'ModelScope · ~128 MiB' : '魔搭 · 约 128 MiB',
+              detail: en ? '~128 MiB · Auto-install' : '约 128 MiB · 后台安装',
               key: const Key('speech-pack-download'),
               icon: Icons.download_rounded,
             ),
             _ServiceRow(
-              en ? 'Alternate download' : '备用下载',
+              switch (failedSource) {
+                'github' when paused => en ? 'Resume GitHub' : '继续 GitHub 下载',
+                'github' => en ? 'Retry GitHub' : '重试 GitHub 下载',
+                _ => en ? 'GitHub · Alternate' : 'GitHub 备用下载',
+              },
               () => install('github'),
-              detail: 'GitHub · 124 MiB',
+              detail: en ? '124 MiB · Auto-install' : '124 MiB · 后台安装',
               key: const Key('speech-pack-github'),
               icon: Icons.cloud_download_outlined,
             ),
@@ -220,17 +526,37 @@ class _SpeechPackPanelState extends State<_SpeechPackPanel> {
               icon: Icons.folder_open_rounded,
             ),
           ],
-          TextButton(
-            key: Key(working ? 'speech-pack-cancel' : 'speech-pack-later'),
-            onPressed: action == 'remove' ? null : () => Navigator.pop(context),
-            child: Text(
-              working
-                  ? context.uiLabel('取消')
-                  : installed
-                  ? context.uiLabel('完成')
-                  : (en ? 'Not now' : '稍后'),
+          if (working && action != 'import') ...[
+            TextButton(
+              key: const Key('speech-pack-background'),
+              onPressed: () => Navigator.pop(context),
+              child: Text(en ? 'Continue in background' : '后台继续'),
             ),
-          ),
+            const SizedBox(height: 8),
+          ],
+          if (working || (ticket != null && failure != null))
+            TextButton(
+              key: const Key('speech-pack-cancel'),
+              onPressed: cancelling ? null : cancel,
+              child: Text(
+                action == 'import'
+                    ? context.uiLabel('取消')
+                    : working
+                    ? (en ? 'Cancel download' : '取消下载')
+                    : (en ? 'Discard download' : '清除下载任务'),
+              ),
+            ),
+          if (!working && ticket != null) const SizedBox(height: 8),
+          if (!working)
+            TextButton(
+              key: const Key('speech-pack-later'),
+              onPressed: action == 'remove'
+                  ? null
+                  : () => Navigator.pop(context),
+              child: Text(
+                installed ? context.uiLabel('完成') : (en ? 'Not now' : '稍后'),
+              ),
+            ),
         ],
       ),
     );

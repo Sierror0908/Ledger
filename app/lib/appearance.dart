@@ -1,5 +1,60 @@
 part of 'main.dart';
 
+class _PreferenceFilter extends StatefulWidget {
+  const _PreferenceFilter(this.onChanged);
+  final ValueChanged<String> onChanged;
+
+  @override
+  State<_PreferenceFilter> createState() => _PreferenceFilterState();
+}
+
+class _PreferenceFilterState extends State<_PreferenceFilter> {
+  final field = TextEditingController();
+  final focus = FocusNode();
+
+  @override
+  void dispose() {
+    field.dispose();
+    focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => TextField(
+    key: const Key('settings-filter'),
+    controller: field,
+    focusNode: focus,
+    autofocus: true,
+    autocorrect: false,
+    enableIMEPersonalizedLearning: false,
+    hintLocales: context.writingLocales,
+    style: type(17, color: context.text),
+    decoration: InputDecoration(
+      hintText: context.english ? 'Search settings' : '搜索设置',
+      hintStyle: type(17, color: context.secondary),
+      border: InputBorder.none,
+      suffixIcon: field.text.isEmpty
+          ? null
+          : IconButton(
+              key: const Key('settings-filter-clear'),
+              tooltip: context.english ? 'Clear' : '清空',
+              icon: Icon(
+                Icons.cancel_rounded,
+                size: 20,
+                color: context.secondary,
+              ),
+              onPressed: () {
+                field.clear();
+                widget.onChanged('');
+                focus.requestFocus();
+              },
+            ),
+    ),
+    textInputAction: TextInputAction.search,
+    onChanged: widget.onChanged,
+  );
+}
+
 const _themeTitles = ['跟随系统', '浅色', '深色'];
 
 // Display order is independent of the IDs persisted by older versions.
@@ -30,7 +85,6 @@ enum _Finish {
   }
 }
 
-// Appearance and the optional setup list use the same switch actions.
 enum _Look {
   pool('日历水池', LucideIcons.waves_horizontal),
   hidden('隐藏金额', Icons.visibility_off_outlined),
@@ -44,13 +98,7 @@ enum _Look {
 }
 
 extension _AppearancePanel on _OverviewState {
-  Widget _lookRow(
-    _Look option,
-    VoidCallback refresh, {
-    Key? key,
-    IconData? icon,
-    Key? iconKey,
-  }) {
+  Widget _lookRow(_Look option, VoidCallback refresh, {Key? key}) {
     return _ServiceRow(
       option.title,
       () {
@@ -73,8 +121,7 @@ extension _AppearancePanel on _OverviewState {
         refresh();
       },
       key: key,
-      icon: icon ?? option.icon,
-      iconKey: iconKey,
+      icon: option.icon,
       on: switch (option) {
         _Look.pool => calendarPool,
         _Look.film => cardFilm,
@@ -92,8 +139,8 @@ extension _AppearancePanel on _OverviewState {
 
   void favorite() {
     tick();
-    final name = prefs['favorite'];
-    if (name is String && name.isNotEmpty) {
+    final name = _visibleCommand(prefs['favorite']);
+    if (name.isNotEmpty) {
       runCommand(name);
     } else {
       chooseFavorite();
@@ -115,10 +162,11 @@ extension _AppearancePanel on _OverviewState {
   ];
 
   String _pressLabel(String target) =>
-      _pressTargets.where((t) => t.$1 == target).firstOrNull?.$2 ?? target;
+      _pressTargets.where((t) => t.$1 == target).firstOrNull?.$2 ??
+      _commandTitle(target);
 
   Future<String?> _directActions() {
-    final active = prefs['favorite'] as String? ?? '';
+    final active = _visibleCommand(prefs['favorite']);
     final available = {
       for (final section in commands.values)
         for (final item in section) item.title: item,
@@ -231,8 +279,11 @@ extension _AppearancePanel on _OverviewState {
     String title,
     List<Widget> Function(BuildContext, VoidCallback) entries, {
     bool root = false,
+    ValueChanged<String>? onFilter,
     List<(String, String)> help = const [],
   }) async {
+    var filtering = false;
+    var filterText = '';
     await surface<void>(
       (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) {
@@ -240,77 +291,120 @@ extension _AppearancePanel on _OverviewState {
             if (ctx.mounted) setLocal(() {});
           }
 
-          return AnnotatedRegion<SystemUiOverlayStyle>(
-            value: ctx.dark
-                ? SystemUiOverlayStyle.light
-                : SystemUiOverlayStyle.dark,
-            child: Scaffold(
-              backgroundColor: ctx.sheet,
-              body: SafeArea(
-                bottom: false,
-                child: Column(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(15, 8, 15, 12),
-                      child: Row(
-                        children: [
-                          ActionIcon(
-                            root
-                                ? Icons.close_rounded
-                                : Icons.arrow_back_rounded,
-                            root ? '关闭' : '返回',
-                            () => Navigator.pop(ctx),
-                            fill: ctx.surface,
-                            raised: true,
-                            size: 21,
-                          ),
-                          const SizedBox(width: 13),
-                          Expanded(
-                            child: fitText(
-                              ctx.uiLabel(title),
-                              type(
-                                classic ? 21.5 : 23,
-                                weight: FontWeight.w800,
-                                spacing: -.4,
-                              ),
-                              alignment: Alignment.centerLeft,
+          void find(String text) {
+            filterText = text;
+            onFilter?.call(text);
+            refresh();
+          }
+
+          void closeFilter() {
+            filtering = false;
+            find('');
+          }
+
+          return PopScope(
+            canPop: !filtering,
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop && filtering) closeFilter();
+            },
+            child: AnnotatedRegion<SystemUiOverlayStyle>(
+              value: ctx.dark
+                  ? SystemUiOverlayStyle.light
+                  : SystemUiOverlayStyle.dark,
+              child: Scaffold(
+                backgroundColor: ctx.sheet,
+                body: SafeArea(
+                  bottom: false,
+                  child: Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(15, 8, 15, 12),
+                        child: Row(
+                          children: [
+                            ActionIcon(
+                              root && !filtering
+                                  ? Icons.close_rounded
+                                  : Icons.arrow_back_rounded,
+                              root && !filtering ? '关闭' : '返回',
+                              filtering
+                                  ? closeFilter
+                                  : () => Navigator.pop(ctx),
+                              fill: ctx.surface,
+                              raised: true,
+                              size: 21,
                             ),
-                          ),
-                          if (help.isNotEmpty)
-                            IconButton(
-                              key: const Key('page-help'),
-                              tooltip: ctx.english
-                                  ? 'About ${ctx.uiLabel(title)}'
-                                  : '$title说明',
-                              onPressed: () => _showPageHelp(title, help),
-                              constraints: const BoxConstraints(
-                                minHeight: 48,
-                                minWidth: 48,
-                              ),
-                              icon: Icon(
-                                Icons.info_outline_rounded,
-                                size: 22,
-                                color: ctx.secondary,
-                              ),
+                            const SizedBox(width: 13),
+                            Expanded(
+                              child: filtering
+                                  ? _PreferenceFilter(find)
+                                  : fitText(
+                                      ctx.uiLabel(title),
+                                      type(
+                                        classic ? 21.5 : 23,
+                                        weight: FontWeight.w800,
+                                        spacing: -.4,
+                                      ),
+                                      alignment: Alignment.centerLeft,
+                                    ),
                             ),
-                        ],
-                      ),
-                    ),
-                    Expanded(
-                      child: SingleChildScrollView(
-                        padding: EdgeInsets.fromLTRB(
-                          classic ? 16 : 17,
-                          classic ? 10 : 6,
-                          classic ? 16 : 17,
-                          28 + MediaQuery.paddingOf(ctx).bottom,
+                            if (onFilter != null && !filtering)
+                              IconButton(
+                                key: const Key('settings-find'),
+                                tooltip: ctx.english
+                                    ? 'Search settings'
+                                    : '搜索设置',
+                                onPressed: () =>
+                                    setLocal(() => filtering = true),
+                                constraints: const BoxConstraints(
+                                  minWidth: 48,
+                                  minHeight: 48,
+                                ),
+                                icon: Icon(
+                                  Icons.search_rounded,
+                                  color: ctx.text,
+                                ),
+                              ),
+                            if (help.isNotEmpty)
+                              IconButton(
+                                key: const Key('page-help'),
+                                tooltip: ctx.english
+                                    ? 'About ${ctx.uiLabel(title)}'
+                                    : '$title说明',
+                                onPressed: () => _showPageHelp(title, help),
+                                constraints: const BoxConstraints(
+                                  minHeight: 48,
+                                  minWidth: 48,
+                                ),
+                                icon: Icon(
+                                  Icons.info_outline_rounded,
+                                  size: 22,
+                                  color: ctx.secondary,
+                                ),
+                              ),
+                          ],
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: entries(ctx, refresh),
+                      ),
+                      Expanded(
+                        child: SingleChildScrollView(
+                          key: onFilter == null
+                              ? null
+                              : filtering && filterText.isNotEmpty
+                              ? ValueKey('settings-results-$filterText')
+                              : const PageStorageKey('settings-list'),
+                          padding: EdgeInsets.fromLTRB(
+                            classic ? 16 : 17,
+                            classic ? 10 : 6,
+                            classic ? 16 : 17,
+                            28 + MediaQuery.paddingOf(ctx).bottom,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: entries(ctx, refresh),
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -328,7 +422,7 @@ extension _AppearancePanel on _OverviewState {
             await go();
             refresh();
           };
-          final network = Online.values.where(online.enabled).length;
+          final network = _NetworkDraft(this).enabledCount;
           return [
             _Section([
               _Option(
@@ -354,7 +448,7 @@ extension _AppearancePanel on _OverviewState {
               _Option(
                 '账单提醒',
                 open(reminderPage),
-                value: reminderLabel,
+                value: _reminderLabel(ctx),
                 icon: Icons.notifications_none_rounded,
               ),
               _Option(
@@ -408,7 +502,6 @@ extension _AppearancePanel on _OverviewState {
         }, root: true);
 
   Future<void> bookSettings() => preferenceScreen('记账', (ctx, refresh) {
-    if (classic) return classicBookOptions(ctx, refresh);
     VoidCallback open(Future<void> Function() go) => () async {
       await go();
       refresh();
@@ -458,7 +551,6 @@ extension _AppearancePanel on _OverviewState {
         ),
       ], title: '日常'),
       _Section([
-        _Option('周期账单', open(plansPage), icon: Icons.autorenew_rounded),
         _Option('欠款与借出', open(debtPage), icon: Icons.balance_rounded),
       ], title: '往来'),
     ];
@@ -499,7 +591,7 @@ extension _AppearancePanel on _OverviewState {
       ], title: '深色模式'),
       _Section([
         _Option(
-          '界面布置',
+          SettingPage.layout.title,
           () async {
             await layoutPage();
             refresh();
@@ -645,7 +737,7 @@ extension _AppearancePanel on _OverviewState {
 
   Future<void> layoutPage() async {
     var selected = tab;
-    await preferenceScreen(classic ? '概览布局' : '界面布置', (ctx, refresh) {
+    await preferenceScreen(SettingPage.layout.title, (ctx, refresh) {
       void apply(String key, dynamic value) {
         setPreference(key, value);
         refresh();
@@ -663,7 +755,7 @@ extension _AppearancePanel on _OverviewState {
                 for (int i = 0; i < 2; i++)
                   Expanded(
                     child: _StyleChoice(
-                      label: i == 0 ? '小票' : '汇总',
+                      label: ctx.uiLabel(i == 0 ? '小票' : '汇总'),
                       active: summary == (i == 1),
                       onTap: () => apply('summaryFirst', i == 1),
                       preview: _Miniature(
@@ -675,6 +767,22 @@ extension _AppearancePanel on _OverviewState {
               ],
             ),
           ),
+        ], title: classic ? '打开时先看' : '打开概览时先看'),
+        if (classic)
+          _Section.preferences([
+            for (final report in [false, true])
+              _ServiceRow(
+                report ? '报告' : '概览',
+                () async {
+                  await editPageLayout(report: report);
+                  refresh();
+                },
+                key: Key(report ? 'layout-report' : 'layout-overview'),
+                icon: report ? LucideIcons.chart_pie : Icons.dashboard_outlined,
+                value: customizedPageLayout(report: report) ? '自定义' : '默认',
+              ),
+          ], title: '编辑布局'),
+        _Section.preferences([
           for (int i = 0; i < 2; i++)
             if (classic)
               _ServiceRow(
@@ -721,12 +829,33 @@ extension _AppearancePanel on _OverviewState {
                 (i) => apply('tagDaily', i == 1),
               ),
             ),
-        ], title: classic ? '打开时先看' : '打开概览时先看'),
+        ], title: '概览'),
         if (!classic)
           _controlChoices(ctx, selected, (i) {
             selected = i;
             refresh();
           }, apply),
+        if (classic)
+          _Section.preferences([
+            _ServiceRow(
+              '建议',
+              () async {
+                await manageInsights();
+                refresh();
+              },
+              icon: LucideIcons.lightbulb,
+              value:
+                  prefs['insights'] == false ||
+                      mutedIdeas.length == InsightKind.values.length
+                  ? ctx.uiLabel('关闭')
+                  : mutedIdeas.isEmpty
+                  ? ''
+                  : ctx.uiLabel('自定义'),
+              key: const Key('insights-toggle'),
+            ),
+            _ServiceRow('桌面组件', widgetPage, icon: LucideIcons.panels_top_left),
+          ], title: '内容'),
+
         if (!classic)
           _Section([
             _Option(
@@ -735,7 +864,7 @@ extension _AppearancePanel on _OverviewState {
                 await chooseFavorite();
                 refresh();
               },
-              value: (prefs['favorite'] as String? ?? '').isEmpty
+              value: _visibleCommand(prefs['favorite']).isEmpty
                   ? '未指定'
                   : prefs['favorite'] as String,
               icon: Icons.touch_app_outlined,

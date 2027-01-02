@@ -123,6 +123,20 @@ fun main(args: Array<String>) {
                 check(store.open { it } == active && !root.resolve("incoming.part").exists())
                 deploy(upstream, source, length = -1L)
                 check(!active.exists() && store.ready)
+                for ((src, bytes) in listOf(github to file, source to upstream)) {
+                    val transfer = tmp.resolve("transfer")
+                    val (job, staged) = resumeRealFile(transfer, src, bytes)
+                    val prior = store.open { it }
+                    check(runCatching {
+                        store.installDownloaded(staged, job) { if (it > .81) job.stop() }
+                    }.exceptionOrNull() is CancellationException)
+                    check(store.open { it } == prior && staged.length() == src.size)
+                    // Restart during installation must not require another request.
+                    val resumed = SpeechDownload(transfer, src) { error("unexpected network") }
+                    store.installDownloaded(resumed.fetch {}, resumed) {}
+                    check(store.ready && store.open { it } != prior)
+                    resumed.discard()
+                }
             }
             store.open { it.resolve("tokens.txt").writeText("short") }
             check(!store.ready)

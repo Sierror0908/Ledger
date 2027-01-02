@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MainActivity : FlutterActivity() {
     private val fileWorker = Executors.newSingleThreadExecutor()
     private var pending: MethodChannel.Result? = null
-    private var exportData: String? = null
+    private var exportData: ByteArray? = null
     private val pickBackup = 831
     private val saveBackup = 832
     private val pickEmblem = 833
@@ -82,7 +82,7 @@ class MainActivity : FlutterActivity() {
         }
         val source = SpeechSource.fromAction(mode)
         when {
-            source != null -> speech.install(null, reply, source)
+            source != null -> reply.success(SpeechDownloadJob.enqueue(applicationContext, source) ?: false)
             mode == "import" -> {
                 val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
@@ -174,18 +174,30 @@ class MainActivity : FlutterActivity() {
         }
         ledgerLink = LedgerLink(this, MethodChannel(engine.dartExecutor.binaryMessenger, "dev.sierror.ledger/link")) { !gate.locked }
         channel = MethodChannel(engine.dartExecutor.binaryMessenger, "dev.sierror.ledger/device")
-        PaymentBuffer.changed = { channel.invokeMethod("paymentAvailable",null) }
+        if (BuildConfig.PAYMENT_CAPTURE) {
+            PaymentBuffer.changed = { channel.invokeMethod("paymentAvailable", null) }
+        }
         channel.setMethodCallHandler { call, reply ->
+            if (!BuildConfig.PAYMENT_CAPTURE && call.method.startsWith("payment")) {
+                reply.notImplemented()
+                return@setMethodCallHandler
+            }
             when (call.method) {
                 "updateDownload" -> updater.start(call.arguments, reply, install = false)
                 "updateInstall" -> updater.start(call.arguments, reply, install = true)
                 "updateCancel" -> { updater.cancel(); reply.success(null) }
                 "speechReady" -> reply.success(speech.ready)
                 "speechInstall" -> installSpeech(call.arguments, reply)
+                "speechDownloadStatus" -> reply.success(SpeechDownloadJob.status(applicationContext))
                 "speechCancelInstall" -> {
-                    cancelSpeechPicker()
-                    speech.cancel()
-                    reply.success(null)
+                    val ticket = call.arguments as? String
+                    if (ticket != null) {
+                        reply.success(SpeechDownloadJob.cancel(applicationContext, ticket))
+                    } else {
+                        cancelSpeechPicker()
+                        speech.cancel()
+                        reply.success(null)
+                    }
                 }
                 "speechRemove" -> if (gate.locked) reply.success(false) else {
                     cancelSpeechPicker()
@@ -216,6 +228,11 @@ class MainActivity : FlutterActivity() {
                 "finishDictation" -> { dictation.stop(); reply.success(null) }
                 "cancelDictation" -> { dictation.cancel(); reply.success(null) }
                 "paymentSettings" -> reply.success(PaymentBuffer.settings(this))
+                "paymentScreenSettings" -> reply.success(PaymentResultService.settings(this))
+                "paymentDetach" -> {
+                    PaymentBuffer.detach(this)
+                    reply.success(null)
+                }
                 "paymentRead" -> reply.success(PaymentBuffer.read(this,call.arguments as String))
                 "paymentConfig" -> {
                     PaymentBuffer.configure(this,call.arguments as Map<*,*>)
@@ -300,9 +317,19 @@ class MainActivity : FlutterActivity() {
                     val intent = Intent(if (save) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT)
                         .addCategory(Intent.CATEGORY_OPENABLE)
                     if (save) {
-                        exportData = call.argument<String>("data")
-                        intent.type = "application/json"
-                        intent.putExtra(Intent.EXTRA_TITLE, call.argument<String>("name") ?: "Ledger.json")
+                        val name = call.argument<String>("name") ?: "Ledger.json"
+                        val bytes = call.argument<ByteArray>("data")
+                        if (bytes == null || bytes.isEmpty() || bytes.size > maxBytes) {
+                            reply.error("size", "文件为空或超出大小限制", null)
+                            return@setMethodCallHandler
+                        }
+                        intent.type = when (name.substringAfterLast('.')) {
+                            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                            "csv" -> "text/csv"
+                            else -> "application/json"
+                        }
+                        exportData = bytes
+                        intent.putExtra(Intent.EXTRA_TITLE, name)
                     } else {
                         intent.type = "*/*"
                         if (call.method != "pickSemantic") intent.putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/*", "application/octet-stream"))
@@ -493,7 +520,7 @@ class MainActivity : FlutterActivity() {
                         charset("GB18030").newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
                     }
                 } else {
-                    val bytes = (snapshot ?: throw IOException()).toByteArray(Charsets.UTF_8)
+                    val bytes = snapshot ?: throw IOException()
                     if (bytes.size > maxBytes) throw IOException()
                     contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes); it.flush() } ?: throw IOException()
                     true
@@ -524,7 +551,7 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         gate.invalidate()
         updater.cancel()
-        PaymentBuffer.changed = null
+        if (BuildConfig.PAYMENT_CAPTURE) PaymentBuffer.changed = null
         ledgerLink?.close()
         if (watchingWifi) {
             watchingWifi = false

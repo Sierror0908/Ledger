@@ -692,7 +692,11 @@ class _LedgerLine extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Flexible(
-                    child: datedPlan
+                    child:
+                        datedPlan ||
+                            (ticket.subtitle == null &&
+                                !e.planned &&
+                                memo.isEmpty)
                         ? fitText(
                             secondary,
                             type(12.5, color: context.secondary),

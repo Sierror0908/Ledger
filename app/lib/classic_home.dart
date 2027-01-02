@@ -37,18 +37,25 @@ extension _ClassicOverview on _OverviewState {
     final runway = studio
         ? (h * .142).clamp(87.0, 110.0)
         : (h - 393).clamp(92.0, 110.0);
-    // Keep the primary total and its eye above the dock on short phones.
-    // On taller ones leave one more row for the progress line.
+    // Reserve room for the grip, eye, amount and dock. The demo and setup
+    // prompts occupy their own rows above the amount on first launch.
+    final banner = book.demo
+        ? 48.0 + (_showBrandPrompt ? 54 : 0)
+        : _setupReminders.isEmpty
+        ? 0.0
+        : 56.0;
     final space = studio
         ? ((book.demo ? 251.0 : 205.0) + (h >= 656 ? 52 : 0))
-        : (book.demo ? 212.0 : 169.0);
-    final available = h - head - runway - space;
-    final face = math
-        .min(width * .629, math.min(h / 3, available))
+        : 198.0 + banner;
+    double faceFor(double reserved) => math
+        .min(width * .629, math.min(h / 3, h - head - runway - reserved))
         .clamp(126.0, 226.0);
+    final face = faceFor(space);
+    // The receipt shrinks to clear the dock. Keep horizontal travel tied to
+    // the original paper size so showing a prompt never speeds up a turn.
     final stride = studio
         ? (face * .84).clamp(126.0, 209.0)
-        : (face * .457).clamp(83.0, 134.0);
+        : (faceFor(book.demo ? 212 : 169) * .457).clamp(83.0, 134.0);
     hero = top + head + face + runway;
     // The exposed fan accepts taps above the printed sheet. Leave the
     // heading controls clear, even on a short screen.
@@ -57,7 +64,6 @@ extension _ClassicOverview on _OverviewState {
     final pinned = head - 8;
     final reach = hero - top - pinned;
     drawerDistance = reach;
-    final shelf = (h - reach).clamp(0, h);
     // Follow the overview's visible limit without replacing the stored one.
     final tagLimit = book.inBase(focusLimit) > 0 ? focusLimit : 0;
     final paperLight = _ReceiptLight(
@@ -170,7 +176,10 @@ extension _ClassicOverview on _OverviewState {
                       ),
                     ),
                     Container(
-                      constraints: BoxConstraints(minHeight: shelf + reach),
+                      // A short or empty layout stops at the pinned grip.
+                      constraints: BoxConstraints(
+                        minHeight: h + bottom - pinned,
+                      ),
                       width: double.infinity,
                       decoration: BoxDecoration(
                         color: context.sheet,

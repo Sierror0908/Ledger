@@ -7,11 +7,10 @@ class _ReturnRoute<T> extends PageRouteBuilder<T> {
     : super(
         settings: route,
         pageBuilder: (ctx, _, _) => page(ctx),
-        transitionDuration: const Duration(milliseconds: 285),
-        reverseTransitionDuration: const Duration(milliseconds: 265),
+        transitionDuration: const Duration(milliseconds: 245),
+        reverseTransitionDuration: const Duration(milliseconds: 200),
       );
   late final _EdgeObserver _edge = _EdgeObserver(this);
-  bool entering = true;
   double side = 1;
   NavigatorState? _gestureOwner;
   @override
@@ -23,7 +22,6 @@ class _ReturnRoute<T> extends PageRouteBuilder<T> {
 
   void _status(AnimationStatus s) {
     if (s == AnimationStatus.completed || s == AnimationStatus.dismissed) {
-      entering = false;
       if (!_edge.tracking) _end();
     }
   }
@@ -85,7 +83,7 @@ class _ReturnRoute<T> extends PageRouteBuilder<T> {
   bool didPop(T? result) {
     final ok = super.didPop(result);
     final c = controller;
-    if (ok && c != null && c.value > 0 && !entering) {
+    if (ok && c != null && c.value > 0 && _gestureOwner != null) {
       c.animateBack(
         0,
         duration: Duration(milliseconds: (135 + 125 * c.value).round()),
@@ -103,19 +101,24 @@ class _ReturnRoute<T> extends PageRouteBuilder<T> {
     Widget child,
   ) {
     final v = unit(animation.value);
-    final d = entering ? 1 - Curves.easeOutCubic.transform(v) : 1 - v;
-    final lift = unit(d / .42);
-    final dx = entering ? .20 * d : d * (.29 + .77 * d);
+    // Short, reversible travel for taps. Reserve the lifted sheet and long
+    // lateral travel for an interactive Android edge gesture.
+    final interactive = _gestureOwner != null;
+    final d = interactive ? 1 - v : 1 - Curves.easeOutCubic.transform(v);
+    final lift = interactive ? unit(d / .42) : 0.0;
+    final dx = interactive
+        ? side * d * (.29 + .77 * d)
+        : d * math.min(.105, 38 / MediaQuery.sizeOf(context).width);
     final scale = 1 - .062 * lift;
     return FractionalTranslation(
-      translation: Offset(side * dx, 0),
+      translation: Offset(dx, 0),
       child: Transform.scale(
         scale: scale,
         child: ClipRRect(
           borderRadius: BorderRadius.circular(28 * lift),
           clipBehavior: lift > 0 ? Clip.antiAlias : Clip.none,
           child: Opacity(
-            opacity: entering ? unit(v * 3) : 1,
+            opacity: interactive ? 1 : Curves.easeOut.transform(unit(v * 1.75)),
             child: RepaintBoundary(child: child),
           ),
         ),

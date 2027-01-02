@@ -1,8 +1,9 @@
-import 'dart:async' show Completer;
+import 'dart:async' show Completer, unawaited;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'backup_vault.dart';
 import 'book.dart';
@@ -17,6 +18,48 @@ enum LibraryFault { settings, book, storage }
 
 /// Which part of the latest save did not reach disk.
 enum WriteStage { book, settings, backup }
+
+/// Keep the original boolean readable by older versions. Existing opt-ins
+/// without a frequency retain the rolling daily snapshot.
+enum BackupFrequency {
+  off,
+  daily,
+  weekly,
+  monthly;
+
+  static BackupFrequency read(Json prefs) {
+    if (prefs['backup'] != true) return off;
+    return switch (prefs['backup.cycle']) {
+      'weekly' => weekly,
+      'monthly' => monthly,
+      _ => daily,
+    };
+  }
+
+  void store(Json prefs) {
+    prefs['backup'] = this != off;
+    if (this == off) {
+      prefs.remove('backup.cycle');
+    } else {
+      prefs['backup.cycle'] = name;
+    }
+  }
+
+  bool get periodic => this == weekly || this == monthly;
+
+  // File names use civil dates. Compute Monday without subtracting elapsed
+  // hours across DST. A future file must not block a clock rollback.
+  bool covers(String name, DateTime now) {
+    if (!periodic) return false;
+    final start = DateTime.utc(
+      now.year,
+      now.month,
+      this == weekly ? now.day - now.weekday + 1 : 1,
+    );
+    return name.compareTo('auto-${stamp(start)}') >= 0 &&
+        name.compareTo('auto-${stamp(now)}') <= 0;
+  }
+}
 
 /// The wallet separates cards from loans and advances, including in previews.
 class BookInventory {
@@ -271,6 +314,12 @@ class Library {
   static Future<String> exportChecked(LedgerBook book) async =>
       (await _BookSnapshot(book, privateFields: false).encode()).portable;
 
+  // The document picker takes binary payloads for all three formats.
+  static Future<Uint8List> portableBytes(LedgerBook book) {
+    final snapshot = _BookSnapshot(book, privateFields: false);
+    return Isolate.run(() => utf8.encode(snapshot._build().portable));
+  }
+
   // Keep large imports off the animation thread. The worker must use the
   // caller's civil-day epoch, never the isolate's initial demonstration day.
   static Future<LedgerBook> readPreview(
@@ -475,6 +524,7 @@ class Library {
     fault = LibraryFault.book;
     final loaded = await _readBook(demo);
     _accept(loaded);
+    _catchUpBackup();
   }
 
   void _accept(LedgerBook b) {
@@ -566,7 +616,9 @@ class Library {
         !prefsOnly || _retryFull || _pendingFull > 0 || _needsPersonalSave;
     final target = demo;
     final key = _name(target);
-    final auto = full && !target && preferences['backup'] == true;
+    final auto = full && !target
+        ? BackupFrequency.read(preferences)
+        : BackupFrequency.off;
     final when = _clock();
     late String prefs;
     _BookSnapshot? snapshot;
@@ -594,9 +646,9 @@ class Library {
         phase = WriteStage.settings;
         await _write('preferences', prefs);
         if (data != null) preferences['saved.$key'] = true;
-        if (auto && data != null) {
+        if (auto != BackupFrequency.off && data != null) {
           phase = WriteStage.backup;
-          await _automatic(data.portable, when);
+          await _automatic(data.portable, when, frequency: auto);
         }
       },
       full: full,
@@ -684,6 +736,7 @@ class Library {
       preferences['saved.$name'] = true;
       preferences['demo'] = target;
       _accept(loaded);
+      _catchUpBackup();
       return true;
     } catch (_) {
       return false;
@@ -836,14 +889,55 @@ class Library {
     return a.startsWith(b.substring(right.end), left.end);
   }
 
-  Future<void> _automatic(String copy, DateTime now) async {
-    if (!_autoLoaded) {
+  // A later edit in a week/month may not have been backed up yet. Check at
+  // open without delaying the first frame or starting a background timer.
+  // The serialized queue must only ever see the version loaded from disk.
+  void _catchUpBackup() {
+    final frequency = BackupFrequency.read(preferences);
+    if (demo || !frequency.periodic || _needsPersonalSave) return;
+    final current = book, when = _clock();
+    late final _BookSnapshot snapshot;
+    try {
+      snapshot = _BookSnapshot(current, privateFields: false);
+    } catch (_) {
+      // A failed backup must not turn a successful open into recovery mode.
+      failed = true;
+      failedStage = WriteStage.backup;
+      problem = '自动备份失败，账本未更改';
+      return;
+    }
+    unawaited(
+      _enqueue(() async {
+        final names = await _names(false, automatic: true);
+        if (names.any((name) => frequency.covers(name, when)) ||
+            !identical(current, book) ||
+            BackupFrequency.read(preferences) != frequency) {
+          return;
+        }
+        final data = await snapshot.encode();
+        await _automatic(data.portable, when, frequency: frequency);
+      }, phase: () => WriteStage.backup),
+    );
+  }
+
+  Future<void> _automatic(
+    String copy,
+    DateTime now, {
+    BackupFrequency? frequency,
+  }) async {
+    final cycle = frequency ?? BackupFrequency.read(preferences);
+    if (cycle == BackupFrequency.off) return;
+    final name = 'auto-${stamp(now)}';
+    if (!_autoLoaded ||
+        cycle.periodic && (_lastAutoName?.compareTo(name) ?? 0) > 0) {
       final names = await _names(false, automatic: true);
-      if (names.isEmpty) {
+      final latest = cycle.periodic
+          ? names.where((n) => n.compareTo(name) <= 0).firstOrNull
+          : names.firstOrNull;
+      if (latest == null) {
         _lastAuto = null;
         _lastAutoName = null;
       } else {
-        final latest = names.first;
         try {
           final text = await _read(latest);
           // Private fields in older app-local snapshots cannot trigger
@@ -855,6 +949,9 @@ class Library {
           _lastAuto = await exportChecked(portable);
           _lastAutoName = latest;
         } on FormatException {
+          // Do not replace an unreadable same-day point, even when its key is
+          // temporarily unavailable. The primary book has already been saved.
+          if (latest == name) rethrow;
           _lastAuto = null;
           _lastAutoName = null;
         }
@@ -864,13 +961,12 @@ class Library {
     if (_lastAuto == null && _sameContent(copy, export(LedgerBook.blank()))) {
       return;
     }
-    if (_lastAuto != null &&
-        _sameContent(copy, _lastAuto!) &&
-        _lastAutoName != null &&
+    if (_lastAutoName != null &&
+        _lastAuto != null &&
+        (cycle.covers(_lastAutoName!, now) || _sameContent(copy, _lastAuto!)) &&
         await _path(_lastAutoName!).exists()) {
       return;
     }
-    final name = 'auto-${stamp(now)}';
     await _write(name, copy, verify: true);
     final names = await _names(false, automatic: true);
     final keep = retained(names, now);

@@ -1,5 +1,5 @@
 import 'package:flutter/services.dart';
-import 'package:ledger/main.dart' show Overview;
+import 'package:ledger/main.dart' show Overview, device;
 import 'package:ledger/statement_import.dart' show statementPrompt;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' hide Flow;
@@ -47,11 +47,18 @@ void main() {
       scale: 1.45,
     );
     await openAction(t, '全部设置');
-    await tap(t, '数据与备份');
-    expect(find.text('JSON · 未加密'), findsOneWidget);
-    await t.ensureVisible(find.text('复制整理提示词'));
+    await t.ensureVisible(find.byKey(const Key('backup-settings')));
     await t.pumpAndSettle();
-    await tap(t, '复制整理提示词');
+    await tap(t, '数据与备份');
+    expect(find.text('Excel · CSV · JSON'), findsOneWidget);
+    expect(find.byKey(const Key('backup-prompt')), findsNothing);
+    await t.ensureVisible(find.byKey(const Key('backup-append')));
+    await t.pumpAndSettle();
+    await tap(t, const Key('backup-append'));
+    expect(copied, isNull);
+    expect(find.byKey(const Key('import-file')), findsOneWidget);
+    await tap(t, const Key('backup-prompt'));
+    expect(find.textContaining('不会上传账单'), findsOneWidget);
     expect(copied, statementPrompt);
     expect(find.text('整理提示词已复制'), findsOneWidget);
     await t.ensureVisible(find.byKey(const Key('guide-done')));
@@ -91,7 +98,7 @@ void main() {
       await back(t);
       expect(find.text('Settings'), findsOneWidget);
       expect(find.text('Data & backups'), findsOneWidget);
-      await choose('appearance');
+      await choose('layout');
       await choose('insights-toggle');
       expect(find.text('Suggestions'), findsOneWidget);
       await choose('insights-master');
@@ -102,7 +109,7 @@ void main() {
       expect(find.text('语言'), findsOneWidget);
       await back(t);
       expect(find.text('设置'), findsOneWidget);
-      await choose('appearance');
+      await choose('layout');
       await choose('insights-toggle');
       expect(find.text('建议'), findsOneWidget);
       final toggle = find.byKey(const Key('insights-master'));
@@ -175,14 +182,20 @@ void main() {
     },
   );
   testWidgets(
-    'settings cover the reference hierarchy, monthly budget replaces existing digits and zero clears it',
+    'settings group budgets, privacy and layout independently, zero clears the budget',
     (t) async {
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        device,
+        (call) async => call.method == 'lockDelay' ? -1 : null,
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(device, null));
       await boot(t, classic: true, size: const Size(360, 745));
       await openAction(t, '全部设置');
       expect(find.text('记账'), findsOneWidget);
       expect(find.text('汇率'), findsOneWidget);
       expect(find.text('数据与备份'), findsOneWidget);
-      await tap(t, const Key('book-settings'));
+      await tap(t, const Key('budget-settings'));
       await tap(t, const Key('monthly-budget'));
       await tap(t, const Key('amount-8'));
       await tap(t, const Key('amount-0'));
@@ -193,11 +206,19 @@ void main() {
       await tap(t, '完成');
       expect(find.text('未设置'), findsWidgets);
       await back(t);
-      await tap(t, const Key('appearance'));
+      await Scrollable.ensureVisible(
+        t.element(find.byKey(const Key('app-lock'))),
+        alignment: .5,
+      );
+      await t.pumpAndSettle();
+      await tap(t, const Key('app-lock'));
+      expect(find.text('隐私'), findsOneWidget);
       await tap(t, const Key('amount-private'));
+      await back(t);
+      await t.ensureVisible(find.byKey(const Key('layout')));
+      await t.pumpAndSettle();
       await tap(t, const Key('layout'));
       expect(find.text('今日价签'), findsOneWidget);
-      await back(t);
       await back(t);
       await back(t);
       expect(find.byKey(const Key('global-query')), findsOneWidget);
@@ -283,8 +304,16 @@ void main() {
       await t.dragFrom(const Offset(150, 510), const Offset(0, -430));
       await t.pumpAndSettle();
       await openAction(t, '全部设置');
-      await tap(t, const Key('appearance'));
+      await Scrollable.ensureVisible(
+        t.element(find.byKey(const Key('layout'))),
+        alignment: .5,
+      );
+      await t.pumpAndSettle();
       await tap(t, const Key('layout'));
+      expect(
+        find.byKey(const Key('layout-overview')).hitTestable(),
+        findsOneWidget,
+      );
       await t.dragFrom(const Offset(135, 526), const Offset(0, -340));
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);

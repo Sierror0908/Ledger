@@ -21,7 +21,10 @@ void expectHint(WidgetTester t, String step) {
   final target = t.getRect(key('try-$step'));
   final dynamic painter = t.widget<CustomPaint>(key('guide-focus')).painter;
   expect(key('guide-hint'), findsOneWidget);
-  expect(find.text(entry ? '轻点记一笔，长按说话' : '点右上角「＋」添加账户'), findsOneWidget);
+  expect(
+    find.textContaining(entry ? '装好语音包后可长按说话' : '点钱包右上角的「＋」'),
+    findsOneWidget,
+  );
   expect((target.center - t.getCenter(anchor)).distance, lessThan(.1));
   expect(target.width, closeTo(target.height, .1));
   expect(painter.focus, target.inflate(4));
@@ -156,7 +159,11 @@ void main() {
     await t.pumpAndSettle();
     expect(key('guide-checked'), findsOneWidget);
     await hit(t, 'guide-close');
-    expect(key('report-trace'), findsNothing);
+    // The live January chart keeps its first-day point and no practice totals.
+    expect(key('report-trace'), findsOneWidget);
+    expect(t.getSemantics(key('report-trace')).value, contains('1月1日'));
+    expect(find.text('1月支出'), findsOneWidget);
+    expect(find.text('2026年12月支出'), findsNothing);
     expect(key('classic-total'), findsOneWidget);
     expect(today, jan);
     expect(encodeBook(lib.book), original);

@@ -925,13 +925,15 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
     }
     setState(() => busy = true);
     saveDraft?.cancel();
-    if (original == null && !widget.asTemplate && entry.counts && !more) {
+    if (original == null && !widget.asTemplate && entry.counts) {
       final match = ReceiptMatch.find(book, entry);
       if (match != null &&
-          (name.isNotEmpty ||
-              match.entry.isRefund ||
-              book.imported(match.entry) ||
-              match.entry.occurrence.isNotEmpty)) {
+          (PaymentReceipt.posted(book, match.entry) ||
+              !more &&
+                  (name.isNotEmpty ||
+                      match.entry.isRefund ||
+                      book.imported(match.entry) ||
+                      match.entry.occurrence.isNotEmpty))) {
         final rev = book.revision;
         final keep = await owner.reviewMatch(entry, match);
         if (!mounted) return;

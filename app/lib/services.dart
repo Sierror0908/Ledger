@@ -26,6 +26,7 @@ part 'chat_access.dart';
 part 'chat_change_fallback.dart';
 part 'chat_followup.dart';
 part 'chat_tools.dart';
+part 'setting_page.dart';
 part 'chat_manual.dart';
 part 'chat_guide_lookup.dart';
 part 'chat_functions.dart';
@@ -72,7 +73,7 @@ class SecretInPrompt extends ServiceFailure {
   const SecretInPrompt() : super('提问中可能含有密钥，请删除后再问');
 }
 
-typedef SendJson = Future<Json> Function(
+typedef SendJson = Future<Object?> Function(
   Uri uri,
   Map<String, String> headers,
   Json? body,
@@ -319,6 +320,7 @@ class OnlineServices {
     Map<String, String> headers = const {},
     Json? data,
     bool oneReleaseCheck = false,
+    Json Function(Object?)? decodeResponse,
     Duration? requestTimeout,
     void Function()? beforeWrite,
   }) async {
@@ -335,7 +337,15 @@ class OnlineServices {
       ..userAgent = 'Ledger Android';
     (_clients[s] ??= {}).add(client);
     Future<Json> request() async {
-      if (transport != null) return transport!(uri, headers, data);
+      Json decode(Object? parsed) {
+        if (decodeResponse != null) return decodeResponse(parsed);
+        if (parsed is! Json) throw const ServiceFailure('返回的数据格式不正确');
+        return parsed;
+      }
+
+      if (transport != null) {
+        return decode(await transport!(uri, headers, data));
+      }
       final req = await client.openUrl(data == null ? 'GET' : 'POST', uri);
       // Permissions can change while waiting for the connection. Recheck
       // the preview before writing either authorization headers or content.
@@ -367,9 +377,7 @@ class OnlineServices {
         }
         bytes.add(chunk);
       }
-      final parsed = jsonDecode(utf8.decode(bytes.takeBytes()));
-      if (parsed is! Json) throw const ServiceFailure('返回的数据格式不正确');
-      return parsed;
+      return decode(jsonDecode(utf8.decode(bytes.takeBytes())));
     }
 
     try {
@@ -1069,14 +1077,17 @@ class OnlineServices {
   Future<LedgerRelease> latestRelease(
     String path, {
     bool once = false,
+    bool development = false,
   }) async {
     if (!repositoryName(path)) throw const ServiceFailure('仓库格式为 所有者/仓库名');
+    final route = development ? 'releases' : 'releases/latest';
     final value = await _send(
       Online.updates,
-      Uri.https('api.github.com', '/repos/$path/releases/latest'),
+      Uri.https('api.github.com', '/repos/$path/$route'),
       oneReleaseCheck: once,
+      decodeResponse: development ? LedgerRelease._latestInFeed : null,
     );
-    return LedgerRelease._github(path, value);
+    return LedgerRelease._github(path, value, development: development);
   }
 }
 
@@ -1104,19 +1115,6 @@ bool repositoryName(String name) =>
     RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$')
         .hasMatch(name) &&
     !name.contains('..');
-bool validRelease(String s) =>
-    RegExp(r'^v?\d{1,6}\.\d{1,6}\.\d{1,6}$').hasMatch(s);
-bool newerVersion(String found, String local) {
-  if (!validRelease(found) || !validRelease(local)) return false;
-  List<int> parts(String s) =>
-      s.replaceFirst('v', '').split('.').map(int.parse).toList();
-  final a = parts(found), b = parts(local);
-  for (int i = 0; i < 3; i++) {
-    if (a[i] != b[i]) return a[i] > b[i];
-  }
-  return false;
-}
-
 Json promptPreview(
   LedgerBook book,
   String question, {

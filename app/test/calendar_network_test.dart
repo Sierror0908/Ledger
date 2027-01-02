@@ -111,6 +111,7 @@ void main() {
       await boot(t, classic: true, referenceSurface: true);
       final dynamic host = t.state(find.byType(Overview));
       host.prefs['releaseRepo'] = 'demo/ledger';
+      host.prefs['releaseChannel'] = 'stable';
       final fake = _FakeGet(
         (uri) async => {
           'tag_name': 'v9.2.1',
@@ -127,7 +128,8 @@ void main() {
         expect(fake.requests, isEmpty);
         await hit(t, by('about-check'));
         await hit(t, find.text('检查').last);
-        expect(by('about-release'), findsOneWidget);
+        expect(by('about-release'), findsNothing);
+        expect(by('about-update'), findsOneWidget);
         expect(host.prefs['releaseVersion'], 'v9.2.1');
         expect(host.online.enabled(Online.updates), isFalse);
         expect(host.prefs['updatesAuto'], isNot(true));

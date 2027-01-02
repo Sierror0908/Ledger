@@ -113,14 +113,16 @@ extension _ClassicAccounts on _OverviewState {
                   alignment: Alignment.centerLeft,
                 ),
               ),
-              if (a != null)
-                Flexible(
+              if (a != null) ...[
+                const SizedBox(width: 12),
+                Expanded(
                   child: fitText(
                     classicBalance(a),
                     type(14, color: ctx.secondary),
                     alignment: Alignment.centerRight,
                   ),
                 ),
+              ],
               const SizedBox(width: 8),
               Icon(
                 selected == (a?.id ?? '') ? Icons.check_rounded : null,
@@ -392,7 +394,7 @@ extension _ClassicComposer on _ComposerState {
   }
 
   Widget receiptHeader(double top, double head) {
-    final look = headerLook, compact = head < 203;
+    final look = headerLook, compact = head < 216;
     final label = _receiptLabel(cat);
     final showName = title.isNotEmpty && title != cat.name && title != label;
     final redTransfer =
@@ -476,7 +478,11 @@ extension _ClassicComposer on _ComposerState {
                         ),
                         Expanded(
                           child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 15),
+                            padding: EdgeInsets.symmetric(
+                              horizontal: MediaQuery.sizeOf(context).width < 350
+                                  ? 8
+                                  : 15,
+                            ),
                             child: _ReceiptToggle(
                               widget.asTemplate || reviewing
                                   ? [
@@ -636,7 +642,7 @@ extension _ClassicComposer on _ComposerState {
                     ),
                     const Spacer(flex: 2),
                     SizedBox(
-                      height: compact ? 37 : 49,
+                      height: (head - 153).clamp(37.0, 49.0),
                       width: double.infinity,
                       child: GestureDetector(
                         onLongPress: amountEditor,
@@ -725,7 +731,7 @@ extension _ClassicComposer on _ComposerState {
     );
   }
 
-  Widget receiptCategories() {
+  Widget receiptCategories({required double height}) {
     final list = _receiptCategories(book, flow == Flow.income);
     Future<void> manage(Category? c) async {
       if (c == null) {
@@ -773,6 +779,9 @@ extension _ClassicComposer on _ComposerState {
     final current = list.indexWhere((c) => c.id == expandedCategory);
     final children = groups[expandedCategory] ?? const <Category>[];
     final shops = menus[expandedCategory] ?? const <String>[];
+    // Keep the selected category visible above both shortcut rows.
+    final compact = height < 226 && children.isNotEmpty && flow == Flow.expense;
+    final shopSize = compact ? 26.0 : 36.0;
     void bringIntoView() {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         final anchor = childPanel.currentContext;
@@ -788,7 +797,7 @@ extension _ClassicComposer on _ComposerState {
 
     Widget merchantCell(BuildContext ctx, String name) {
       final active = title == name;
-      final fallback = _ReceiptEmblem(_shopLook(name, cat), size: 36);
+      final fallback = _ReceiptEmblem(_shopLook(name, cat), size: shopSize);
       return Semantics(
         button: true,
         selected: active,
@@ -821,7 +830,14 @@ extension _ClassicComposer on _ComposerState {
                     color: active ? ctx.link : Colors.transparent,
                   ),
                 ),
-                child: _artwork(ctx, book, name, 36, fallback, category: cat),
+                child: _artwork(
+                  ctx,
+                  book,
+                  name,
+                  shopSize,
+                  fallback,
+                  category: cat,
+                ),
               ),
               const SizedBox(height: 3),
               SizedBox(
@@ -875,7 +891,7 @@ extension _ClassicComposer on _ComposerState {
           children: [
             if (flow == Flow.expense)
               SizedBox(
-                height: 70,
+                height: compact ? 54 : 70,
                 child: Row(
                   children: [
                     Expanded(
@@ -903,14 +919,17 @@ extension _ClassicComposer on _ComposerState {
                         child: Column(
                           children: [
                             SizedBox(
-                              height: 45,
+                              height: compact ? 32 : 45,
                               child: Icon(
                                 Icons.tune_rounded,
                                 color: ctx.link,
                                 size: 21,
                               ),
                             ),
-                            fitText('管理', type(12, color: ctx.link)),
+                            SizedBox(
+                              height: 17,
+                              child: fitText('管理', type(12, color: ctx.link)),
+                            ),
                           ],
                         ),
                       ),
@@ -920,7 +939,7 @@ extension _ClassicComposer on _ComposerState {
               ),
             if (children.isNotEmpty)
               SizedBox(
-                height: 38,
+                height: 48,
                 child: ListView.separated(
                   key: ValueKey('subcats-$expandedCategory'),
                   scrollDirection: Axis.horizontal,
@@ -930,6 +949,7 @@ extension _ClassicComposer on _ComposerState {
                   itemBuilder: (ctx, i) {
                     final sub = children[i];
                     final active = cat.id == sub.id;
+                    final selectedInk = ctx.dark ? _segmentInk : Colors.white;
                     return Semantics(
                       button: true,
                       selected: active,
@@ -940,10 +960,14 @@ extension _ClassicComposer on _ComposerState {
                         onTap: () => choose(sub),
                         child: AnimatedContainer(
                           duration: speed(160),
-                          margin: const EdgeInsets.symmetric(vertical: 2),
+                          margin: const EdgeInsets.symmetric(vertical: 6),
                           padding: const EdgeInsets.symmetric(horizontal: 10),
                           decoration: BoxDecoration(
-                            color: active ? ctx.link : ctx.surface,
+                            color: active
+                                ? ctx.link
+                                : ctx.dark
+                                ? mix(ctx.surface, ctx.text, .06)
+                                : ctx.surface,
                             borderRadius: BorderRadius.circular(13),
                           ),
                           child: Row(
@@ -952,9 +976,7 @@ extension _ClassicComposer on _ComposerState {
                                   Icon(
                                     _receiptLook(sub).$2,
                                     size: 15,
-                                    color: active
-                                        ? Colors.white
-                                        : ctx.secondary,
+                                    color: active ? selectedInk : ctx.secondary,
                                   ),
                               const SizedBox(width: 4),
                               ConstrainedBox(
@@ -963,7 +985,7 @@ extension _ClassicComposer on _ComposerState {
                                   sub.name,
                                   type(
                                     12.5,
-                                    color: active ? Colors.white : ctx.text,
+                                    color: active ? selectedInk : ctx.text,
                                     weight: semibold,
                                   ),
                                 ),
@@ -981,15 +1003,46 @@ extension _ClassicComposer on _ComposerState {
       );
     }
 
-    Widget cell(BuildContext ctx, Category? c, {bool child = false}) {
+    Widget cell(BuildContext ctx, Category? c, {required bool small}) {
       final size = math.min(
-        50.0,
+        small ? 31.0 : 50.0,
         (MediaQuery.sizeOf(ctx).width - 34) / _categoryColumns - 6,
       );
       final selected = c != null && (cat.id == c.id || cat.parent == c.id);
+      final expanded = c != null && expands(c.id)
+          ? expandedCategory == c.id
+          : null;
+      Widget emblem(Category category) {
+        final photo = _categoryArt(category, size);
+        if (photo == null) {
+          return _ReceiptEmblem(
+            _receiptLook(category),
+            size: size,
+            selected: selected,
+            frame: false,
+          );
+        }
+        return DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(size * .24),
+            border: selected ? Border.all(color: ctx.link, width: 2) : null,
+          ),
+          child: photo,
+        );
+      }
+
       return Semantics(
         button: true,
         selected: selected,
+        expanded: expanded,
+        onExpand: expanded == false ? () => choose(c) : null,
+        onCollapse: expanded == true ? () => choose(c) : null,
+        onLongPressHint: c == null
+            ? null
+            : ctx.english
+            ? 'Edit category'
+            : '编辑分类',
         child: GestureDetector(
           key: ValueKey('cat-${c?.id ?? "manage"}'),
           behavior: HitTestBehavior.opaque,
@@ -1002,49 +1055,7 @@ extension _ClassicComposer on _ComposerState {
                   scale: selected ? 1 : .995,
                   duration: speed(160),
                   curve: Curves.easeOutBack,
-                  child: Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      if (_categoryArt(c, size) case final photo?)
-                        DecoratedBox(
-                          position: DecorationPosition.foreground,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(size * .24),
-                            border: selected
-                                ? Border.all(color: ctx.link, width: 2)
-                                : null,
-                          ),
-                          child: photo,
-                        )
-                      else
-                        _ReceiptEmblem(
-                          _receiptLook(c),
-                          size: size,
-                          selected: selected,
-                          frame: false,
-                        ),
-                      if (expands(c.id))
-                        Positioned(
-                          right: -2,
-                          bottom: -1,
-                          child: CircleAvatar(
-                            radius: 8,
-                            backgroundColor: selected
-                                ? _receiptLook(c).$1
-                                : ctx.dark
-                                ? const Color(0xff63646d)
-                                : ctx.secondary,
-                            child: Icon(
-                              expandedCategory == c.id
-                                  ? Icons.expand_less
-                                  : Icons.more_horiz,
-                              size: 14,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
+                  child: emblem(c),
                 )
               else
                 Container(
@@ -1060,15 +1071,11 @@ extension _ClassicComposer on _ComposerState {
                     color: ctx.secondary,
                   ),
                 ),
-              const SizedBox(height: 7),
+              SizedBox(height: small ? 3 : 7),
               SizedBox(
                 height: 17,
                 child: fitText(
-                  c == null
-                      ? '管理'
-                      : child
-                      ? c.name
-                      : _receiptLabel(c),
+                  c == null ? '管理' : _receiptLabel(c),
                   type(
                     13,
                     color: selected ? ctx.text : ctx.secondary,
@@ -1100,7 +1107,7 @@ extension _ClassicComposer on _ComposerState {
             return Column(
               children: [
                 SizedBox(
-                  height: 82,
+                  height: expanded && compact ? 54 : 82,
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -1112,7 +1119,11 @@ extension _ClassicComposer on _ComposerState {
                         Expanded(
                           child: i > list.length
                               ? const SizedBox.shrink()
-                              : cell(ctx, list.elementAtOrNull(i)),
+                              : cell(
+                                  ctx,
+                                  list.elementAtOrNull(i),
+                                  small: expanded && compact,
+                                ),
                         ),
                     ],
                   ),
@@ -1127,7 +1138,9 @@ extension _ClassicComposer on _ComposerState {
                       : Container(
                           key: ValueKey('children-$expandedCategory'),
                           margin: const EdgeInsets.only(bottom: 12),
-                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          padding: EdgeInsets.symmetric(
+                            vertical: compact ? 4 : 8,
+                          ),
                           decoration: BoxDecoration(
                             color: ctx.text.withValues(alpha: .052),
                             borderRadius: BorderRadius.circular(21),
@@ -1344,7 +1357,7 @@ extension _ClassicComposer on _ComposerState {
             children: [
               side(false),
               SizedBox(
-                width: 40,
+                width: 48,
                 child: ActionIcon(
                   Icons.arrow_forward_rounded,
                   '交换账户',
@@ -1389,10 +1402,8 @@ extension _ClassicComposer on _ComposerState {
                           ? '手续费 ${owner.visibleCash(fee, this.unit)}'
                           : '转账手续费',
                       transferFee,
-                      small: true,
                     ),
-                  if (exchange)
-                    _Button('实际到账 $arrivedLabel', receiptValue, small: true),
+                  if (exchange) _Button('实际到账 $arrivedLabel', receiptValue),
                 ],
               ),
             );
@@ -1415,7 +1426,17 @@ extension _ClassicComposer on _ComposerState {
             valueListenable: _noteInput,
             builder: (_, value, child) => Semantics(
               label: value.text.isEmpty ? null : '备注',
-              child: child,
+              // Keep the placeholder and the text field on one baseline.
+              // The full-width editor always uses the user's text scale.
+              child: MediaQuery.withClampedTextScaling(
+                maxScaleFactor:
+                    !typing &&
+                        value.text.isEmpty &&
+                        MediaQuery.sizeOf(ctx).width < 370
+                    ? 1.35
+                    : double.infinity,
+                child: child!,
+              ),
             ),
             child: TextFormField(
               key: const Key('entry-note'),
@@ -1439,7 +1460,7 @@ extension _ClassicComposer on _ComposerState {
                 counterText: '',
                 border: InputBorder.none,
                 constraints: const BoxConstraints.tightFor(height: 48),
-                hintText: context.uiLabel('备注'),
+                hintText: ctx.uiLabel('备注'),
                 hintStyle: type(14.5, color: ctx.secondary),
                 contentPadding: EdgeInsets.only(left: typing ? 14 : 10),
               ),
@@ -1600,7 +1621,7 @@ extension _ClassicComposer on _ComposerState {
             future ? 602.0 : 551.0,
             box.maxHeight - top - bottom,
           );
-          final head = (usable * .316).clamp(178.0, 234.0);
+          final head = (usable * .316).clamp(190.0, 234.0);
           final keys = (usable * .306).clamp(173.0, 247.0);
           return Material(
             color: owner.studio
@@ -1645,7 +1666,11 @@ extension _ClassicComposer on _ComposerState {
                                     alignment: Alignment.topCenter,
                                     child: receiptTransfers(),
                                   )
-                                : receiptCategories(),
+                                : LayoutBuilder(
+                                    builder: (_, box) => receiptCategories(
+                                      height: box.maxHeight,
+                                    ),
+                                  ),
                           ),
                         ),
                       ),

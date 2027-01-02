@@ -82,7 +82,7 @@ void main() {
       final natural = book.budgetStatus().span;
       await hit(t, by('tab-4'));
       await hit(t, find.byIcon(Icons.settings_outlined).first);
-      await hit(t, by('book-settings'));
+      await hit(t, by('budget-settings'));
       await t.ensureVisible(find.text('月报起始日'));
       await hit(t, find.text('月报起始日'));
       await t.pumpAndSettle();

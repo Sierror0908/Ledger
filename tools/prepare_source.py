@@ -19,19 +19,25 @@ NATIVE_NOTICES = ('Apache-2.0.txt', 'ocr/NOTICE.txt',
                   'ONNXRuntime-LICENSE.txt', 'ONNXRuntime-ThirdPartyNotices.txt')
 FILES = {
     'LICENSE', '.gitignore', '.gitattributes', '.github/workflows/ci.yml',
-    'docs/build.md', 'docs/images/ledger.svg', 'docs/images/version.svg',
+    'AGENTS.md', 'ARCHITECTURE.md', 'CONTRIBUTING.md', 'DESIGN.md',
+    'docs/roadmap.md', 'docs/maintainers.md', 'docs/review-1.0.2.md',
+    '.github/pull_request_template.md',
+    '.github/ISSUE_TEMPLATE/config.yml', '.github/ISSUE_TEMPLATE/01-bug.yml',
+    '.github/ISSUE_TEMPLATE/02-idea.yml', '.github/ISSUE_TEMPLATE/03-handoff.yml',
+    'docs/build.md', 'docs/chatgpt.md', 'docs/images/ledger.svg', 'docs/images/version.svg',
     'docs/images/android.svg', 'docs/images/flutter.svg', 'docs/images/license.svg',
     'docs/images/overview.png', 'docs/images/calendar.png', 'docs/images/report.png',
     'docs/images/entry.png', 'docs/images/wallet.png', 'docs/images/categories.png',
     'docs/images/voice.png', 'docs/images/receipts.png', 'docs/images/assistant.png',
-    'tools/check_legacy_books.py',
+    'tools/check_legacy_books.py', 'tools/review_sheets.py',
     'PRIVACY.md', 'SECURITY.md', 'NOTICE.md', 'CHANGELOG.md',
     'tools/prepare_voice.py', 'app/android/app/proguard-rules.pro',
     *(ANDROID_ASSETS + name for name in (*OCR_MODELS, *NATIVE_NOTICES)),
-    'app/assets/AGPL-3.0.txt', 'app/test/fixtures/ledger-0.9.5.json',
+    'app/assets/ledger.svg', 'app/assets/AGPL-3.0.txt', 'app/test/fixtures/ledger-0.9.5.json',
     'app/.metadata', 'app/.gitignore', 'app/pubspec.yaml', 'app/pubspec.lock',
     'app/analysis_options.yaml', 'app/mobile.ps1', 'app/assets/Lucide-LICENSE.txt',
-    'app/tool/layout_review.dart',
+    'app/tool/layout_review.dart', 'app/tool/review_targets.dart',
+    'app/tool/payment_review.dart', 'app/tool/assistant_review_test.dart',
     'app/tool/frame_probe.dart', 'app/tool/journey_probe.dart', 'app/tool/search_probe.dart',
     'app/android/.gitignore', 'app/android/build.gradle.kts',
     'app/android/app/build.gradle.kts', 'app/android/settings.gradle.kts',
@@ -70,7 +76,7 @@ def check_ocr(read, prefix):
 def public_tree():
     revision = git('rev-parse', 'HEAD').decode().strip()
     pubspec = git('show', revision + ':app/pubspec.yaml')
-    version = re.search(rb'(?m)^version: ([0-9.]+)\+', pubspec)[1].decode()
+    version = re.search(rb'(?m)^version: ([0-9.]+(?:-dev\.[1-9][0-9]{0,5})?)\+', pubspec)[1].decode()
     guide = f'docs/experience-{version}.md'
     tracked = git('ls-tree', '-r', '--name-only', '-z', revision).decode().split('\0')
     # The distribution repository already has its own top-level README.
