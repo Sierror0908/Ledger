@@ -1363,6 +1363,25 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
     );
   }
 
+  // Management can be opened without closing this entry. Do not carry a
+  // deleted category into a new draft or the next posting.
+  void refreshCategorySelection() {
+    if (!mounted) return;
+    final parent = book.category(cat.parent);
+    if (!identical(book.category(cat.id), cat) ||
+        cat.hidden ||
+        parent?.hidden == true) {
+      refresh(() {
+        cat = parent != null && !parent.hidden
+            ? parent
+            : options.firstOrNull ?? cat;
+        expandedCategory = pickedShop = null;
+      });
+    } else {
+      setState(() {});
+    }
+  }
+
   Widget categories() {
     final list = options;
     final slots = MediaQuery.sizeOf(context).width < 346 ? 4 : 5;
@@ -1388,14 +1407,14 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
                 await selectCat(c);
               } else {
                 await owner.manageCategories();
-                if (mounted) setState(() {});
+                refreshCategorySelection();
               }
             },
             onLongPress: c == null
                 ? null
                 : () async {
                     await owner.changeCategory(c);
-                    if (mounted) setState(() {});
+                    refreshCategorySelection();
                   },
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4),
