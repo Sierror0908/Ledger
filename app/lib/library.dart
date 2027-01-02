@@ -804,20 +804,26 @@ extension _Archive on _OverviewState {
           mainAxisSize: MainAxisSize.min,
           children: [
             const _ReceiptGrip(dismissible: true),
-            Text(
-              ctx.english
-                  ? 'Review ${list.length} possible matches'
-                  : '核对 ${list.length} 笔相似流水',
-              style: type(19, weight: strong),
-              textAlign: TextAlign.center,
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 22),
+              child: Text(
+                ctx.english
+                    ? (list.length == 1
+                          ? 'Review 1 possible match'
+                          : 'Review ${list.length} possible matches')
+                    : '核对 ${list.length} 笔相似流水',
+                style: type(19, weight: strong),
+                textAlign: TextAlign.center,
+              ),
             ),
             const SizedBox(height: 8),
             Flexible(
               child: ListView.separated(
+                primary: false,
                 shrinkWrap: true,
                 itemCount: list.length,
                 padding: const EdgeInsets.symmetric(horizontal: 22),
-                separatorBuilder: (_, _) => const Divider(),
+                separatorBuilder: (ctx, _) => _rule(ctx),
                 itemBuilder: (ctx, i) {
                   final row = list[i];
                   final reason = row.match.reason;
@@ -835,31 +841,41 @@ extension _Archive on _OverviewState {
                                   : '第 ${row.number} 笔 · $reason',
                               style: type(13, color: ctx.secondary),
                             ),
-                            const SizedBox(height: 7),
-                            Text(
-                              '${ctx.uiLabel('已有')}　${matchLine(row.match.entry)}',
-                              style: type(15, height: 1.45),
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              '${ctx.uiLabel('导入')}　${matchLine(row.incoming)}',
-                              style: type(15, height: 1.45),
-                            ),
+                            for (final pair in [
+                              (ctx.uiLabel('已有'), row.match.entry),
+                              (ctx.uiLabel('导入'), row.incoming),
+                            ]) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                pair.$1,
+                                style: type(
+                                  12.5,
+                                  weight: semibold,
+                                  color: ctx.secondary,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                matchLine(pair.$2),
+                                style: type(15, height: 1.45),
+                              ),
+                            ],
                             const SizedBox(height: 12),
-                            SegmentedButton<bool>(
-                              segments: [
-                                ButtonSegment(
-                                  value: false,
-                                  label: Text(ctx.uiLabel('同一笔')),
-                                ),
-                                ButtonSegment(
-                                  value: true,
-                                  label: Text(ctx.uiLabel('两笔都留')),
-                                ),
-                              ],
-                              selected: {row.keep},
-                              onSelectionChanged: (v) =>
-                                  refresh(() => row.keep = v.first),
+                            _Segments(
+                              const ['同一笔', '两笔都留'],
+                              row.keep ? 1 : 0,
+                              (next) {
+                                final keep = next == 1;
+                                if (row.keep == keep) return;
+                                tick();
+                                refresh(() => row.keep = keep);
+                              },
+                              key: Key('import-conflict-$i'),
+                              reduce: reduce,
+                              touchHeight: 48,
+                              itemKey: (choice) => Key(
+                                'import-conflict-$i-${choice == 1 ? 'keep' : 'match'}',
+                              ),
                             ),
                           ],
                         ),
@@ -871,11 +887,27 @@ extension _Archive on _OverviewState {
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(22, 8, 22, 12),
-              child: _Button(
-                '继续预览',
-                () => Navigator.pop(ctx, true),
-                primary: true,
-                fill: true,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _Button(
+                      '取消',
+                      () => Navigator.pop(ctx, false),
+                      key: const Key('import-review-cancel'),
+                      fill: true,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _Button(
+                      '继续预览',
+                      () => Navigator.pop(ctx, true),
+                      key: const Key('import-review-continue'),
+                      primary: true,
+                      fill: true,
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -906,8 +938,14 @@ extension _Archive on _OverviewState {
       _StatementIssue.empty => '没有可导入的流水',
     };
     final summary = switch (issue) {
-      null => '保留已有流水，预览查重后再导入。',
-      _StatementIssue.backup => '未更改账本。要替换当前账本，请返回选择「从备份恢复」。',
+      null =>
+        ctx.english
+            ? 'Keeps existing entries. Preview duplicates first.'
+            : '保留已有流水，先预览查重。',
+      _StatementIssue.backup =>
+        ctx.english
+            ? 'No changes made. Go back to Restore from backup to replace.'
+            : '未更改账本。如需替换，请返回选择「从备份恢复」。',
       _StatementIssue.unreadable => '未更改账本。请确认文件可读且不超过 8 MB。',
       _StatementIssue.encoding =>
         ctx.english ? 'Save a copy as UTF-8 and try again.' : '请另存为 UTF-8 后重试。',

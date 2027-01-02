@@ -1020,4 +1020,174 @@ void main() {
       await t.pumpAndSettle();
     },
   );
+
+  testWidgets(
+    'import conflict review switches each row independently and cancels without writing',
+    (t) async {
+      final lib = _PreviewLibrary();
+      lib.book.accounts.add(Account('a', '卡甲', 10000));
+      lib.book.add(
+        Entry(
+          0,
+          '12:30',
+          '咖啡店',
+          1800,
+          Kind.food,
+          account: 'a',
+          categoryId: 'food',
+        ),
+      );
+      const csv =
+          '交易时间,交易对方,收/支,金额,账户\n'
+          '2028-02-01 10:20:00,午餐,支出,4.00,\n'
+          '2028-02-01 12:30:00,咖啡店,支出,18.00,卡甲';
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        device,
+        (call) async => call.method == 'pickStatement' ? csv : null,
+      );
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 646);
+      t.platformDispatcher.textScaleFactorTestValue = 1.2;
+      addTearDown(() {
+        t.view.reset();
+        t.platformDispatcher.clearAllTestValues();
+        messenger.setMockMethodCallHandler(device, null);
+        device.setMethodCallHandler(null);
+      });
+      bool selected(String key) =>
+          t
+              .widget<Semantics>(
+                find
+                    .ancestor(of: by(key), matching: find.byType(Semantics))
+                    .first,
+              )
+              .properties
+              .selected ==
+          true;
+      await t.pumpWidget(Ledger(library: lib));
+      await t.pumpAndSettle();
+      await hit(t, by('dock-search'));
+      await hit(t, find.text('全部设置'));
+      await hit(t, find.text('数据与备份'));
+
+      await hit(t, by('backup-append'));
+      expect(find.text('保留已有流水，先预览查重。'), findsOneWidget);
+      expect(find.text('CSV、JSON 或存根 v4 明文备份'), findsOneWidget);
+      await hit(t, by('import-file'));
+      await _waitForPreview(t, find.text('核对 2 笔相似流水'));
+      expect(find.byType(SegmentedButton<bool>), findsNothing);
+      expect(selected('import-conflict-0-match'), isTrue);
+      expect(selected('import-conflict-1-match'), isTrue);
+      await hit(t, by('import-conflict-0-keep'));
+      expect(selected('import-conflict-0-keep'), isTrue);
+      expect(selected('import-conflict-1-match'), isTrue);
+      await hit(t, by('import-review-cancel'));
+      expect(find.text('导入到示例账本？'), findsNothing);
+      expect(lib.replacements, 0);
+      expect(lib.book.records, hasLength(2));
+      expect(lib.book.balance('a'), 8200);
+      expect(t.takeException(), isNull);
+
+      await hit(t, by('backup-append'));
+      await hit(t, by('import-file'));
+      await _waitForPreview(t, find.text('核对 2 笔相似流水'));
+      expect(selected('import-conflict-0-match'), isTrue);
+      expect(selected('import-conflict-1-match'), isTrue);
+      await hit(t, by('import-conflict-0-keep'));
+      expect(selected('import-conflict-0-keep'), isTrue);
+      expect(selected('import-conflict-1-match'), isTrue);
+      await hit(t, by('import-conflict-1-keep'));
+      expect(selected('import-conflict-0-keep'), isTrue);
+      expect(selected('import-conflict-1-keep'), isTrue);
+      await hit(t, by('import-conflict-0-match'));
+      expect(selected('import-conflict-0-match'), isTrue);
+      expect(selected('import-conflict-0-keep'), isFalse);
+      expect(selected('import-conflict-1-keep'), isTrue);
+      expect(selected('import-conflict-1-match'), isFalse);
+      await hit(t, by('import-review-continue'));
+      await _waitForPreview(t, find.text('导入到示例账本？'));
+      expect(find.text('新增 1 笔 · 重复 1 笔'), findsOneWidget);
+      expect(lib.replacements, 0);
+      expect(lib.book.records, hasLength(2));
+      expect(lib.book.balance('a'), 8200);
+      await hit(t, find.text('导入'));
+      expect(lib.replacements, 1);
+      expect(lib.book.records, hasLength(3));
+      expect(
+        lib.book.records.values.where((e) => e.title == '午餐'),
+        hasLength(1),
+      );
+      expect(
+        lib.book.records.values.where((e) => e.title == '咖啡店'),
+        hasLength(2),
+      );
+      expect(lib.book.balance('a'), 6400);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'import conflict review fits English narrow screen without overflow',
+    (t) async {
+      final lib = _PreviewLibrary();
+      lib.preferences['language'] = 'en';
+      lib.book.accounts.add(Account('a', 'Card A', 10000));
+      lib.book.add(
+        Entry(
+          0,
+          '12:30',
+          'Coffee',
+          1800,
+          Kind.food,
+          account: 'a',
+          categoryId: 'food',
+        ),
+      );
+      const csv =
+          'Date,Title,Type,Amount,Account\n'
+          '2028-02-01 10:20:00,午餐,Expense,4.00,\n'
+          '2028-02-01 12:30:00,Coffee,Expense,18.00,Card A';
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        device,
+        (call) async => call.method == 'pickStatement' ? csv : null,
+      );
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 646);
+      t.platformDispatcher.textScaleFactorTestValue = 1.2;
+      addTearDown(() {
+        t.view.reset();
+        t.platformDispatcher.clearAllTestValues();
+        messenger.setMockMethodCallHandler(device, null);
+        device.setMethodCallHandler(null);
+      });
+      await t.pumpWidget(Ledger(library: lib));
+      await t.pumpAndSettle();
+      await hit(t, by('dock-search'));
+      await hit(t, find.text('All settings'));
+      await hit(t, find.text('Data & backups'));
+      await hit(t, by('backup-append'));
+      expect(
+        find.text('Keeps existing entries. Preview duplicates first.'),
+        findsOneWidget,
+      );
+      expect(find.text('CSV, JSON or plain Cungen v4'), findsOneWidget);
+      await hit(t, by('import-file'));
+      await _waitForPreview(t, find.text('Review 2 possible matches'));
+      expect(find.byType(SegmentedButton<bool>), findsNothing);
+      expect(find.text('Match'), findsNWidgets(2));
+      expect(find.text('Keep both'), findsNWidgets(2));
+      await hit(t, by('import-conflict-0-keep'));
+      await hit(t, by('import-conflict-0-match'));
+      await hit(t, by('import-review-cancel'));
+      expect(lib.replacements, 0);
+      expect(lib.book.records, hasLength(2));
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pumpAndSettle();
+    },
+  );
 }
