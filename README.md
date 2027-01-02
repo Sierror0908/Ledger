@@ -65,7 +65,9 @@
 | 整理账户 | 长按钱包卡片拖动排序。转账时可单列手续费，也能记录借还款。 |
 | 从旧账单接着记 | 在「数据与备份 → 导入数据」选择人民币收支流水（CSV 或 JSON），预览并查重。换机前请导出 JSON，导出的明文文件请妥善保管。 |
 
-## 1.1.3-dev.1 · 开发版
+## 开发版
+
+正在测试 **1.1.3-dev.2**，改动见[更新记录](CHANGELOG.md)。下方链接指向已发布的 1.1.3-dev.1。
 
 [下载开发版 · ARM64](https://github.com/Sierror0908/Ledger/releases/tag/v1.1.3-dev.1)　·　[稳定版 1.1.2](https://github.com/Sierror0908/Ledger/releases/tag/v1.1.2)
 
