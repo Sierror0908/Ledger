@@ -135,7 +135,9 @@ extension _NetworkSetup on _OverviewState {
           LucideIcons.image,
           draft.download,
           (value) => draft.download = value,
-          detail: '关闭时显示首字或简图',
+          detail: settings != null || brandStore!.count > 0
+              ? '关闭后仍可用已缓存图标'
+              : '关闭时显示首字或简图',
         ),
         option(
           'wifi',
@@ -220,14 +222,19 @@ extension _NetworkSetup on _OverviewState {
           [
             _SpeechPackRow(this, network: true),
             if (brandStore != null)
-              _ServiceRow(
-                '图标缓存',
-                () async {
-                  await manageBrands();
-                  settings();
-                },
-                icon: LucideIcons.hard_drive,
-                value: ctx.itemCount(brandStore!.count),
+              _BrandSelector<int>(
+                cache: brandStore!,
+                select: (c) => c.count,
+                builder: (context, count, _) => _ServiceRow(
+                  '图标缓存',
+                  () async {
+                    await manageBrands();
+                    settings();
+                  },
+                  key: const Key('net-brand-cache'),
+                  icon: LucideIcons.hard_drive,
+                  value: context.itemCount(count),
+                ),
               ),
           ],
           title: '本机资源',

@@ -97,9 +97,89 @@ enum _Look {
   final IconData icon;
 }
 
+class _PreferenceCommits {
+  static const _unset = Object();
+  Object? _owner;
+  Object? _committed = _unset;
+  int _pending = 0;
+  int _latest = 0;
+  int _committedToken = 0;
+
+  int begin(Json prefs, String key, Object? next, {Object? owner}) {
+    if (_pending == 0 || !identical(_owner, owner)) {
+      _owner = owner;
+      _committed = prefs.containsKey(key) ? prefs[key] : _unset;
+      _committedToken = _latest;
+    }
+    _pending++;
+    final token = ++_latest;
+    prefs[key] = next;
+    return token;
+  }
+
+  bool finish(
+    Json prefs,
+    String key,
+    int token,
+    Object? written, {
+    required bool committed,
+    required bool active,
+    required bool latestWrite,
+  }) {
+    _pending--;
+    if (!active) return false;
+    if (committed) {
+      if (token > _committedToken) {
+        _committedToken = token;
+        _committed = written;
+      }
+      return false;
+    }
+    if (token != _latest || !latestWrite) return false;
+    if (identical(_committed, _unset)) {
+      prefs.remove(key);
+    } else {
+      prefs[key] = _committed;
+    }
+    return true;
+  }
+}
+
 extension _AppearancePanel on _OverviewState {
+  // Feedback is read at gesture time. Changing it does not change any cached
+  // page, account mask or device privacy flag.
+  Future<void> _toggleFeedback() async {
+    if (!mounted) return;
+    final ledger = book;
+    final next = !haptics;
+    final token = _hapticsWrites.begin(prefs, 'haptics', next, owner: ledger);
+    haptics = next;
+    if (!next) detents.stop();
+    final saving = _persistStage(settingsOnly: true, sync: false);
+    final request = writeNumber;
+    final failure = await saving;
+    if (_hapticsWrites.finish(
+      prefs,
+      'haptics',
+      token,
+      next,
+      committed: failure == null || failure == WriteStage.backup,
+      active: mounted && identical(book, ledger),
+      latestWrite: request == writeNumber,
+    )) {
+      haptics = prefs['haptics'] != false;
+      if (!haptics) detents.stop();
+    }
+  }
+
+  Widget _feedbackControl(Widget Function(VoidCallback) row) =>
+      ValueListenableBuilder<bool>(
+        valueListenable: _hapticsState,
+        builder: (_, _, _) => row(() => unawaited(_toggleFeedback())),
+      );
+
   Widget _lookRow(_Look option, VoidCallback refresh, {Key? key}) {
-    return _ServiceRow(
+    Widget row([VoidCallback? feedback]) => _ServiceRow(
       option.title,
       () {
         switch (option) {
@@ -113,7 +193,8 @@ extension _AppearancePanel on _OverviewState {
             change(() => hidden = !hidden);
           case _Look.haptics:
             tick();
-            change(() => haptics = !haptics);
+            feedback!();
+            return;
           case _Look.reduced:
             tick();
             change(() => reduced = !reduced);
@@ -130,6 +211,7 @@ extension _AppearancePanel on _OverviewState {
         _Look.reduced => reduced,
       },
     );
+    return option == _Look.haptics ? _feedbackControl(row) : row();
   }
 
   bool get dockLabels => prefs['dockLabels'] as bool? ?? (classic && !studio);
@@ -302,108 +384,113 @@ extension _AppearancePanel on _OverviewState {
             find('');
           }
 
-          return PopScope(
-            canPop: !filtering,
-            onPopInvokedWithResult: (didPop, _) {
-              if (!didPop && filtering) closeFilter();
-            },
-            child: AnnotatedRegion<SystemUiOverlayStyle>(
-              value: ctx.dark
-                  ? SystemUiOverlayStyle.light
-                  : SystemUiOverlayStyle.dark,
-              child: Scaffold(
-                backgroundColor: ctx.sheet,
-                body: SafeArea(
-                  bottom: false,
-                  child: Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(15, 8, 15, 12),
-                        child: Row(
-                          children: [
-                            ActionIcon(
-                              root && !filtering
-                                  ? Icons.close_rounded
-                                  : Icons.arrow_back_rounded,
-                              root && !filtering ? '关闭' : '返回',
-                              filtering
-                                  ? closeFilter
-                                  : () => Navigator.pop(ctx),
-                              fill: ctx.surface,
-                              raised: true,
-                              size: 21,
-                            ),
-                            const SizedBox(width: 13),
-                            Expanded(
-                              child: filtering
-                                  ? _PreferenceFilter(find)
-                                  : fitText(
-                                      ctx.uiLabel(title),
-                                      type(
-                                        classic ? 21.5 : 23,
-                                        weight: FontWeight.w800,
-                                        spacing: -.4,
+          return _ControlStyle(
+            glass: false,
+            reduce: reduced || MediaQuery.disableAnimationsOf(ctx),
+            power: powerSave,
+            child: PopScope(
+              canPop: !filtering,
+              onPopInvokedWithResult: (didPop, _) {
+                if (!didPop && filtering) closeFilter();
+              },
+              child: AnnotatedRegion<SystemUiOverlayStyle>(
+                value: ctx.dark
+                    ? SystemUiOverlayStyle.light
+                    : SystemUiOverlayStyle.dark,
+                child: Scaffold(
+                  backgroundColor: ctx.sheet,
+                  body: SafeArea(
+                    bottom: false,
+                    child: Column(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(15, 8, 15, 12),
+                          child: Row(
+                            children: [
+                              ActionIcon(
+                                root && !filtering
+                                    ? Icons.close_rounded
+                                    : Icons.arrow_back_rounded,
+                                root && !filtering ? '关闭' : '返回',
+                                filtering
+                                    ? closeFilter
+                                    : () => Navigator.pop(ctx),
+                                fill: ctx.surface,
+                                raised: true,
+                                size: 21,
+                              ),
+                              const SizedBox(width: 13),
+                              Expanded(
+                                child: filtering
+                                    ? _PreferenceFilter(find)
+                                    : fitText(
+                                        ctx.uiLabel(title),
+                                        type(
+                                          classic ? 21.5 : 23,
+                                          weight: FontWeight.w800,
+                                          spacing: -.4,
+                                        ),
+                                        alignment: Alignment.centerLeft,
                                       ),
-                                      alignment: Alignment.centerLeft,
-                                    ),
+                              ),
+                              if (onFilter != null && !filtering)
+                                IconButton(
+                                  key: const Key('settings-find'),
+                                  tooltip: ctx.english
+                                      ? 'Search settings'
+                                      : '搜索设置',
+                                  onPressed: () =>
+                                      setLocal(() => filtering = true),
+                                  constraints: const BoxConstraints(
+                                    minWidth: 48,
+                                    minHeight: 48,
+                                  ),
+                                  icon: Icon(
+                                    Icons.search_rounded,
+                                    color: ctx.text,
+                                  ),
+                                ),
+                              if (help.isNotEmpty)
+                                IconButton(
+                                  key: const Key('page-help'),
+                                  tooltip: ctx.english
+                                      ? 'About ${ctx.uiLabel(title)}'
+                                      : '$title说明',
+                                  onPressed: () => _showPageHelp(title, help),
+                                  constraints: const BoxConstraints(
+                                    minHeight: 48,
+                                    minWidth: 48,
+                                  ),
+                                  icon: Icon(
+                                    Icons.info_outline_rounded,
+                                    size: 22,
+                                    color: ctx.secondary,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        Expanded(
+                          child: SingleChildScrollView(
+                            key: onFilter == null
+                                ? null
+                                : filtering && filterText.isNotEmpty
+                                ? ValueKey('settings-results-$filterText')
+                                : const PageStorageKey('settings-list'),
+                            padding: EdgeInsets.fromLTRB(
+                              classic ? 16 : 17,
+                              classic ? 10 : 6,
+                              classic ? 16 : 17,
+                              28 + MediaQuery.paddingOf(ctx).bottom,
                             ),
-                            if (onFilter != null && !filtering)
-                              IconButton(
-                                key: const Key('settings-find'),
-                                tooltip: ctx.english
-                                    ? 'Search settings'
-                                    : '搜索设置',
-                                onPressed: () =>
-                                    setLocal(() => filtering = true),
-                                constraints: const BoxConstraints(
-                                  minWidth: 48,
-                                  minHeight: 48,
-                                ),
-                                icon: Icon(
-                                  Icons.search_rounded,
-                                  color: ctx.text,
-                                ),
-                              ),
-                            if (help.isNotEmpty)
-                              IconButton(
-                                key: const Key('page-help'),
-                                tooltip: ctx.english
-                                    ? 'About ${ctx.uiLabel(title)}'
-                                    : '$title说明',
-                                onPressed: () => _showPageHelp(title, help),
-                                constraints: const BoxConstraints(
-                                  minHeight: 48,
-                                  minWidth: 48,
-                                ),
-                                icon: Icon(
-                                  Icons.info_outline_rounded,
-                                  size: 22,
-                                  color: ctx.secondary,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                      Expanded(
-                        child: SingleChildScrollView(
-                          key: onFilter == null
-                              ? null
-                              : filtering && filterText.isNotEmpty
-                              ? ValueKey('settings-results-$filterText')
-                              : const PageStorageKey('settings-list'),
-                          padding: EdgeInsets.fromLTRB(
-                            classic ? 16 : 17,
-                            classic ? 10 : 6,
-                            classic ? 16 : 17,
-                            28 + MediaQuery.paddingOf(ctx).bottom,
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: entries(ctx, refresh),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: entries(ctx, refresh),
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -625,11 +712,13 @@ extension _AppearancePanel on _OverviewState {
           flag: reduced,
           icon: Icons.motion_photos_off_outlined,
         ),
-        _Option(
-          '触感反馈',
-          () => toggle(() => haptics = !haptics),
-          flag: haptics,
-          icon: Icons.vibration_rounded,
+        _feedbackControl(
+          (tap) => _Option(
+            '触感反馈',
+            tap,
+            flag: haptics,
+            icon: Icons.vibration_rounded,
+          ),
         ),
       ]),
     ];
@@ -639,16 +728,21 @@ extension _AppearancePanel on _OverviewState {
     var selected = tab;
     return serviceSheet<void>(
       (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => _controlChoices(
-          ctx,
-          selected,
-          (i) => setLocal(() => selected = i),
-          (key, value) {
-            if (prefs[key] == value) return;
-            tick();
-            setPreference(key, value);
-            setLocal(() {});
-          },
+        builder: (ctx, setLocal) => _ControlStyle(
+          glass: false,
+          reduce: reduced || MediaQuery.disableAnimationsOf(ctx),
+          power: powerSave,
+          child: _controlChoices(
+            ctx,
+            selected,
+            (i) => setLocal(() => selected = i),
+            (key, value) {
+              if (prefs[key] == value) return;
+              tick();
+              setPreference(key, value);
+              setLocal(() {});
+            },
+          ),
         ),
       ),
     );
@@ -699,7 +793,10 @@ extension _AppearancePanel on _OverviewState {
           index: selected,
           labels: dockLabels,
           preview: true,
-          reduce: reduce || powerSave.value != false,
+          reduce: _ControlMotion.reduced(
+            ctx,
+            reduce || powerSave.value != false,
+          ),
           tick: tick,
           choose: (i) {
             if (i != 2) select(i);
@@ -945,7 +1042,8 @@ class _StyleChoice extends StatelessWidget {
         child: Column(
           children: [
             AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
+              duration: _ControlMotion.of(context, _ControlMotion.choice),
+              curve: _ControlMotion.curve,
               padding: const EdgeInsets.all(3),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(compact ? 99 : 19),

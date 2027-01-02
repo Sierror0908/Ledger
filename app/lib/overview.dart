@@ -514,7 +514,11 @@ class _OverviewState extends State<Overview>
   DateTime get presentMonth =>
       studio ? monthOf(book.statement(0).start) : book.currentSummary;
   late DateTime month = presentMonth;
-  bool hidden = false, reduced = false, haptics = true;
+  final _hapticsState = ValueNotifier<bool>(true);
+  final _hapticsWrites = _PreferenceCommits();
+  bool get haptics => _hapticsState.value;
+  set haptics(bool value) => _hapticsState.value = value;
+  bool hidden = false, reduced = false;
   final unveiled = <String>{};
   double hero = 0;
   bool interrupted = false;
@@ -562,7 +566,9 @@ class _OverviewState extends State<Overview>
       if (old.$1 != hidden) prefs['hidden'] = hidden;
       if (old.$2 != reduced) prefs['reduced'] = reduced;
       if (old.$3 != haptics) prefs['haptics'] = haptics;
-      if (widget.library != null) device.invokeMethod<void>('privacy', hidden);
+      if (old.$1 != hidden && widget.library != null) {
+        device.invokeMethod<void>('privacy', hidden);
+      }
     }
     if (revision != book.revision || changed) {
       final write = persist(settingsOnly: revision == book.revision);
@@ -697,6 +703,7 @@ class _OverviewState extends State<Overview>
     _releaseSession.delay?.cancel();
     updateProgress.dispose();
     privacyEpoch.dispose();
+    _hapticsState.dispose();
     _chatRetention.dispose();
     detailDay.dispose();
     currentDay.dispose();

@@ -1,11 +1,9 @@
 part of 'main.dart';
 
-const _foldCurve = Curves.easeInOut;
+const _foldCurve = _ControlMotion.foldCurve;
 
 Duration _foldDuration(BuildContext ctx, bool reduce) =>
-    reduce || MediaQuery.disableAnimationsOf(ctx)
-    ? Duration.zero
-    : const Duration(milliseconds: 205);
+    _ControlMotion.of(ctx, _ControlMotion.fold, reduce: reduce);
 
 /// The header owns disclosure. The grid always has all its columns, including
 /// the first row. Editors with image actions keep those taps independent.
@@ -241,14 +239,20 @@ class _ChoiceFoldState extends State<_ChoiceFold> {
                           heightFactor: progress,
                           child: IgnorePointer(
                             ignoring: !expanded,
-                            child: rest ??= Column(
-                              children: [
-                                for (
-                                  int i = columns;
-                                  i < count;
-                                  i += columns
-                                ) ...[SizedBox(height: gap), row(i)],
-                              ],
+                            child: ExcludeFocus(
+                              excluding: !expanded,
+                              child: ExcludeSemantics(
+                                excluding: !expanded,
+                                child: rest ??= Column(
+                                  children: [
+                                    for (
+                                      int i = columns;
+                                      i < count;
+                                      i += columns
+                                    ) ...[SizedBox(height: gap), row(i)],
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
                         ),

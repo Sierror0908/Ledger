@@ -146,11 +146,14 @@ List<(String, List<SettingPage>)> filteredSettings(
       s.toLowerCase().replaceAll(RegExp(r'[\s·\-]'), '');
   final query = compact(input);
   if (query.isNotEmpty) {
-    final former = previousSettingNames[query];
-    if (former != null && former.enabled) {
-      return [
-        ('', [former]),
-      ];
+    for (final entry in previousSettingNames.entries) {
+      if (!entry.value.enabled) continue;
+      if (compact(entry.key) == query ||
+          compact(translate(entry.key)) == query) {
+        return [
+          ('', [entry.value]),
+        ];
+      }
     }
     for (final page in SettingPage.available) {
       if (page == SettingPage.setup && !allowSetup) continue;
