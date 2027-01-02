@@ -96,9 +96,13 @@ internal class Reminders(private val screen: Activity) {
     }
 
     fun forget(reply: MethodChannel.Result) {
+        BillNoticeRoutes.beginReset()
         BillAlarms.queue.execute {
             runCatching { BillAlarms.forget(app) }
-            screen.runOnUiThread { reply.success(null) }
+            screen.runOnUiThread {
+                BillNoticeRoutes.finishReset()
+                reply.success(null)
+            }
         }
     }
 
@@ -192,11 +196,11 @@ internal object BillAlarms {
         }
     }
 
-    fun route(context: Context, intent: Intent): String? {
-        if (intent.getStringExtra("noticeToken") != token(context)) return null
-        val path = intent.getStringExtra("noticeRoute") ?: return null
-        return if (path == "plans") path else "notice:$path"
-    }
+    fun route(context: Context, intent: Intent): String? = BillNoticeRoutes.destination(
+        preferences(context).getString("noticeToken", null),
+        intent.getStringExtra("noticeToken"),
+        intent.getStringExtra("noticeRoute"),
+    )
 
     // Clear only bill notifications (single, summary, test, posted), keeping
     // scheduled alarms and unrelated notifications such as speech downloads.
@@ -291,8 +295,10 @@ internal object BillAlarms {
                 .putExtra("noticeToken", token(context))
                 .putExtra("noticeRoute", route)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            // A restored ledger may reuse the same bill route. Never update an
+            // old PendingIntent held by the system with the new ledger's token.
             val open = PendingIntent.getActivity(context, id, intent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT)
             val locked = AppGate.enabled(context)
             val visibleBody = if (!locked) body else if (en) "Unlock Ledger to view." else "解锁 Ledger 查看"
             val notification = builder

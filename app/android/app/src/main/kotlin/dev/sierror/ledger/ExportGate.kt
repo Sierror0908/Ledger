@@ -232,13 +232,16 @@ internal class ExportGate<U : Any>(private val maxBytes: Int = 64 * 1024 * 1024)
         return active.reply.deliver(outcome)
     }
 
-    /** Called in onDestroy on the main thread. Drops all references and plaintext. */
+    /** Cancel requests that have not yet handed the bytes to the writer. */
     fun cancelAll() {
         val active = current ?: return
+        // The stream may already have been opened or even closed successfully,
+        // with its result still queued on the main thread. In either case only
+        // the worker can report the real outcome and scrub the owned buffer.
+        if (active.ticket?.abortBeforeOpen() == false) return
         current = null
         active.target = null
         active.clearPlaintext()
-        active.ticket?.abortBeforeOpen()
         active.ticket = null
         active.reply.deliver(ExportReply.Cancelled)
     }
