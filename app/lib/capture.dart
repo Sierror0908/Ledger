@@ -223,19 +223,23 @@ extension _Capture on _OverviewState {
             ),
           ),
         );
-        if (acknowledged == true && current() && (editor?.isCurrent ?? true)) {
-          // Close only the originating editor and read-only pages. Normal
-          // disposal preserves an unfinished manual draft.
-          Navigator.of(context).popUntil(
-            (route) =>
-                route.isFirst ||
-                (route != editor &&
-                    !_OverviewState._readOnlyRoutes.contains(
-                      route.settings.name,
-                    )),
-          );
-          if (tab != 0 && ModalRoute.isCurrentOf(context) == true) navigate(0);
+        if (!mounted ||
+            acknowledged != true ||
+            !current() ||
+            editor?.isCurrent == false) {
+          return null;
         }
+        // Close only the originating editor and read-only pages. Normal
+        // disposal preserves an unfinished manual draft.
+        Navigator.of(context).popUntil(
+          (route) =>
+              route.isFirst ||
+              (route != editor &&
+                  !_OverviewState._readOnlyRoutes.contains(
+                    route.settings.name,
+                  )),
+        );
+        if (tab != 0 && ModalRoute.isCurrentOf(context) == true) navigate(0);
         return null;
       } on FormatException catch (error) {
         final correction = await serviceSheet<String>(
