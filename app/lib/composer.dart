@@ -1,11 +1,13 @@
 part of 'main.dart';
 
 extension _Posting on _OverviewState {
+  // Browsing a home ticket is not a request to backdate a new entry.
+  int get newEntryDay => tab == 1 ? calendar.day : 0;
+
   int get postingDay => switch (tab) {
     0 => day,
-    1 => calendar.day,
     3 when window.start == window.end => window.start,
-    _ => 0,
+    _ => newEntryDay,
   };
 
   Future<void> edit({
@@ -31,7 +33,7 @@ extension _Posting on _OverviewState {
       notice('余额校正请在账户内重新调整');
       return;
     }
-    final dest = date ?? original?.day ?? postingDay;
+    final dest = date ?? original?.day ?? (tab == 3 ? postingDay : newEntryDay);
     if (studio) dismissMessage();
     PostingUndo? editUndo;
     final value = await showModalBottomSheet<Entry>(

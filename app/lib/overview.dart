@@ -1558,13 +1558,7 @@ class _OverviewState extends State<Overview>
                     press: press,
                     choose: (i) {
                       if (i == 2) {
-                        edit(
-                          date: tab == 1
-                              ? calendar.day
-                              : tab == 0
-                              ? day
-                              : 0,
-                        );
+                        edit(date: newEntryDay);
                       } else {
                         navigate(i, fromDock: true);
                       }
