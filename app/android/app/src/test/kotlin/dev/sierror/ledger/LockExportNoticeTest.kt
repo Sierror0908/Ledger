@@ -6,6 +6,7 @@ package dev.sierror.ledger
  * No Android framework, UI, clock mutation or third-party mocks required.
  */
 fun main() {
+    checkReplacedLedgerCannotReuseBillTaps()
     checkBillNoticeSelectionAndTaggedSameId()
     checkSpeechDownloadSurvivesLockEnableAndDelayChange()
     checkNoticeQueryAndCancelExceptionsNeverBreakLockOrCancelAll()
@@ -18,6 +19,26 @@ fun main() {
 }
 
 private const val SPEECH_DOWNLOAD_ID = 0x58415352
+
+private fun checkReplacedLedgerCannotReuseBillTaps() {
+    val path = "bill:20500:planA"
+    val routes = BillNoticeRoutes
+    check(routes.destination(null, null, path) == null)
+    check(routes.destination("old", "old", path) == "notice:$path")
+    routes.beginReset()
+    // The disk worker has not cleared the old token yet. A notification tap
+    // arriving now must not queue a stale destination behind the lock screen.
+    check(routes.destination("old", "old", path) == null)
+    routes.beginReset()
+    routes.finishReset()
+    check(routes.destination("old", "old", "plans") == null)
+    routes.finishReset()
+    check(routes.destination(null, "old", path) == null)
+    check(routes.destination("new", "old", path) == null)
+    check(routes.destination("new", "new", path) == "notice:$path")
+    check(routes.destination("new", "new", "plans") == "plans")
+    check(routes.destination("new", "new", null) == null)
+}
 
 private fun checkBillNoticeSelectionAndTaggedSameId() {
     val active = listOf(
@@ -481,6 +502,25 @@ private fun checkExportDoubleTapStaleCallbacksTargetSwitchAndDestroy() {
         if (ticket != null) check(ticket.beginOpen() == null)
         check(!gate.onWriteComplete(id, ExportReply.Saved))
         check(replies == listOf(ExportReply.Cancelled))
+    }
+
+    // Destruction cannot report a cancellation for an already-open stream.
+    // Preserve the real outcome even when finish() beats the main-thread callback.
+    for (outcome in listOf(ExportReply.Saved, ExportReply.Failed("file", "write failed"))) {
+        val replies = mutableListOf<ExportReply>()
+        val bytes = "opened".encodeToByteArray()
+        gate.begin(bytes, foreground = true, locked = false, reply = SingleExportReply(replies::add))
+        check(gate.onPickerResult(ok = true, target = "content://doc/opened", validScheme = true))
+        val ticket = gate.authorizeIfReady(foreground = true, locked = false)!!
+        val opened = ticket.beginOpen()!!
+        gate.cancelAll()
+        check(replies.isEmpty() && opened.decodeToString() == "opened")
+        ticket.finish()
+        gate.cancelAll()
+        check(replies.isEmpty() && bytes.all { it == 0.toByte() })
+        check(gate.onWriteComplete(ticket.id, outcome))
+        check(!gate.onWriteComplete(ticket.id, outcome))
+        check(replies == listOf(outcome) && !gate.busy)
     }
 
     // Direct SingleExportReply double-delivery guard.
